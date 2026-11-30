@@ -1,0 +1,781 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  Search,
+  X,
+  MessageSquare,
+  AlertTriangle,
+  ShieldCheck,
+  FileText,
+} from 'lucide-react';
+import { apiRequest, formatDateId, formatRupiah } from '../../services/api';
+import { useToast } from '../../contexts/ToastContext';
+import type { OrderItemRecord, OrderRecord, SubscriptionRecord, UserRecord } from '../../types';
+
+interface AdminOrder extends OrderRecord {
+  items: OrderItemRecord[];
+  digitalCodes: string[];
+}
+
+interface AdminCustomer extends UserRecord {
+  ordersCount: number;
+  subscriptionsCount: number;
+  billsCount: number;
+}
+
+export function AdminOperationsSection({
+  tab,
+}: {
+  tab: 'orders-all' | 'orders-pending' | 'orders-success' | 'orders-processing' | 'customers' | 'subscriptions' | 'renewals';
+}) {
+  const { showToast } = useToast();
+  const [orders, setOrders] = useState<AdminOrder[]>([]);
+  const [customers, setCustomers] = useState<AdminCustomer[]>([]);
+  const [subscriptions, setSubscriptions] = useState<SubscriptionRecord[]>([]);
+  const [search, setSearch] = useState('');
+  const [actionBusy, setActionBusy] = useState(false);
+
+  // Professional Confirmation Modal (Optional Note)
+  const [fulfillOrder, setFulfillOrder] = useState<AdminOrder | null>(null);
+  const [fulfillResult, setFulfillResult] = useState('');
+
+  // Professional Cancel & Auto-Refund Modal
+  const [refundOrder, setRefundOrder] = useState<AdminOrder | null>(null);
+  const [refundReason, setRefundReason] = useState('');
+  const [refundForceNeeded, setRefundForceNeeded] = useState<string | null>(null);
+
+  // Professional Customer Message Modal
+  const [notifyCustomer, setNotifyCustomer] = useState<AdminCustomer | null>(null);
+  const [notifySubject, setNotifySubject] = useState('');
+  const [notifyMessage, setNotifyMessage] = useState('');
+  const [notifyEmailToo, setNotifyEmailToo] = useState(true);
+
+  const loadData = useCallback(async () => {
+    try {
+      if (tab.startsWith('orders')) {
+        const res = await apiRequest<{ orders: AdminOrder[] }>('/api/admin/orders');
+        setOrders(res.orders);
+      } else if (tab === 'customers') {
+        const res = await apiRequest<{ customers: AdminCustomer[] }>('/api/admin/customers');
+        setCustomers(res.customers);
+      } else {
+        const res = await apiRequest<{ subscriptions: SubscriptionRecord[] }>('/api/admin/subscriptions');
+        setSubscriptions(res.subscriptions);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal memuat data operasional', 'error');
+    }
+  }, [tab, showToast]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !actionBusy) {
+        setFulfillOrder(null);
+        setRefundOrder(null);
+        setRefundForceNeeded(null);
+        setNotifyCustomer(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [actionBusy]);
+
+  const submitOrderConfirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fulfillOrder) return;
+    setActionBusy(true);
+    try {
+      await apiRequest(`/api/admin/orders/${fulfillOrder.order_id}/fulfill`, {
+        method: 'POST',
+        body: JSON.stringify({ status: 'SELESAI', result: fulfillResult.trim() }),
+      });
+      showToast(
+        fulfillResult.trim()
+          ? `Pesanan ${fulfillOrder.order_id} dikonfirmasi dengan catatan & email terkirim.`
+          : `Pesanan ${fulfillOrder.order_id} dikonfirmasi selesai & email terkirim.`,
+        'success'
+      );
+      setFulfillOrder(null);
+      setFulfillResult('');
+      await loadData();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal mengkonfirmasi pesanan', 'error');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const submitCancelOrRefund = async (forceRecordOnUnsupported = false) => {
+    if (!refundOrder) return;
+    setActionBusy(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        action: string;
+        orderStatus: string;
+        refundMode: string;
+        refundKey?: string;
+        requiresManualConfirmation?: boolean;
+        message: string;
+      }>(`/api/admin/orders/${refundOrder.order_id}/refund`, {
+        method: 'POST',
+        body: JSON.stringify({
+          reason: refundReason.trim() || 'Dibatalkan oleh Admin JALENKU INDONESIA',
+          forceRecordOnUnsupported,
+        }),
+      });
+      showToast(res.message, 'success');
+      setRefundOrder(null);
+      setRefundReason('');
+      setRefundForceNeeded(null);
+      await loadData();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal memproses pembatalan/refund';
+      if (msg.toLowerCase().includes('menolak refund otomatis')) {
+        setRefundForceNeeded(msg);
+      }
+      showToast(msg, 'error');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  if (tab === 'customers') {
+    const filtered = customers.filter(
+      (c) =>
+        !search ||
+        c.nama.toLowerCase().includes(search.toLowerCase()) ||
+        c.email.toLowerCase().includes(search.toLowerCase())
+    );
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <h2 className="text-lg font-bold text-[#041954] dark:text-white font-display">Manajemen Pelanggan</h2>
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Cari nama atau email..."
+              className="pl-9 pr-4 py-2 text-xs rounded-xl border border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#091536]"
+            />
+          </div>
+        </div>
+
+        {/* Professional Customer Notify Modal */}
+        {notifyCustomer && (
+          <div
+            className="fixed inset-0 z-[105] bg-[#020B2B]/70 backdrop-blur-md flex items-center justify-center p-4"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !actionBusy) setNotifyCustomer(null);
+            }}
+          >
+            <form
+              role="dialog"
+              aria-modal="true"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setActionBusy(true);
+                try {
+                  await apiRequest(`/api/admin/customers/${notifyCustomer.user_id}/notify`, {
+                    method: 'POST',
+                    body: JSON.stringify({ judul: notifySubject, pesan: notifyMessage, sendEmail: notifyEmailToo }),
+                  });
+                  showToast('Pesan/notifikasi terkirim ke pelanggan.', 'success');
+                  setNotifyCustomer(null);
+                  setNotifySubject('');
+                  setNotifyMessage('');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Gagal mengirim pesan', 'error');
+                } finally {
+                  setActionBusy(false);
+                }
+              }}
+              className="animate-modal-in bg-white dark:bg-[#091536] border border-slate-200/90 dark:border-blue-800/60 rounded-2xl max-w-lg w-full shadow-2xl shadow-[#020B2B]/40 overflow-hidden"
+            >
+              <div className="h-1 w-full bg-gradient-to-r from-[#033EDD] via-[#38BDF8] to-[#F59E0B]" />
+              <div className="p-6 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800/60 flex items-center justify-center text-[#033EDD] dark:text-blue-400 shrink-0">
+                      <MessageSquare className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-[#033EDD] dark:text-blue-400">
+                        Notifikasi Pelanggan
+                      </div>
+                      <h3 className="text-base font-bold text-[#041954] dark:text-white font-display truncate">
+                        Kirim Pesan ke {notifyCustomer.nama}
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{notifyCustomer.email}</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => setNotifyCustomer(null)}
+                    aria-label="Tutup"
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-blue-950/60"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Judul Pesan
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Masukkan judul pemberitahuan..."
+                    value={notifySubject}
+                    onChange={(e) => setNotifySubject(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#050C24]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Isi Pesan
+                  </label>
+                  <textarea
+                    rows={4}
+                    required
+                    placeholder="Tulis isi pesan atau informasi akun untuk pelanggan..."
+                    value={notifyMessage}
+                    onChange={(e) => setNotifyMessage(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#050C24]"
+                  />
+                </div>
+                <label className="flex items-center gap-2.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={notifyEmailToo}
+                    onChange={(e) => setNotifyEmailToo(e.target.checked)}
+                    className="w-4 h-4 rounded accent-[#033EDD]"
+                  />
+                  Kirim juga notifikasi via Email GAS
+                </label>
+              </div>
+              <div className="px-6 py-4 bg-slate-50/90 dark:bg-[#050C24]/70 border-t border-slate-100 dark:border-blue-900/50 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => setNotifyCustomer(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#091536] text-xs font-semibold"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={actionBusy}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#033EDD] to-[#041954] text-white text-xs font-semibold disabled:opacity-60"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {actionBusy ? 'Mengirim...' : 'Kirim Sekarang'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        <div className="bg-white dark:bg-[#091536] border border-slate-200 dark:border-blue-900/60 rounded-xl overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-blue-900/60 text-xs text-slate-500">
+                <th className="p-4">Pelanggan</th>
+                <th className="p-4">Role</th>
+                <th className="p-4 text-right">Order</th>
+                <th className="p-4 text-right">Poin</th>
+                <th className="p-4">Status</th>
+                <th className="p-4 text-right">Aksi</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-blue-900/40">
+              {filtered.map((c) => (
+                <tr key={c.user_id}>
+                  <td className="p-4">
+                    <div className="font-semibold text-[#041954] dark:text-white">{c.nama}</div>
+                    <div className="text-xs text-slate-500">{c.email} · {c.whatsapp || '-'}</div>
+                  </td>
+                  <td className="p-4 text-xs font-semibold">{c.role}</td>
+                  <td className="p-4 text-right tabular-nums text-xs">{c.ordersCount}</td>
+                  <td className="p-4 text-right tabular-nums text-xs font-bold text-[#033EDD] dark:text-blue-400">{c.total_poin}</td>
+                  <td className="p-4 text-xs font-semibold">{c.status}</td>
+                  <td className="p-4 text-right space-x-2 whitespace-nowrap">
+                    <button
+                      onClick={() => setNotifyCustomer(c)}
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-blue-900/70 text-xs font-medium hover:border-[#033EDD]"
+                    >
+                      Kirim Pesan
+                    </button>
+                    <button
+                      onClick={async () => {
+                        const next = c.status === 'AKTIF' ? 'NONAKTIF' : 'AKTIF';
+                        await apiRequest(`/api/admin/customers/${c.user_id}/status`, {
+                          method: 'PUT',
+                          body: JSON.stringify({ status: next }),
+                        });
+                        loadData();
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#050C24] text-xs font-medium"
+                    >
+                      {c.status === 'AKTIF' ? 'Nonaktifkan' : 'Aktifkan'}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  if (tab === 'subscriptions' || tab === 'renewals') {
+    return (
+      <div className="space-y-6">
+        <h2 className="text-lg font-bold text-[#041954] dark:text-white font-display">
+          {tab === 'renewals' ? 'Riwayat Perpanjangan Langganan' : 'Manajemen Langganan Pelanggan'}
+        </h2>
+        <div className="bg-white dark:bg-[#091536] border border-slate-200 dark:border-blue-900/60 rounded-xl overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-blue-900/60 text-xs text-slate-500">
+                <th className="p-4">ID Langganan</th>
+                <th className="p-4">Produk</th>
+                <th className="p-4">Periode</th>
+                <th className="p-4 text-right">Harga Perpanjangan</th>
+                <th className="p-4">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-blue-900/40">
+              {subscriptions.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="p-8 text-center text-xs text-slate-500">
+                    Belum ada data langganan pelanggan.
+                  </td>
+                </tr>
+              ) : (
+                subscriptions.map((s) => (
+                  <tr key={s.subscription_id}>
+                    <td className="p-4 font-mono text-xs">{s.subscription_id}</td>
+                    <td className="p-4 text-xs font-semibold">{s.nama_produk}</td>
+                    <td className="p-4 text-xs">
+                      {s.tanggal_mulai} s/d {s.tanggal_berakhir} ({s.periode}h)
+                    </td>
+                    <td className="p-4 text-right tabular-nums text-xs font-semibold">
+                      {formatRupiah(s.harga_perpanjangan)}
+                    </td>
+                    <td className="p-4 text-xs font-semibold">{s.status_langganan}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  // Orders Views
+  const filteredOrders = orders.filter((o) => {
+    if (tab === 'orders-pending' && o.payment_status !== 'PENDING') return false;
+    if (tab === 'orders-success' && o.payment_status !== 'BERHASIL') return false;
+    if (tab === 'orders-processing' && o.fulfillment_status !== 'MENUNGGU_PROSES' && o.fulfillment_status !== 'DIPROSES')
+      return false;
+    if (search) {
+      const q = search.toLowerCase();
+      return (
+        o.order_id.toLowerCase().includes(q) ||
+        o.nama_pelanggan.toLowerCase().includes(q) ||
+        o.email.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <h2 className="text-lg font-bold text-[#041954] dark:text-white font-display">
+          {tab === 'orders-pending'
+            ? 'Transaksi Pending'
+            : tab === 'orders-success'
+            ? 'Transaksi Berhasil'
+            : tab === 'orders-processing'
+            ? 'Pesanan Membutuhkan Proses Manual'
+            : 'Semua Transaksi'}
+        </h2>
+        <div className="relative">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Cari order ID atau pelanggan..."
+            className="pl-9 pr-4 py-2 text-xs rounded-xl border border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#091536]"
+          />
+        </div>
+      </div>
+
+      {/* Professional Order Confirmation Modal (with Optional Admin Note Form) */}
+      {fulfillOrder && (
+        <div
+          className="fixed inset-0 z-[105] bg-[#020B2B]/70 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !actionBusy) setFulfillOrder(null);
+          }}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            onSubmit={submitOrderConfirm}
+            className="animate-modal-in bg-white dark:bg-[#091536] border border-slate-200/90 dark:border-blue-800/60 rounded-2xl max-w-lg w-full shadow-2xl shadow-[#020B2B]/40 overflow-hidden"
+          >
+            <div className="h-1 w-full bg-gradient-to-r from-[#033EDD] via-[#38BDF8] to-[#F59E0B]" />
+            <div className="p-6 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800/60 flex items-center justify-center text-[#033EDD] dark:text-blue-400 shrink-0">
+                    <CheckCircle2 className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#033EDD] dark:text-blue-400">
+                      Konfirmasi Pesanan Pelanggan
+                    </div>
+                    <h3 className="text-base sm:text-lg font-bold text-[#041954] dark:text-white font-display truncate">
+                      Order {fulfillOrder.order_id}
+                    </h3>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => setFulfillOrder(null)}
+                  aria-label="Tutup dialog"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-blue-950/60"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#050C24]/80 border border-slate-200 dark:border-blue-900/50 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400">Pelanggan</span>
+                  <span className="font-semibold text-[#041954] dark:text-white truncate">
+                    {fulfillOrder.nama_pelanggan} ({fulfillOrder.email})
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400">Produk</span>
+                  <span className="font-semibold text-[#041954] dark:text-white text-right">
+                    {fulfillOrder.items.map((i) => `${i.nama_produk} (${i.jumlah}x)`).join(', ') || '-'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400">Total Pembayaran</span>
+                  <span className="font-bold text-[#033EDD] dark:text-blue-400 tabular-nums">
+                    {formatRupiah(fulfillOrder.total_bayar)}
+                  </span>
+                </div>
+                {fulfillOrder.catatan && (
+                  <div className="pt-2 border-t border-slate-200 dark:border-blue-900/50">
+                    <span className="text-slate-500 dark:text-slate-400 block mb-0.5">Info / Catatan Order Saat Ini:</span>
+                    <p className="text-slate-700 dark:text-slate-200 break-words leading-relaxed">
+                      {fulfillOrder.catatan}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-[#041954] dark:text-slate-200 mb-1.5">
+                  <FileText className="w-3.5 h-3.5 text-[#033EDD] dark:text-blue-400" />
+                  <span>Catatan Admin untuk Pembeli (Opsional)</span>
+                </label>
+                <textarea
+                  rows={3}
+                  value={fulfillResult}
+                  onChange={(e) => setFulfillResult(e.target.value)}
+                  placeholder="Contoh: Top up berhasil dikirim ke ID tujuan, detail login akun premium, atau instruksi aktivasi... (Boleh dikosongkan)"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#050C24] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+                <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Catatan bersifat opsional. Jika diisi, catatan akan tampil di menu Riwayat Pembelian akun pembeli dan disertakan di dalam email notifikasi konfirmasi.
+                </p>
+              </div>
+            </div>
+
+            <div className="px-6 py-4 bg-slate-50/90 dark:bg-[#050C24]/70 border-t border-slate-100 dark:border-blue-900/50 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => setFulfillOrder(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#091536] text-xs font-semibold text-slate-700 dark:text-slate-200"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={actionBusy}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#033EDD] to-[#041954] hover:from-[#0334BE] hover:to-[#021244] text-white text-xs font-semibold shadow-sm disabled:opacity-60"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {actionBusy ? 'Mengkonfirmasi...' : 'Konfirmasi Pesanan & Kirim Email'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Professional Cancel & Midtrans Auto-Refund Modal */}
+      {refundOrder && (
+        <div
+          className="fixed inset-0 z-[105] bg-[#020B2B]/70 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !actionBusy) {
+              setRefundOrder(null);
+              setRefundForceNeeded(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="animate-modal-in bg-white dark:bg-[#091536] border border-slate-200/90 dark:border-blue-800/60 rounded-2xl max-w-lg w-full shadow-2xl shadow-[#020B2B]/40 overflow-hidden"
+          >
+            <div className="h-1 w-full bg-gradient-to-r from-rose-500 via-amber-500 to-rose-600" />
+            <div className="p-6 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-900/60 flex items-center justify-center text-rose-600 dark:text-rose-400 shrink-0">
+                    <AlertTriangle className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400">
+                      {refundOrder.payment_status === 'BERHASIL'
+                        ? 'Pembatalan & Refund Otomatis Midtrans'
+                        : 'Pembatalan Transaksi Pending'}
+                    </div>
+                    <h3 className="text-base sm:text-lg font-bold text-[#041954] dark:text-white font-display truncate">
+                      {refundOrder.order_id}
+                    </h3>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => {
+                    setRefundOrder(null);
+                    setRefundForceNeeded(null);
+                  }}
+                  aria-label="Tutup dialog"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-blue-950/60"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 rounded-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-900 dark:text-rose-200 space-y-1.5 leading-relaxed">
+                {refundOrder.payment_status === 'BERHASIL' ? (
+                  <>
+                    <p className="font-semibold flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4 shrink-0" />
+                      Pengembalian Dana Otomatis ke Nomor / Rekening Pengirim
+                    </p>
+                    <p>
+                      Sistem akan mengirimkan perintah <strong>Midtrans Core API Refund</strong> sebesar{' '}
+                      <strong className="tabular-nums">{formatRupiah(refundOrder.total_bayar)}</strong> ke sumber pembayaran asal (
+                      <strong>{refundOrder.payment_method || 'Midtrans'}</strong>), mengembalikan stok manual, membatalkan poin loyalitas terkait, dan mengirim email konfirmasi refund ke{' '}
+                      <strong>{refundOrder.email}</strong>.
+                    </p>
+                  </>
+                ) : (
+                  <p>
+                    Transaksi pending akan dibatalkan melalui <strong>Midtrans Cancel API</strong> sehingga invoice tidak dapat dibayar lagi dan pelanggan menerima notifikasi pembatalan.
+                  </p>
+                )}
+              </div>
+
+              {refundForceNeeded && (
+                <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200 space-y-1">
+                  <div className="font-bold">Respon Gateway Midtrans:</div>
+                  <p>{refundForceNeeded}</p>
+                  <p className="text-[11px] opacity-80">
+                    Catatan: Beberapa kanal Virtual Account tertentu memerlukan pengembalian melalui dashboard Midtrans/IRIS atau transfer manual. Anda dapat mencatat status batal &amp; refund pada sistem toko jika refund dilakukan via kanal tersebut.
+                  </p>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-[#041954] dark:text-slate-200 mb-1.5">
+                  Alasan Pembatalan / Catatan Refund (Opsional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={refundReason}
+                  onChange={(e) => setRefundReason(e.target.value)}
+                  placeholder="Contoh: Stok sedang gangguan atau permintaan pembatalan dari pembeli..."
+                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#050C24]"
+                />
+              </div>
+            </div>
+
+            <div className="px-6 py-4 bg-slate-50/90 dark:bg-[#050C24]/70 border-t border-slate-100 dark:border-blue-900/50 flex flex-wrap items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => {
+                  setRefundOrder(null);
+                  setRefundForceNeeded(null);
+                }}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#091536] text-xs font-semibold"
+              >
+                Tutup
+              </button>
+              {refundForceNeeded ? (
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => void submitCancelOrRefund(true)}
+                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold disabled:opacity-60"
+                >
+                  {actionBusy ? 'Memproses...' : 'Tetap Batalkan & Catat Refund di Sistem'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => void submitCancelOrRefund(false)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-sm disabled:opacity-60"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  {actionBusy
+                    ? 'Memproses Midtrans...'
+                    : refundOrder.payment_status === 'BERHASIL'
+                      ? 'Batalkan & Auto Refund Midtrans'
+                      : 'Batalkan Transaksi'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="bg-white dark:bg-[#091536] border border-slate-200 dark:border-blue-900/60 rounded-xl overflow-x-auto">
+        <table className="w-full text-left text-sm">
+          <thead>
+            <tr className="border-b border-slate-200 dark:border-blue-900/60 text-xs text-slate-500">
+              <th className="p-4">Order</th>
+              <th className="p-4">Pelanggan</th>
+              <th className="p-4 text-right">Total</th>
+              <th className="p-4">Pembayaran</th>
+              <th className="p-4">Fulfillment</th>
+              <th className="p-4 text-right">Aksi</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 dark:divide-blue-900/40">
+            {filteredOrders.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="p-8 text-center text-xs text-slate-500">
+                  Belum ada data transaksi.
+                </td>
+              </tr>
+            ) : (
+              filteredOrders.map((o) => (
+                <tr key={o.order_id} className="hover:bg-slate-50/70 dark:hover:bg-blue-950/30">
+                  <td className="p-4">
+                    <div className="font-mono text-xs font-semibold text-[#041954] dark:text-white">{o.order_id}</div>
+                    <div className="text-[11px] text-slate-500">{formatDateId(o.tanggal_order)}</div>
+                  </td>
+                  <td className="p-4 text-xs">
+                    <div className="font-semibold text-[#041954] dark:text-white">{o.nama_pelanggan}</div>
+                    <div className="text-slate-500">{o.email}</div>
+                  </td>
+                  <td className="p-4 text-right font-semibold tabular-nums text-xs">
+                    {formatRupiah(o.total_bayar)}
+                  </td>
+                  <td className="p-4 text-xs font-semibold">
+                    <span
+                      className={
+                        o.payment_status === 'BERHASIL'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : o.payment_status === 'REFUND' || o.payment_status === 'DIBATALKAN'
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                      }
+                    >
+                      {o.payment_status}
+                    </span>
+                  </td>
+                  <td className="p-4 text-xs">{o.fulfillment_status}</td>
+                  <td className="p-4 text-right space-x-1.5 whitespace-nowrap">
+                    {o.payment_status === 'BERHASIL' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFulfillOrder(o);
+                          setFulfillResult('');
+                        }}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                          o.fulfillment_status !== 'SELESAI'
+                            ? 'bg-[#033EDD] hover:bg-[#022EA8] text-white'
+                            : 'border border-blue-200 dark:border-blue-800 text-[#033EDD] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {o.fulfillment_status !== 'SELESAI' ? 'Konfirmasi' : 'Catatan'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await apiRequest<{ status: Record<string, unknown> }>(
+                          `/api/admin/orders/${o.order_id}/check-midtrans`,
+                          { method: 'POST' }
+                        );
+                        showToast(`Status Midtrans: ${String(res.status.transaction_status || '-')}`, 'info');
+                      }}
+                      title="Cek Status Midtrans"
+                      className="p-1.5 rounded-lg border border-slate-200 dark:border-blue-900/70 text-slate-600 dark:text-slate-300 hover:text-[#033EDD]"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                    {(o.payment_status === 'BERHASIL' || o.payment_status === 'PENDING') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRefundOrder(o);
+                          setRefundReason('');
+                          setRefundForceNeeded(null);
+                        }}
+                        title={
+                          o.payment_status === 'BERHASIL'
+                            ? 'Batalkan & Auto Refund Midtrans'
+                            : 'Batalkan Transaksi Pending'
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>{o.payment_status === 'BERHASIL' ? 'Refund' : 'Batalkan'}</span>
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

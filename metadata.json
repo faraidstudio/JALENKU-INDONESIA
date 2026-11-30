@@ -1,0 +1,8 @@
+{
+  "name": "JALENKU INDONESIA",
+  "description": "Pusat Pembelian Produk Digital Murah, Mudah, Cepat, dan Terpercaya.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

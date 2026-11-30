@@ -1,0 +1,46 @@
+import './server/loadEnv.js';
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { createApp } from './server/app.js';
+import { initializeDatabase, isSheetsConfigured } from './server/services/googleSheets.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT || 3000);
+
+async function startServer() {
+  const app = createApp();
+
+  if (isSheetsConfigured()) {
+    initializeDatabase().catch((err) => {
+      console.error('Database initialization warning:', err instanceof Error ? err.message : err);
+    });
+  }
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      const indexFile = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build output not found.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`JALENKU INDONESIA running at http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer();

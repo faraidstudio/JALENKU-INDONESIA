@@ -1,0 +1,1276 @@
+# MASTER PROMPT PEMBANGUNAN JALENKU INDONESIA
+## FULL-STACK DIGITAL MARKETPLACE — GOOGLE AI STUDIO + VERCEL + FIREBASE + GOOGLE SHEETS + GOOGLE DRIVE + GAS
+
+Bertindaklah sebagai Senior Full-Stack Developer, Software Architect, UI/UX Designer, Database Engineer, Firebase Specialist, Google Workspace API Specialist, dan Payment Gateway Integration Specialist.
+
+Saya ingin Anda MEMBANGUN LANGSUNG aplikasi e-commerce produk digital profesional bernama:
+
+**JALENKU INDONESIA**
+
+Tagline: Pusat Pembelian Produk Digital Murah, Mudah, Cepat, dan Terpercaya.
+
+Aplikasi harus benar-benar berfungsi, bukan sekadar mockup, prototype, desain, atau dashboard dengan data palsu.
+
+Jangan hanya memberikan tutorial dan contoh kode. Bangun aplikasi lengkap dengan frontend, backend, database, autentikasi, penyimpanan file, pembayaran, otomatisasi email, dan seluruh fitur administrasi.
+
+Semua tombol, formulir, halaman, transaksi, dan integrasi harus berfungsi.
+
+---
+
+# 1. TEKNOLOGI DAN ARSITEKTUR WAJIB
+
+Gunakan teknologi berikut:
+
+**Pembangunan dan deployment**
+- Google AI Studio Build Mode sebagai tempat membangun aplikasi.
+- React + TypeScript untuk frontend.
+- Node.js + TypeScript untuk backend.
+- Vercel untuk deployment.
+- Vercel Functions/API Routes untuk backend.
+- GitHub sebagai repository source code.
+
+**Integrasi layanan**
+- Firebase Authentication: login dan registrasi Google.
+- Google Sheets API: database utama.
+- Google Drive API: penyimpanan gambar dan file.
+- Google Apps Script (GAS): sistem email otomatis dan scheduler tagihan.
+- GmailApp/MailApp: pengiriman email melalui GAS.
+- Midtrans Snap: pembayaran otomatis.
+- Chart.js atau Recharts: grafik dashboard.
+- Lucide Icons: ikon.
+- Inter atau Plus Jakarta Sans: font.
+
+**Ketentuan arsitektur:**
+
+1. Vercel menjadi tempat deployment aplikasi.
+2. Jangan menggunakan Blogger.
+3. Jangan menggunakan Google Apps Script sebagai backend utama aplikasi.
+4. Seluruh proses bisnis utama dijalankan melalui backend Vercel.
+5. Google Sheets menjadi database utama.
+6. Google Drive menjadi penyimpanan file.
+7. Firebase Authentication menjadi sistem identitas pengguna.
+8. GAS khusus untuk pengiriman email otomatis dan pemeriksaan jadwal tagihan.
+9. Frontend tidak boleh mengakses Google Sheets atau Drive secara langsung menggunakan kredensial rahasia.
+10. Seluruh integrasi Google API harus dilakukan melalui backend.
+11. Jangan menggunakan localStorage sebagai database.
+12. Jangan membuat data transaksi palsu sebagai data nyata.
+
+# 2. ARSITEKTUR SISTEM
+
+Bangun sistem dengan alur berikut:
+
+FRONTEND REACT
+↓
+BACKEND VERCEL
+├── Firebase Authentication
+├── Google Sheets API
+├── Google Drive API
+├── Midtrans API
+└── Google Apps Script Email Service
+
+Google Apps Script memiliki tugas khusus:
+
+- Menerima permintaan pengiriman email dari backend Vercel.
+- Mengirim email transaksi kepada pelanggan.
+- Mengirim email notifikasi kepada admin.
+- Menjalankan pemeriksaan jatuh tempo tagihan secara berkala.
+- Mengirim pengingat otomatis berdasarkan pengaturan admin.
+- Mencatat semua pengiriman email ke Google Sheets.
+- Mencegah email terkirim dua kali.
+
+Gunakan komunikasi backend Vercel ke GAS melalui endpoint Web App yang dilindungi shared secret atau mekanisme autentikasi server yang aman.
+
+Jangan mengekspos URL rahasia, token, atau shared secret pada frontend.
+
+GAS harus memiliki time-driven trigger untuk menjalankan pemeriksaan tagihan secara otomatis.
+
+Gunakan zona waktu Asia/Jakarta.
+
+# 3. IDENTITAS VISUAL DAN DESAIN
+
+Buat desain marketplace digital premium, modern, elegan, profesional, dan nyaman digunakan.
+
+Identitas:
+- Nama: JALENKU INDONESIA.
+- Warna utama: biru modern.
+- Warna sekunder: putih.
+- Aksen: biru muda dan gradasi.
+- Background: putih dan abu-abu muda.
+- Font: Inter atau Plus Jakarta Sans.
+
+Ketentuan desain:
+- Full-screen.
+- Responsive untuk Android, iPhone, tablet, dan desktop.
+- Navigasi modern.
+- Animasi transisi halus.
+- Loading skeleton.
+- Toast notification.
+- Modal konfirmasi.
+- Empty state.
+- Search dengan debounce.
+- Pagination.
+- Dark mode opsional.
+- Dashboard admin menggunakan sidebar.
+- Tampilan mobile menggunakan bottom navigation.
+
+Buat tampilan seperti marketplace digital profesional, bukan template toko online sederhana.
+
+# 4. HALAMAN BERANDA
+
+Buat halaman utama dengan:
+
+**Header**
+- Logo JALENKU INDONESIA.
+- Beranda.
+- Semua Produk.
+- Kategori.
+- Riwayat Transaksi.
+- Langganan Saya.
+- Tukar Poin.
+- Keranjang.
+- Login/Profil.
+
+**Hero Section**
+
+Judul:
+"Semua Kebutuhan Digitalmu, Ada di JALENKU!"
+
+Subjudul:
+"Belanja produk digital favoritmu dengan harga terjangkau, pembayaran otomatis, dan pelayanan cepat."
+
+Tombol:
+- Belanja Sekarang.
+- Lihat Katalog.
+
+**Keunggulan**
+- Harga bersahabat.
+- Pembayaran otomatis.
+- Transaksi aman.
+- Poin setiap pembelian.
+- Pelayanan cepat.
+
+**Katalog Produk**
+
+Setiap kartu produk menampilkan:
+- Foto.
+- Nama produk.
+- Kategori.
+- Deskripsi singkat.
+- Harga normal.
+- Harga jual.
+- Harga promo.
+- Label diskon.
+- Ketersediaan.
+- Tombol Detail.
+- Tombol Beli.
+
+Fitur:
+- Pencarian.
+- Filter kategori.
+- Urutkan harga.
+- Produk terbaru.
+- Produk terlaris.
+- Produk rekomendasi.
+
+Semua produk harus dibaca secara dinamis dari Google Sheets.
+
+# 5. KATEGORI PRODUK
+
+Buat kategori awal:
+- Top Up Game.
+- Voucher Game.
+- Aplikasi Premium.
+- Streaming.
+- Pulsa dan Paket Data.
+- Voucher Digital.
+- Lisensi Software.
+- Produk Digital Lainnya.
+
+Admin dapat menambah, mengedit, menghapus, mengaktifkan, menonaktifkan, mengunggah gambar, dan mengatur urutan kategori.
+
+Kategori harus dinamis.
+
+# 6. DETAIL PRODUK DAN CHECKOUT
+
+Halaman detail menampilkan:
+- Gambar produk.
+- Nama.
+- Kategori.
+- Deskripsi.
+- Harga.
+- Masa aktif.
+- Ketentuan pembelian.
+- Cara penggunaan.
+- Poin reward.
+- Stok.
+
+Checkout menyediakan:
+- Nama pelanggan.
+- Email.
+- Nomor WhatsApp.
+- Produk.
+- Variasi.
+- Jumlah.
+- Voucher.
+- Poin yang digunakan.
+- Subtotal.
+- Diskon.
+- Total pembayaran.
+
+Harga wajib dihitung ulang di backend.
+
+Jangan pernah mempercayai nominal harga dari frontend.
+
+Buat validasi stok, voucher, poin, jumlah pembelian, dan kepemilikan akun.
+
+# 7. FIREBASE AUTHENTICATION
+
+Integrasikan Firebase Authentication menggunakan Google Sign-In.
+
+Fitur:
+- Login Google.
+- Registrasi Google.
+- Logout.
+- Foto profil.
+- Nama.
+- Email.
+- Firebase UID.
+- Persistensi sesi.
+- Penanganan token kedaluwarsa.
+- Sinkronisasi pengguna ke Sheets.
+
+Buat profil otomatis ketika pengguna pertama kali login.
+
+Data pengguna:
+- user_id.
+- firebase_uid.
+- nama.
+- email.
+- whatsapp.
+- foto_profil.
+- role.
+- status.
+- total_transaksi.
+- total_pembelian.
+- total_poin.
+- tanggal_daftar.
+- last_login.
+
+Backend harus memverifikasi Firebase ID Token menggunakan Firebase Admin SDK.
+
+Role admin ditentukan melalui daftar UID admin yang disimpan secara aman pada environment variables.
+
+Jangan pernah menentukan role berdasarkan data dari browser.
+
+# 8. DATABASE GOOGLE SHEETS
+
+Buat spreadsheet utama:
+
+JALENKU INDONESIA DATABASE
+
+Buat fungsi inisialisasi otomatis yang membuat sheet dan header jika belum tersedia tanpa menghapus data lama.
+
+Buat sheet berikut:
+
+**Users**
+
+user_id, firebase_uid, nama, email, whatsapp, foto_profil, role, status, total_transaksi, total_pembelian, total_poin, tanggal_daftar, last_login.
+
+**Products**
+
+product_id, nama_produk, slug, kategori_id, deskripsi, gambar, harga_normal, harga_jual, harga_promo, tipe_produk, sistem_pengiriman, masa_aktif, stok, status, produk_unggulan, poin_reward, tanggal_dibuat, tanggal_update.
+
+**Categories**
+
+kategori_id, nama_kategori, slug, gambar, deskripsi, status, urutan.
+
+**Orders**
+
+order_id, user_id, nama_pelanggan, email, whatsapp, tanggal_order, subtotal, diskon, poin_digunakan, total_bayar, payment_method, payment_status, fulfillment_status, midtrans_transaction_id, snap_token, tanggal_pembayaran, tanggal_selesai, catatan.
+
+**Order_Items**
+
+item_id, order_id, product_id, nama_produk, variasi, harga, jumlah, subtotal.
+
+**Payments**
+
+payment_id, order_id, transaction_id, payment_type, gross_amount, transaction_status, fraud_status, signature_valid, waktu_notifikasi, tanggal_update.
+
+**Digital_Stock**
+
+kode_id, product_id, kode_digital, status_stok, order_id, tanggal_penggunaan.
+
+**Subscriptions**
+
+subscription_id, user_id, product_id, order_id, nama_produk, tanggal_mulai, tanggal_berakhir, periode, harga_perpanjangan, status_langganan, pengingat_terakhir, tanggal_perpanjangan.
+
+**Points**
+
+point_id, user_id, order_id, tipe, jumlah_poin, keterangan, tanggal.
+
+**Vouchers**
+
+voucher_id, kode_voucher, nama_voucher, jenis_diskon, nilai_diskon, minimal_pembelian, maksimal_diskon, biaya_poin, masa_berlaku, kuota, kuota_terpakai, status.
+
+**Voucher_Usage**
+
+usage_id, voucher_id, user_id, order_id, jumlah_diskon, tanggal.
+
+**Settings**
+
+setting_key, setting_value, deskripsi.
+
+**Admin_Logs**
+
+log_id, admin_uid, aktivitas, detail, waktu.
+
+**Notifications**
+
+notification_id, user_id, judul, pesan, jenis, status_baca, tanggal.
+
+**Billing**
+
+billing_id, user_id, subscription_id, order_id, nama_pelanggan, email, nama_tagihan, jumlah_tagihan, tanggal_dibuat, tanggal_jatuh_tempo, status_tagihan, tanggal_pembayaran, keterangan.
+
+**Email_Logs**
+
+email_id, recipient, recipient_type, email_type, related_id, subject, scheduled_date, sent_at, status, error_message, unique_key.
+
+**Email_Queue**
+
+queue_id, recipient, recipient_type, email_type, related_id, subject, email_data, scheduled_at, status, attempt_count, sent_at, unique_key.
+
+**Billing_Reminders**
+
+reminder_id, billing_id, user_id, days_before_due, scheduled_date, scheduled_time, status, email_log_id, unique_key.
+
+**Email_Settings**
+
+setting_key, setting_value, description.
+
+Google Sheets harus menjadi sumber data utama.
+
+Gunakan batch read/write, caching yang terkontrol, ID unik, validasi data, dan mekanisme penguncian untuk proses kritis.
+
+Jangan menghapus transaksi lama ketika melakukan inisialisasi ulang.
+
+# 9. INTEGRASI GOOGLE DRIVE
+
+Buat folder utama:
+
+JALENKU INDONESIA
+
+Subfolder:
+1. Product Images.
+2. Category Images.
+3. Digital Products.
+4. Transaction Documents.
+5. Email Assets.
+6. Application Assets.
+
+Fitur:
+- Upload gambar.
+- Mengganti gambar.
+- Menghapus gambar.
+- Menampilkan gambar.
+- Menyimpan file ID.
+- Menyimpan metadata ke Sheets.
+
+Gunakan Google Drive API melalui backend Vercel.
+
+Buat fungsi:
+- createFolderStructure().
+- uploadFile().
+- deleteFile().
+- getFileUrl().
+- saveProductImage().
+- saveCategoryImage().
+
+File privat seperti lisensi dan kode digital tidak boleh dibuat publik.
+
+Gunakan Google Service Account atau mekanisme autentikasi server yang sesuai.
+
+Sediakan konfigurasi:
+- Google Cloud Project.
+- Google Sheets API.
+- Google Drive API.
+- Service Account.
+- Spreadsheet ID.
+- Drive Folder ID.
+
+Sediakan halaman pengujian koneksi Google Sheets dan Drive.
+
+# 10. INTEGRASI MIDTRANS SNAP
+
+Integrasikan Midtrans Snap.
+
+Metode pembayaran mengikuti metode yang aktif pada akun Midtrans:
+- QRIS.
+- GoPay.
+- Virtual Account.
+- Transfer bank.
+- Kartu kredit/debit.
+- Metode lain yang tersedia.
+
+Alur:
+1. Pelanggan checkout.
+2. Backend memvalidasi produk.
+3. Backend menghitung harga.
+4. Backend membuat order ID.
+5. Pesanan disimpan dengan status PENDING.
+6. Backend membuat Snap Token.
+7. Frontend membuka pembayaran.
+8. Midtrans mengirim notifikasi ke backend Vercel.
+9. Backend memverifikasi signature.
+10. Sheets diperbarui.
+11. Fulfillment dijalankan.
+12. Poin diberikan.
+13. Email dikirim ke pelanggan dan admin.
+
+Ketentuan:
+- Server Key hanya di backend.
+- Gunakan Sandbox dan Production.
+- Verifikasi notifikasi dengan formula SHA512(order_id + status_code + gross_amount + ServerKey).
+- Jangan menganggap redirect sukses sebagai bukti pembayaran.
+- Gunakan Get Status API jika diperlukan.
+- Tangani settlement, capture, pending, deny, cancel, expire, dan refund.
+- Gunakan idempotency agar callback berulang tidak menggandakan transaksi, poin, atau pengiriman.
+- Endpoint notifikasi tidak mewajibkan login pelanggan.
+
+# 11. FULFILLMENT PRODUK DIGITAL
+
+Sediakan dua sistem.
+
+**A. Otomatis**
+
+Untuk kode voucher, serial number, lisensi, dan kode digital.
+
+Setelah pembayaran terverifikasi:
+- Ambil satu kode tersedia.
+- Kunci stok.
+- Hubungkan kode ke order.
+- Tandai stok telah digunakan.
+- Tampilkan hasil pada dashboard pelanggan.
+- Kirim email hasil pembelian.
+
+Satu kode tidak boleh digunakan dua kali.
+
+**B. Manual**
+
+Untuk produk yang memerlukan pemrosesan admin.
+
+Setelah pembayaran:
+- Status MENUNGGU_PROSES.
+- Admin menerima email.
+- Admin memproses.
+- Admin memasukkan hasil.
+- Admin menyelesaikan pesanan.
+- Pelanggan menerima email.
+
+Sediakan catatan dan riwayat perubahan status.
+
+# 12. DASHBOARD PELANGGAN
+
+Buat dashboard dengan:
+- Foto profil.
+- Nama.
+- Saldo poin.
+- Total transaksi.
+- Transaksi berhasil.
+- Langganan aktif.
+- Tagihan belum dibayar.
+
+Menu:
+- Ringkasan.
+- Riwayat Pembelian.
+- Detail Transaksi.
+- Langganan Saya.
+- Tagihan Saya.
+- Perpanjangan.
+- Poin Saya.
+- Tukar Voucher.
+- Voucher Saya.
+- Notifikasi.
+- Profil.
+- Logout.
+
+Pelanggan hanya boleh melihat data miliknya.
+
+# 13. SISTEM RIWAYAT TRANSAKSI
+
+Tampilkan:
+- Nomor order.
+- Tanggal.
+- Nama produk.
+- Jumlah.
+- Total pembayaran.
+- Metode pembayaran.
+- Status pembayaran.
+- Status fulfillment.
+
+Filter:
+- Semua.
+- Pending.
+- Berhasil.
+- Sedang diproses.
+- Selesai.
+- Dibatalkan.
+- Kedaluwarsa.
+- Refund.
+
+Sediakan detail transaksi dan tombol bayar ulang jika masih memenuhi ketentuan.
+
+# 14. SISTEM POIN LOYALITAS
+
+Setiap transaksi berhasil dapat memperoleh poin.
+
+Admin mengatur:
+- Persentase poin.
+- Nominal tetap.
+- Minimal transaksi.
+- Aturan pembatalan poin ketika refund.
+
+Poin hanya diberikan setelah pembayaran terverifikasi.
+
+Buat:
+- Saldo poin.
+- Riwayat poin masuk.
+- Riwayat poin keluar.
+- Riwayat kedaluwarsa.
+- Informasi aturan poin.
+
+Cegah pemberian poin ganda.
+
+# 15. SISTEM VOUCHER
+
+Admin dapat membuat voucher dengan:
+- Nama.
+- Kode.
+- Jenis diskon.
+- Nominal.
+- Persentase.
+- Maksimal potongan.
+- Minimal pembelian.
+- Biaya poin.
+- Masa berlaku.
+- Kuota.
+- Status.
+
+Pelanggan dapat melihat, menukar poin, memperoleh kode, dan menggunakan voucher.
+
+Pastikan poin hanya dipotong jika penukaran berhasil.
+
+Cegah penggunaan voucher ganda dan penggunaan setelah kedaluwarsa.
+
+# 16. SISTEM LANGGANAN PRODUK DIGITAL
+
+Dukung produk dengan masa aktif.
+
+Contoh:
+- Aplikasi premium.
+- Streaming.
+- Software.
+- Produk digital berbasis periode.
+
+Admin menentukan:
+- Durasi.
+- Periode.
+- Harga awal.
+- Harga perpanjangan.
+- Tanggal mulai.
+- Tanggal berakhir.
+- Status.
+
+Periode:
+- 7 hari.
+- 14 hari.
+- 30 hari.
+- 90 hari.
+- 180 hari.
+- 365 hari.
+- Periode khusus.
+
+**Pengelolaan langganan**
+
+Pelanggan dapat:
+- Melihat langganan aktif.
+- Melihat tanggal berakhir.
+- Melihat riwayat.
+- Melakukan perpanjangan.
+- Melihat harga perpanjangan.
+- Menerima pengingat email.
+
+Jika perpanjangan dilakukan sebelum masa aktif berakhir, tambahkan durasi dari tanggal berakhir sebelumnya.
+
+Jika masa aktif telah berakhir, hitung dari tanggal pembayaran berhasil.
+
+Gunakan idempotency.
+
+# 17. SISTEM TAGIHAN DAN JATUH TEMPO OTOMATIS
+
+Ini merupakan salah satu fitur utama aplikasi.
+
+Buat sistem tagihan yang terintegrasi dengan Google Sheets dan Google Apps Script.
+
+Setiap tagihan memiliki:
+- Nomor tagihan.
+- ID pelanggan.
+- Nama pelanggan.
+- Email.
+- Nama produk/layanan.
+- Jumlah tagihan.
+- Tanggal dibuat.
+- Tanggal jatuh tempo.
+- Status pembayaran.
+- Keterangan.
+- Link pembayaran.
+- Riwayat email pengingat.
+
+Status tagihan:
+- DRAFT.
+- BELUM DIBAYAR.
+- MENUNGGU PEMBAYARAN.
+- LUNAS.
+- TERLAMBAT.
+- DIBATALKAN.
+
+**Pengaturan jatuh tempo oleh admin**
+
+Admin dapat:
+- Membuat tagihan manual.
+- Membuat tagihan otomatis dari langganan.
+- Mengatur tanggal jatuh tempo.
+- Mengubah tanggal jatuh tempo.
+- Mengatur nominal.
+- Mengatur penerima.
+- Mengatur deskripsi.
+- Mengatur status.
+- Mengirim tagihan secara manual.
+- Mengirim ulang email pengingat.
+
+**Pengaturan pengingat otomatis**
+
+Buat halaman khusus Pengaturan Email Tagihan.
+
+Admin dapat menentukan sendiri kapan email dikirim.
+
+Contoh konfigurasi:
+- H-14 sebelum jatuh tempo.
+- H-7 sebelum jatuh tempo.
+- H-3 sebelum jatuh tempo.
+- H-1 sebelum jatuh tempo.
+- Hari H.
+- H+1 setelah jatuh tempo.
+- H+3 setelah jatuh tempo.
+- H+7 setelah jatuh tempo.
+
+Seluruh pilihan harus bisa diaktifkan atau dinonaktifkan.
+
+Admin juga dapat:
+- Menambah jumlah hari pengingat sendiri.
+- Menghapus jadwal.
+- Mengubah jadwal.
+- Mengatur jam pengiriman.
+- Mengatur menit pengiriman.
+- Mengatur zona waktu.
+- Mengaktifkan email otomatis.
+- Menonaktifkan email otomatis.
+
+Contoh pengaturan:
+
+| Jadwal | Jam Kirim | Status |
+|---|---|---|
+| H-7 | 08.00 WIB | Aktif |
+| H-3 | 08.00 WIB | Aktif |
+| H-1 | 08.00 WIB | Aktif |
+| Hari H | 08.00 WIB | Aktif |
+| H+1 | 09.00 WIB | Aktif |
+
+Pengaturan ini hanya contoh awal. Admin harus dapat mengubah semuanya melalui dashboard.
+
+**Sistem penjadwalan GAS**
+
+Gunakan Google Apps Script time-driven trigger.
+
+Buat fungsi:
+- setupBillingScheduler().
+- checkUpcomingBills().
+- processScheduledReminders().
+- sendBillingReminder().
+- sendOverdueReminder().
+- recordEmailLog().
+- preventDuplicateEmail().
+- updateBillingStatus().
+- syncBillingData().
+
+GAS berjalan secara berkala, misalnya setiap 5 atau 15 menit, untuk memeriksa tagihan yang waktunya sudah tiba.
+
+Ketentuan:
+1. Baca data tagihan dari Google Sheets.
+2. Baca pengaturan email dari Email_Settings.
+3. Periksa tanggal jatuh tempo.
+4. Periksa jadwal H- dan H+.
+5. Periksa jam pengiriman.
+6. Periksa status tagihan.
+7. Pastikan tagihan belum lunas.
+8. Pastikan email pada jadwal tersebut belum pernah dikirim.
+9. Kirim email.
+10. Catat hasil pengiriman.
+11. Tandai jadwal telah diproses.
+
+Gunakan zona waktu Asia/Jakarta.
+
+Jika scheduler terlambat berjalan, sistem harus tetap dapat memproses email yang terlewat selama tagihan masih memenuhi aturan pengiriman.
+
+Jangan mengirim pengingat untuk tagihan yang sudah lunas atau dibatalkan.
+
+Gunakan unique_key berdasarkan kombinasi billing_id, jenis pengingat, dan tanggal jatuh tempo untuk mencegah duplikasi.
+
+**Isi email tagihan**
+
+Buat template email profesional dengan:
+- Logo JALENKU INDONESIA.
+- Nama pelanggan.
+- Nomor tagihan.
+- Nama tagihan.
+- Nominal.
+- Tanggal jatuh tempo.
+- Status.
+- Keterangan.
+- Tombol BAYAR SEKARANG.
+- Informasi kontak admin.
+
+Email harus otomatis menyesuaikan dengan jumlah hari sebelum atau sesudah jatuh tempo.
+
+**Email tagihan kepada admin**
+
+Admin juga dapat menerima notifikasi:
+- Tagihan baru dibuat.
+- Tagihan mendekati jatuh tempo.
+- Tagihan terlambat.
+- Tagihan telah dibayar.
+- Tagihan dibatalkan.
+
+Pengiriman kepada admin dapat diatur melalui dashboard.
+
+# 18. SISTEM EMAIL OTOMATIS TRANSAKSI
+
+Gunakan Google Apps Script sebagai layanan pengiriman email.
+
+Semua email memiliki desain HTML profesional dan responsif.
+
+Jenis email pelanggan:
+1. Selamat datang.
+2. Konfirmasi pesanan.
+3. Pembayaran berhasil.
+4. Pembayaran pending.
+5. Pembayaran kedaluwarsa.
+6. Produk berhasil dikirim.
+7. Pesanan selesai.
+8. Pengingat langganan.
+9. Konfirmasi perpanjangan.
+10. Tagihan baru.
+11. Pengingat jatuh tempo.
+12. Pemberitahuan keterlambatan.
+13. Konfirmasi tagihan lunas.
+14. Penukaran voucher.
+15. Pemberian poin.
+
+Jenis email admin:
+1. Pelanggan baru.
+2. Pesanan baru.
+3. Pembayaran berhasil.
+4. Pembayaran gagal.
+5. Pesanan membutuhkan proses manual.
+6. Langganan baru.
+7. Perpanjangan langganan.
+8. Tagihan baru.
+9. Tagihan mendekati jatuh tempo.
+10. Tagihan terlambat.
+11. Tagihan dibayar.
+12. Error pengiriman email.
+
+**Konfigurasi email**
+
+Admin dapat mengatur:
+- Email admin penerima.
+- Nama pengirim.
+- Alamat balasan.
+- Logo email.
+- Warna template.
+- Footer.
+- Email pelanggan aktif/nonaktif.
+- Email admin aktif/nonaktif.
+- Jenis email yang dikirim.
+- Pengiriman ulang email.
+
+Buat template email yang dapat diedit admin untuk jenis email yang didukung.
+
+**Arsitektur email**
+
+Backend Vercel membuat event email dan mengirim permintaan terautentikasi ke GAS.
+
+GAS menjalankan MailApp.sendEmail() atau GmailApp.sendEmail().
+
+Untuk pengiriman yang perlu antrean, gunakan Email_Queue.
+
+Buat mekanisme:
+- Status QUEUED.
+- PROCESSING.
+- SENT.
+- FAILED.
+- RETRY.
+
+Jika gagal, catat error dan lakukan percobaan ulang dengan batas yang dapat dikonfigurasi.
+
+Jangan mengirim email berulang akibat callback Midtrans atau request yang sama.
+
+Gunakan Email_Logs untuk audit seluruh pengiriman.
+
+# 19. DASHBOARD ADMIN
+
+Buat dashboard admin profesional dengan sidebar.
+
+Menu:
+1. Dashboard Utama.
+2. Katalog Produk.
+3. Kategori.
+4. Variasi Produk.
+5. Stok Digital.
+6. Semua Transaksi.
+7. Transaksi Pending.
+8. Transaksi Berhasil.
+9. Pesanan Diproses.
+10. Manajemen Pelanggan.
+11. Langganan.
+12. Perpanjangan.
+13. Tagihan.
+14. Pengaturan Jatuh Tempo.
+15. Riwayat Email.
+16. Pengaturan Email.
+17. Poin.
+18. Voucher.
+19. Laporan.
+20. Google Drive.
+21. Integrasi Google.
+22. Pengaturan Aplikasi.
+23. Log Aktivitas.
+
+**Dashboard statistik**
+
+Tampilkan:
+- Total pendapatan.
+- Pendapatan hari ini.
+- Pendapatan bulan ini.
+- Total transaksi.
+- Transaksi berhasil.
+- Transaksi pending.
+- Total pelanggan.
+- Produk aktif.
+- Langganan aktif.
+- Langganan akan berakhir.
+- Tagihan belum dibayar.
+- Tagihan terlambat.
+- Total tagihan lunas.
+- Email terkirim.
+- Email gagal.
+
+Grafik:
+- Pendapatan harian.
+- Pendapatan bulanan.
+- Jumlah transaksi.
+- Produk terlaris.
+- Kategori terlaris.
+- Statistik tagihan.
+- Statistik email.
+
+Sediakan filter tanggal.
+
+**Manajemen transaksi**
+
+Admin dapat:
+- Melihat transaksi.
+- Mencari order.
+- Melihat detail.
+- Memproses produk manual.
+- Mengirim ulang email.
+- Memeriksa status Midtrans.
+- Mencatat refund.
+
+Admin tidak boleh mengubah status pembayaran menjadi berhasil hanya dengan mengedit status secara manual.
+
+**Manajemen pelanggan**
+
+Admin dapat:
+- Melihat daftar.
+- Mencari nama/email.
+- Melihat profil.
+- Melihat transaksi.
+- Melihat poin.
+- Melihat langganan.
+- Melihat tagihan.
+- Mengubah status akun.
+- Mengirim email atau notifikasi.
+
+# 20. PENGATURAN APLIKASI
+
+Admin dapat mengatur:
+- Nama aplikasi.
+- Logo.
+- Favicon.
+- Tagline.
+- Warna tema.
+- Email admin.
+- Nomor WhatsApp.
+- Media sosial.
+- Aturan poin.
+- Aturan voucher.
+- Pengaturan langganan.
+- Pengaturan tagihan.
+- Pengaturan email.
+- Pengaturan pembayaran.
+- Maintenance mode.
+- Pengumuman toko.
+
+Buat halaman:
+- Tentang Kami.
+- Cara Pembelian.
+- Syarat dan Ketentuan.
+- Kebijakan Privasi.
+- Bantuan.
+- Kontak.
+
+# 21. KEAMANAN APLIKASI
+
+Terapkan:
+- Firebase ID Token verification.
+- Firebase Admin SDK.
+- Proteksi endpoint admin.
+- Server-side validation.
+- Sanitasi input dan output.
+- Pencegahan XSS.
+- Pencegahan manipulasi harga.
+- Pencegahan manipulasi poin.
+- Pencegahan voucher ganda.
+- Idempotency transaksi.
+- Verifikasi Midtrans.
+- Pembatasan akses Drive.
+- Rate limiting.
+- Audit log.
+- Error handling.
+- Validasi kepemilikan data.
+- Proteksi shared secret GAS.
+
+Jangan pernah:
+- Mengekspos Google Service Account JSON.
+- Mengekspos Midtrans Server Key.
+- Mengekspos Firebase Admin credentials.
+- Mengekspos shared secret GAS.
+- Mengirim kredensial rahasia ke frontend.
+- Memberikan akses langsung ke database kepada pelanggan.
+- Menganggap callback frontend sebagai bukti pembayaran.
+
+# 22. STRUKTUR PROJECT
+
+Gunakan struktur modular seperti:
+
+```text
+jalenku-indonesia/
+├── src/
+│   ├── components/
+│   ├── layouts/
+│   ├── pages/
+│   │   ├── Home/
+│   │   ├── Products/
+│   │   ├── Checkout/
+│   │   ├── Customer/
+│   │   ├── Admin/
+│   │   └── Billing/
+│   ├── hooks/
+│   ├── contexts/
+│   ├── services/
+│   ├── types/
+│   └── utils/
+├── api/
+│   ├── auth/
+│   ├── products/
+│   ├── orders/
+│   ├── payments/
+│   ├── billing/
+│   ├── subscriptions/
+│   ├── customers/
+│   ├── admin/
+│   └── integrations/
+├── server/
+│   ├── services/
+│   │   ├── firebaseAdmin.ts
+│   │   ├── googleSheets.ts
+│   │   ├── googleDrive.ts
+│   │   ├── midtrans.ts
+│   │   ├── gasEmail.ts
+│   │   ├── billing.ts
+│   │   ├── subscriptions.ts
+│   │   └── notifications.ts
+│   ├── middleware/
+│   └── utils/
+├── gas/
+│   ├── Code.gs
+│   ├── EmailService.gs
+│   ├── BillingScheduler.gs
+│   ├── EmailTemplates.gs
+│   └── Config.gs
+├── public/
+├── .env.example
+├── package.json
+├── vercel.json
+└── README.md
+```
+
+Struktur boleh disesuaikan dengan standar Google AI Studio dan Vercel, tetapi seluruh modul harus saling terhubung.
+
+GAS harus menjadi project terpisah yang dapat dipasang melalui Google Apps Script Editor.
+
+# 23. ENVIRONMENT VARIABLES DAN KONFIGURASI
+
+Siapkan file .env.example yang berisi placeholder:
+
+```env
+# Firebase
+VITE_FIREBASE_API_KEY=
+VITE_FIREBASE_AUTH_DOMAIN=
+VITE_FIREBASE_PROJECT_ID=
+VITE_FIREBASE_APP_ID=
+
+# Firebase Admin
+FIREBASE_PROJECT_ID=
+FIREBASE_CLIENT_EMAIL=
+FIREBASE_PRIVATE_KEY=
+
+# Google Sheets
+GOOGLE_SPREADSHEET_ID=
+
+# Google Drive
+GOOGLE_DRIVE_ROOT_FOLDER_ID=
+
+# Google Service Account
+GOOGLE_CLIENT_EMAIL=
+GOOGLE_PRIVATE_KEY=
+
+# Admin
+ADMIN_FIREBASE_UIDS=
+
+# Midtrans
+MIDTRANS_SERVER_KEY=
+MIDTRANS_CLIENT_KEY=
+MIDTRANS_IS_PRODUCTION=false
+
+# Google Apps Script
+GAS_WEB_APP_URL=
+GAS_SHARED_SECRET=
+
+# Application
+APP_URL=
+APP_TIMEZONE=Asia/Jakarta
+```
+
+Sesuaikan konfigurasi dengan metode autentikasi yang benar-benar digunakan.
+
+Environment variables rahasia hanya boleh berada pada konfigurasi backend Vercel.
+
+Jangan mengisi secret dengan nilai palsu.
+
+Buat dokumentasi cara mengisi setiap environment variable.
+
+# 24. DEPLOYMENT VERCEL DAN INSTALASI GAS
+
+Siapkan aplikasi agar dapat langsung dihubungkan dengan GitHub dan dideploy ke Vercel.
+
+Buat:
+- Konfigurasi Vercel.
+- Routing API.
+- Build configuration.
+- Environment variables.
+- Panduan deployment.
+- Panduan custom domain.
+- Panduan pengujian production.
+
+Untuk GAS, buat instruksi:
+1. Membuat project Google Apps Script.
+2. Memasukkan seluruh file GAS.
+3. Mengatur Script Properties.
+4. Mengatur Spreadsheet ID.
+5. Mengatur shared secret.
+6. Menjalankan setupDatabase jika diperlukan.
+7. Menjalankan setupBillingScheduler.
+8. Memberikan izin Gmail dan Spreadsheet.
+9. Deploy sebagai Web App.
+10. Menghubungkan URL GAS ke environment variables Vercel.
+11. Menguji email transaksi.
+12. Menguji pengingat tagihan.
+
+Jangan menganggap GAS sudah aktif sebelum konfigurasi dan otorisasi benar-benar selesai.
+
+# 25. PENGUJIAN SISTEM
+
+Buat halaman atau prosedur pengujian untuk:
+
+- Firebase login.
+- Sinkronisasi pelanggan.
+- Koneksi Google Sheets.
+- Koneksi Google Drive.
+- Upload gambar.
+- Pembuatan produk.
+- Checkout.
+- Midtrans Sandbox.
+- Callback pembayaran.
+- Fulfillment otomatis.
+- Fulfillment manual.
+- Pemberian poin.
+- Penukaran voucher.
+- Perpanjangan langganan.
+- Pembuatan tagihan.
+- Email transaksi pelanggan.
+- Email transaksi admin.
+- Email tagihan.
+- Email pengingat H-.
+- Email keterlambatan H+.
+- Pencegahan email ganda.
+- Pencatatan Email_Logs.
+- Deployment Vercel.
+
+Gunakan data pengujian yang diberi label TEST.
+
+Jangan mencampur transaksi Sandbox dengan transaksi Production.
+
+# 26. ATURAN KERJA AI DEVELOPER
+
+Ikuti aturan berikut:
+
+1. Bangun aplikasi secara langsung, bukan hanya memberikan rancangan.
+2. Jangan membuat tombol dekoratif.
+3. Jangan membuat fungsi kosong.
+4. Jangan menghilangkan fitur.
+5. Jangan mengganti teknologi tanpa persetujuan.
+6. Google Sheets wajib menjadi database utama.
+7. Google Drive wajib menjadi penyimpanan file.
+8. Firebase Authentication wajib berfungsi.
+9. GAS wajib menjalankan sistem email dan scheduler.
+10. Vercel wajib menjadi target deployment.
+11. Jangan menggunakan data palsu sebagai transaksi nyata.
+12. Jangan mengekspos secret.
+13. Pastikan seluruh halaman terhubung.
+14. Pastikan seluruh API memiliki validasi.
+15. Jangan menyatakan fitur selesai jika belum diimplementasikan.
+16. Jika ada integrasi yang membutuhkan konfigurasi manual, siapkan kode dan jelaskan langkahnya secara jelas.
+17. Jika terjadi error, perbaiki terlebih dahulu sebelum melanjutkan.
+18. Pertahankan konsistensi struktur database dan seluruh modul.
+
+Jika hasil terlalu besar, kerjakan secara bertahap tetapi jangan menghilangkan fitur yang telah ditentukan.
+
+Prioritaskan pembangunan aplikasi yang benar-benar dapat dijalankan.
+
+# 27. URUTAN PEMBANGUNAN
+
+Bangun aplikasi dengan tahapan berikut:
+
+**TAHAP 1 — Fondasi Aplikasi**
+- Setup React dan TypeScript.
+- Setup backend.
+- Setup routing.
+- Desain utama.
+- Setup Firebase.
+- Setup environment variables.
+
+**TAHAP 2 — Database dan Integrasi Google**
+- Google Sheets.
+- Google Drive.
+- Inisialisasi database.
+- Pengujian koneksi.
+
+**TAHAP 3 — Marketplace**
+- Beranda.
+- Kategori.
+- Produk.
+- Detail produk.
+- Keranjang.
+- Checkout.
+
+**TAHAP 4 — Autentikasi dan Dashboard**
+- Login.
+- Registrasi.
+- Dashboard pelanggan.
+- Dashboard admin.
+- Manajemen pelanggan.
+
+**TAHAP 5 — Pembayaran dan Fulfillment**
+- Midtrans.
+- Transaksi.
+- Callback.
+- Pengiriman produk otomatis.
+- Pengiriman manual.
+
+**TAHAP 6 — Sistem Loyalitas**
+- Poin.
+- Voucher.
+- Penukaran poin.
+
+**TAHAP 7 — Sistem Langganan dan Tagihan**
+- Langganan.
+- Perpanjangan.
+- Tagihan.
+- Jatuh tempo.
+- Riwayat pembayaran tagihan.
+
+**TAHAP 8 — GAS dan Email Otomatis**
+- Project GAS.
+- Email transaksi pelanggan.
+- Email transaksi admin.
+- Email tagihan.
+- Scheduler H- dan H+.
+- Pengaturan jadwal email.
+- Email logs.
+- Pencegahan email ganda.
+
+**TAHAP 9 — Dashboard Administrasi**
+- Statistik.
+- Laporan.
+- Pengaturan.
+- Riwayat.
+- Log.
+
+**TAHAP 10 — Pengujian dan Deployment**
+- Testing seluruh fitur.
+- Perbaikan error.
+- GitHub.
+- Deployment Vercel.
+- Deployment GAS.
+- Dokumentasi.
+
+# 28. MULAI PEMBANGUNAN
+
+Sekarang mulai bangun JALENKU INDONESIA melalui Google AI Studio Build Mode.
+
+Jangan hanya menjelaskan bagaimana aplikasi dibuat.
+
+Buat langsung source code dan implementasi aplikasi.
+
+Mulai dengan:
+1. Menganalisis seluruh kebutuhan.
+2. Menentukan arsitektur final.
+3. Membuat struktur project.
+4. Membangun desain frontend.
+5. Membangun backend.
+6. Menyiapkan integrasi Firebase.
+7. Menyiapkan integrasi Google Sheets dan Drive.
+8. Menyiapkan integrasi Midtrans.
+9. Menyiapkan GAS untuk email dan penjadwalan tagihan.
+
+Pastikan seluruh keputusan teknis sejak awal mendukung semua fitur.
+
+Jika ada kredensial atau izin yang belum tersedia, buat konfigurasi dan halaman pengujian koneksi agar saya dapat melengkapinya tanpa harus mengubah source code utama.
+
+**TARGET AKHIR:**
+
+JALENKU INDONESIA menjadi marketplace produk digital profesional yang memiliki sistem login Firebase, database Google Sheets, penyimpanan Google Drive, pembayaran otomatis Midtrans, pengelolaan produk digital, poin loyalitas, voucher, langganan, tagihan otomatis, email transaksi kepada pelanggan dan admin, serta pengingat jatuh tempo yang jadwalnya dapat diatur sepenuhnya melalui dashboard admin.
+
+Aplikasi harus dapat di-deploy menggunakan Vercel dan sistem otomatisasi email berjalan melalui Google Apps Script.

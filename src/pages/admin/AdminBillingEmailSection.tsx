@@ -1,0 +1,737 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Plus, Trash2, Send, Play, Save, RefreshCw } from 'lucide-react';
+import { apiRequest, formatDateId, formatRupiah } from '../../services/api';
+import { useToast } from '../../contexts/ToastContext';
+import type {
+  BillingRecord,
+  BillingScheduleRule,
+  EmailConfigPayload,
+  EmailLogRecord,
+  EmailQueueRecord,
+} from '../../types';
+
+export function AdminBillingEmailSection({
+  tab,
+}: {
+  tab: 'billing' | 'billing-schedule' | 'email-logs' | 'email-settings';
+}) {
+  const { showToast } = useToast();
+  const [bills, setBills] = useState<BillingRecord[]>([]);
+  const [emailConfig, setEmailConfig] = useState<EmailConfigPayload | null>(null);
+  const [emailLogs, setEmailLogs] = useState<EmailLogRecord[]>([]);
+  const [emailQueue, setEmailQueue] = useState<EmailQueueRecord[]>([]);
+
+  const [newBill, setNewBill] = useState({
+    nama_pelanggan: '',
+    email: '',
+    nama_tagihan: '',
+    jumlah_tagihan: 50000,
+    tanggal_jatuh_tempo: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+    keterangan: '',
+  });
+  const [showBillForm, setShowBillForm] = useState(false);
+
+  // Custom H-/H+ rule input
+  const [customOffset, setCustomOffset] = useState(-5);
+  const [customHour, setCustomHour] = useState(8);
+  const [customMinute, setCustomMinute] = useState(0);
+
+  // Custom Email Template Editor
+  const [selectedTplKey, setSelectedTplKey] = useState('BILLING_REMINDER');
+  const [tplSubject, setTplSubject] = useState('');
+  const [tplBody, setTplBody] = useState('');
+
+  const loadData = useCallback(async () => {
+    try {
+      const [bRes, eCfg, eLog] = await Promise.all([
+        apiRequest<{ billing: BillingRecord[] }>('/api/admin/billing'),
+        apiRequest<{ config: EmailConfigPayload }>('/api/admin/email-settings'),
+        apiRequest<{ logs: EmailLogRecord[]; queue: EmailQueueRecord[] }>('/api/admin/email-logs'),
+      ]);
+      setBills(bRes.billing);
+      setEmailConfig(eCfg.config);
+      setEmailLogs(eLog.logs);
+      setEmailQueue(eLog.queue);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal memuat data tagihan & email', 'error');
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  useEffect(() => {
+    if (emailConfig?.customTemplates?.[selectedTplKey]) {
+      setTplSubject(emailConfig.customTemplates[selectedTplKey].subject);
+      setTplBody(emailConfig.customTemplates[selectedTplKey].bodyHtml);
+    } else {
+      setTplSubject('');
+      setTplBody('');
+    }
+  }, [selectedTplKey, emailConfig]);
+
+  const saveEmailConfigNow = async (next: EmailConfigPayload) => {
+    const res = await apiRequest<{ config: EmailConfigPayload }>('/api/admin/email-settings', {
+      method: 'PUT',
+      body: JSON.stringify({ config: next }),
+    });
+    setEmailConfig(res.config);
+    showToast('Pengaturan email & jatuh tempo disimpan.', 'success');
+  };
+
+  if (tab === 'billing') {
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">
+              Tagihan & Jatuh Tempo Pelanggan
+            </h2>
+            <p className="text-xs text-slate-500">Buat tagihan manual atau otomatis dari langganan aktif.</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={async () => {
+                const res = await apiRequest<{ createdCount: number }>('/api/admin/billing/generate-from-subs', {
+                  method: 'POST',
+                });
+                showToast(`${res.createdCount} tagihan dibuat dari langganan.`, 'success');
+                loadData();
+              }}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              Generate dari Langganan
+            </button>
+            <button
+              onClick={() => setShowBillForm((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-700 text-white text-xs font-semibold"
+            >
+              <Plus className="w-4 h-4" />
+              Buat Tagihan Manual
+            </button>
+          </div>
+        </div>
+
+        {showBillForm && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await apiRequest('/api/admin/billing', {
+                method: 'POST',
+                body: JSON.stringify(newBill),
+              });
+              showToast('Tagihan berhasil dibuat dan email dikirim.', 'success');
+              setShowBillForm(false);
+              loadData();
+            }}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <input
+                type="text"
+                required
+                placeholder="Nama Pelanggan"
+                value={newBill.nama_pelanggan}
+                onChange={(e) => setNewBill({ ...newBill, nama_pelanggan: e.target.value })}
+                className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <input
+                type="email"
+                required
+                placeholder="Email Pelanggan"
+                value={newBill.email}
+                onChange={(e) => setNewBill({ ...newBill, email: e.target.value })}
+                className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Nama Produk / Layanan Tagihan"
+                value={newBill.nama_tagihan}
+                onChange={(e) => setNewBill({ ...newBill, nama_tagihan: e.target.value })}
+                className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <input
+                type="number"
+                required
+                placeholder="Nominal (Rp)"
+                value={newBill.jumlah_tagihan}
+                onChange={(e) => setNewBill({ ...newBill, jumlah_tagihan: Number(e.target.value) })}
+                className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <input
+                type="date"
+                required
+                value={newBill.tanggal_jatuh_tempo}
+                onChange={(e) => setNewBill({ ...newBill, tanggal_jatuh_tempo: e.target.value })}
+                className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <input
+                type="text"
+                placeholder="Keterangan"
+                value={newBill.keterangan}
+                onChange={(e) => setNewBill({ ...newBill, keterangan: e.target.value })}
+                className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div className="flex gap-2">
+              <button type="submit" className="px-4 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold">
+                Simpan & Kirim Tagihan
+              </button>
+              <button type="button" onClick={() => setShowBillForm(false)} className="px-4 py-2 rounded-lg border text-xs">
+                Batal
+              </button>
+            </div>
+          </form>
+        )}
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                <th className="p-4">Nomor</th>
+                <th className="p-4">Pelanggan</th>
+                <th className="p-4">Tagihan</th>
+                <th className="p-4 text-right">Nominal</th>
+                <th className="p-4">Jatuh Tempo</th>
+                <th className="p-4">Status</th>
+                <th className="p-4 text-right">Aksi</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {bills.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="p-8 text-center text-xs text-slate-500">
+                    Belum ada tagihan. Klik Buat Tagihan Manual untuk membuat tagihan pertama.
+                  </td>
+                </tr>
+              ) : (
+                bills.map((b) => (
+                  <tr key={b.billing_id}>
+                    <td className="p-4 font-mono text-xs">{b.billing_id}</td>
+                    <td className="p-4 text-xs">
+                      <div className="font-semibold">{b.nama_pelanggan}</div>
+                      <div className="text-slate-500">{b.email}</div>
+                    </td>
+                    <td className="p-4 text-xs font-medium">{b.nama_tagihan}</td>
+                    <td className="p-4 text-right font-semibold tabular-nums text-xs">
+                      {formatRupiah(b.jumlah_tagihan)}
+                    </td>
+                    <td className="p-4 text-xs">
+                      <input
+                        type="date"
+                        value={b.tanggal_jatuh_tempo}
+                        onChange={async (e) => {
+                          await apiRequest('/api/admin/billing', {
+                            method: 'POST',
+                            body: JSON.stringify({ ...b, tanggal_jatuh_tempo: e.target.value }),
+                          });
+                          showToast('Tanggal jatuh tempo diperbarui.', 'success');
+                          loadData();
+                        }}
+                        className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-transparent text-xs"
+                      />
+                    </td>
+                    <td className="p-4 text-xs">
+                      <select
+                        value={b.status_tagihan}
+                        onChange={async (e) => {
+                          await apiRequest('/api/admin/billing', {
+                            method: 'POST',
+                            body: JSON.stringify({ ...b, status_tagihan: e.target.value }),
+                          });
+                          loadData();
+                        }}
+                        className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold"
+                      >
+                        <option value="DRAFT">DRAFT</option>
+                        <option value="BELUM DIBAYAR">BELUM DIBAYAR</option>
+                        <option value="MENUNGGU PEMBAYARAN">MENUNGGU PEMBAYARAN</option>
+                        <option value="LUNAS">LUNAS</option>
+                        <option value="TERLAMBAT">TERLAMBAT</option>
+                        <option value="DIBATALKAN">DIBATALKAN</option>
+                      </select>
+                    </td>
+                    <td className="p-4 text-right whitespace-nowrap">
+                      <button
+                        onClick={async () => {
+                          await apiRequest(`/api/admin/billing/${b.billing_id}/remind`, { method: 'POST' });
+                          showToast(`Pengingat email dikirim ke ${b.email}.`, 'success');
+                          loadData();
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-700 text-white text-xs font-semibold"
+                      >
+                        <Send className="w-3 h-3" />
+                        Kirim Pengingat
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  if (tab === 'billing-schedule' && emailConfig) {
+    const formatOffsetLabel = (offset: number) =>
+      offset === 0 ? 'Hari H' : offset < 0 ? `H${offset}` : `H+${offset}`;
+
+    const addCustomRule = () => {
+      const label = formatOffsetLabel(customOffset);
+      const nextRule: BillingScheduleRule = {
+        id: `rule-${Date.now().toString(36)}`,
+        label,
+        offsetDays: customOffset,
+        hour: customHour,
+        minute: customMinute,
+        active: true,
+      };
+      const updated: EmailConfigPayload = {
+        ...emailConfig,
+        billingScheduleRules: [...emailConfig.billingScheduleRules, nextRule].sort(
+          (a, b) => a.offsetDays - b.offsetDays
+        ),
+      };
+      saveEmailConfigNow(updated);
+    };
+
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">
+              Pengaturan Email Jatuh Tempo (H- & H+)
+            </h2>
+              <p className="text-xs text-slate-500">
+              Atur kapan pengingat otomatis dikirim oleh Google Apps Script (WIB otomatis).
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <button
+              onClick={async () => {
+                const res = await apiRequest<{
+                  checkedBills: number;
+                  sentCount: number;
+                  overdueMarked: number;
+                }>('/api/admin/billing/run-scheduler', {
+                  method: 'POST',
+                  body: JSON.stringify({ ignoreTimeWindow: true }),
+                });
+                showToast(
+                  `Scheduler selesai: ${res.checkedBills} tagihan diperiksa, ${res.sentCount} email dipicu, ${res.overdueMarked} ditandai terlambat.`,
+                  'success'
+                );
+                loadData();
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-700 text-white text-xs font-semibold"
+            >
+              <Play className="w-3.5 h-3.5" />
+              Jalankan Pemeriksaan Jatuh Tempo Sekarang
+            </button>
+          </div>
+        </div>
+
+        {/* Global Auto Email Toggle */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <label className="flex items-center gap-3 text-sm font-semibold">
+            <input
+              type="checkbox"
+              checked={emailConfig.autoEmailEnabled}
+              onChange={(e) => saveEmailConfigNow({ ...emailConfig, autoEmailEnabled: e.target.checked })}
+              className="w-4 h-4 accent-blue-700"
+            />
+            Aktifkan Email Pengingat Jatuh Tempo Otomatis
+          </label>
+        </div>
+
+        {/* Rules Table */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                <th className="p-4">Jadwal</th>
+                <th className="p-4">Offset Hari</th>
+                <th className="p-4">Jam Kirim</th>
+                <th className="p-4">Menit</th>
+                <th className="p-4">Status</th>
+                <th className="p-4 text-right">Hapus</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {emailConfig.billingScheduleRules.map((rule, idx) => (
+                <tr key={rule.id}>
+                  <td className="p-4 font-bold text-slate-900 dark:text-white">{rule.label}</td>
+                  <td className="p-4 text-xs tabular-nums">
+                    {rule.offsetDays === 0
+                      ? 'Hari Jatuh Tempo'
+                      : rule.offsetDays < 0
+                      ? `${Math.abs(rule.offsetDays)} hari sebelum`
+                      : `${rule.offsetDays} hari sesudah`}
+                  </td>
+                  <td className="p-4">
+                    <input
+                      type="number"
+                      min={0}
+                      max={23}
+                      value={rule.hour}
+                      onChange={(e) => {
+                        const copy = [...emailConfig.billingScheduleRules];
+                        copy[idx] = { ...rule, hour: Number(e.target.value) };
+                        saveEmailConfigNow({ ...emailConfig, billingScheduleRules: copy });
+                      }}
+                      className="w-16 px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                    />
+                  </td>
+                  <td className="p-4">
+                    <input
+                      type="number"
+                      min={0}
+                      max={59}
+                      value={rule.minute}
+                      onChange={(e) => {
+                        const copy = [...emailConfig.billingScheduleRules];
+                        copy[idx] = { ...rule, minute: Number(e.target.value) };
+                        saveEmailConfigNow({ ...emailConfig, billingScheduleRules: copy });
+                      }}
+                      className="w-16 px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                    />
+                  </td>
+                  <td className="p-4">
+                    <button
+                      onClick={() => {
+                        const copy = [...emailConfig.billingScheduleRules];
+                        copy[idx] = { ...rule, active: !rule.active };
+                        saveEmailConfigNow({ ...emailConfig, billingScheduleRules: copy });
+                      }}
+                      className={`px-3 py-1 rounded-lg text-xs font-semibold ${
+                        rule.active
+                          ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                      }`}
+                    >
+                      {rule.active ? 'Aktif' : 'Nonaktif'}
+                    </button>
+                  </td>
+                  <td className="p-4 text-right">
+                    <button
+                      onClick={() => {
+                        const filtered = emailConfig.billingScheduleRules.filter((r) => r.id !== rule.id);
+                        saveEmailConfigNow({ ...emailConfig, billingScheduleRules: filtered });
+                      }}
+                      className="p-1.5 text-slate-400 hover:text-rose-600"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Add Custom Day Rule */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-end gap-4">
+          <div>
+            <label className="block text-xs text-slate-500 mb-1">Offset Hari (- untuk H-, + untuk H+)</label>
+            <input
+              type="number"
+              value={customOffset}
+              onChange={(e) => setCustomOffset(Number(e.target.value))}
+              className="w-36 px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-500 mb-1">Jam Kirim (0-23)</label>
+            <input
+              type="number"
+              min={0}
+              max={23}
+              value={customHour}
+              onChange={(e) => setCustomHour(Number(e.target.value))}
+              className="w-28 px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-500 mb-1">Menit (0-59)</label>
+            <input
+              type="number"
+              min={0}
+              max={59}
+              value={customMinute}
+              onChange={(e) => setCustomMinute(Number(e.target.value))}
+              className="w-28 px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+          </div>
+          <button
+            onClick={addCustomRule}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Tambah Jadwal Kustom
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (tab === 'email-logs') {
+    return (
+      <div className="space-y-6">
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">
+            Riwayat & Antrean Email GAS
+          </h2>
+          <button
+            onClick={loadData}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Refresh
+          </button>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                <th className="p-4">Waktu</th>
+                <th className="p-4">Penerima</th>
+                <th className="p-4">Jenis</th>
+                <th className="p-4">Subjek</th>
+                <th className="p-4">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {emailLogs.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="p-8 text-center text-xs text-slate-500">
+                    Belum ada log email tercatat.
+                  </td>
+                </tr>
+              ) : (
+                emailLogs.map((l) => (
+                  <tr key={l.email_id}>
+                    <td className="p-4 text-xs text-slate-500">{formatDateId(l.sent_at)}</td>
+                    <td className="p-4 text-xs">
+                      <div className="font-semibold">{l.recipient}</div>
+                      <div className="text-slate-500">{l.recipient_type}</div>
+                    </td>
+                    <td className="p-4 font-mono text-xs">{l.email_type}</td>
+                    <td className="p-4 text-xs">{l.subject}</td>
+                    <td className="p-4 text-xs font-semibold">{l.status}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {emailQueue.length > 0 && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+            <h3 className="text-sm font-bold">Antrean Retry Email ({emailQueue.length})</h3>
+            <div className="space-y-2">
+              {emailQueue.slice(0, 10).map((q) => (
+                <div key={q.queue_id} className="flex items-center justify-between text-xs p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                  <div>
+                    <span className="font-semibold">{q.recipient}</span> · {q.email_type} · Status: {q.status} (Percobaan {q.attempt_count})
+                  </div>
+                  <button
+                    onClick={async () => {
+                      const res = await apiRequest<{ ok: boolean; error?: string }>(
+                        `/api/admin/email-queue/${q.queue_id}/retry`,
+                        { method: 'POST' }
+                      );
+                      showToast(res.ok ? 'Email berhasil dikirim ulang!' : res.error || 'Gagal', res.ok ? 'success' : 'error');
+                      loadData();
+                    }}
+                    className="px-3 py-1 rounded bg-blue-700 text-white font-semibold"
+                  >
+                    Kirim Ulang
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // tab === 'email-settings'
+  if (!emailConfig) return null;
+
+  return (
+    <div className="space-y-6">
+      <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">Pengaturan Email & Template GAS</h2>
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          saveEmailConfigNow(emailConfig);
+        }}
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5"
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-medium mb-1">Email Admin Penerima Notifikasi</label>
+            <input
+              type="email"
+              value={emailConfig.adminEmail}
+              onChange={(e) => setEmailConfig({ ...emailConfig, adminEmail: e.target.value })}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1">Nama Pengirim</label>
+            <input
+              type="text"
+              value={emailConfig.senderName}
+              onChange={(e) => setEmailConfig({ ...emailConfig, senderName: e.target.value })}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1">Alamat Balasan (Reply-To)</label>
+            <input
+              type="email"
+              value={emailConfig.replyToEmail}
+              onChange={(e) => setEmailConfig({ ...emailConfig, replyToEmail: e.target.value })}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1">Warna Utama Template Email</label>
+            <input
+              type="text"
+              value={emailConfig.primaryColor}
+              onChange={(e) => setEmailConfig({ ...emailConfig, primaryColor: e.target.value })}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-medium mb-1">URL Logo Email</label>
+            <input
+              type="text"
+              value={emailConfig.emailLogoUrl || ''}
+              onChange={(e) => setEmailConfig({ ...emailConfig, emailLogoUrl: e.target.value })}
+              placeholder="/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png"
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1">Footer Email</label>
+            <input
+              type="text"
+              value={emailConfig.footerText}
+              onChange={(e) => setEmailConfig({ ...emailConfig, footerText: e.target.value })}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+          <div className="px-3 py-2 text-[11px] font-semibold text-slate-500 bg-slate-50 dark:bg-slate-800/60">
+            Pratinjau Header Email Otomatis
+          </div>
+          <div
+            style={{ backgroundColor: emailConfig.primaryColor || '#033EDD' }}
+            className="py-5 px-6 text-center text-white"
+          >
+            <div className="inline-flex items-center justify-center bg-[#033EDD] p-2.5 rounded-xl">
+              <img
+                src={emailConfig.emailLogoUrl || '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png'}
+                alt="JALENKU INDONESIA"
+                className="w-12 h-12 object-contain"
+              />
+            </div>
+            <div className="text-sm font-extrabold tracking-wide mt-2">JALENKU INDONESIA</div>
+            <div className="text-xs text-blue-100 mt-0.5">Pusat Produk Digital Terpercaya</div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-6 pt-2">
+          <label className="flex items-center gap-2 text-xs font-semibold">
+            <input
+              type="checkbox"
+              checked={emailConfig.customerEmailEnabled}
+              onChange={(e) => setEmailConfig({ ...emailConfig, customerEmailEnabled: e.target.checked })}
+            />
+            Aktifkan Email Pelanggan
+          </label>
+          <label className="flex items-center gap-2 text-xs font-semibold">
+            <input
+              type="checkbox"
+              checked={emailConfig.adminEmailEnabled}
+              onChange={(e) => setEmailConfig({ ...emailConfig, adminEmailEnabled: e.target.checked })}
+            />
+            Aktifkan Email Admin
+          </label>
+        </div>
+
+        <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+          <h3 className="text-sm font-bold">Editor Template Kustom (Opsional)</h3>
+          <select
+            value={selectedTplKey}
+            onChange={(e) => setSelectedTplKey(e.target.value)}
+            className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+          >
+            <option value="WELCOME">Selamat Datang</option>
+            <option value="ORDER_CREATED">Konfirmasi Pesanan</option>
+            <option value="PAYMENT_SUCCESS">Pembayaran Berhasil</option>
+            <option value="ORDER_COMPLETED">Pesanan Selesai</option>
+            <option value="BILLING_NEW">Tagihan Baru</option>
+            <option value="BILLING_REMINDER">Pengingat Jatuh Tempo</option>
+            <option value="BILLING_OVERDUE">Pemberitahuan Keterlambatan</option>
+            <option value="BILLING_PAID">Konfirmasi Tagihan Lunas</option>
+          </select>
+          <input
+            type="text"
+            placeholder="Subjek Kustom (kosongkan untuk default sistem)"
+            value={tplSubject}
+            onChange={(e) => {
+              setTplSubject(e.target.value);
+              setEmailConfig({
+                ...emailConfig,
+                customTemplates: {
+                  ...emailConfig.customTemplates,
+                  [selectedTplKey]: { subject: e.target.value, bodyHtml: tplBody },
+                },
+              });
+            }}
+            className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+          />
+          <textarea
+            rows={4}
+            placeholder="HTML Body Kustom (variabel: {{nama}}, {{related_id}}). Kosongkan untuk template standar profesional."
+            value={tplBody}
+            onChange={(e) => {
+              setTplBody(e.target.value);
+              setEmailConfig({
+                ...emailConfig,
+                customTemplates: {
+                  ...emailConfig.customTemplates,
+                  [selectedTplKey]: { subject: tplSubject, bodyHtml: e.target.value },
+                },
+              });
+            }}
+            className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+          />
+        </div>
+
+        <button type="submit" className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-blue-700 text-white text-xs font-semibold">
+          <Save className="w-4 h-4" />
+          Simpan Pengaturan Email
+        </button>
+      </form>
+    </div>
+  );
+}
