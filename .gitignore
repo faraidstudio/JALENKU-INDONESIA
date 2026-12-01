@@ -2,8 +2,20 @@ node_modules/
 build/
 dist/
 coverage/
+.vercel/
 .DS_Store
 *.log
-.env*
+*.tsbuildinfo
+server.js
+
+# Environment & Secret Files (never commit to GitHub)
+.env
+.env.*
+**/.env
+**/.env.*
 !.env.example
 .jalenku-workspace.json
+*.pem
+*.key
+*-service-account*.json
+*credentials*.json

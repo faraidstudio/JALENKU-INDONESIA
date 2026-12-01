@@ -62,6 +62,17 @@ export async function apiRequest<T>(
 
   let res = await fetch(path, { ...options, headers });
 
+  const method = (options.method || 'GET').toUpperCase();
+  const firstType = res.headers.get('content-type') || '';
+  if (
+    method === 'GET' &&
+    res.status >= 500 &&
+    !firstType.includes('application/json')
+  ) {
+    await new Promise((r) => setTimeout(r, 650));
+    res = await fetch(path, { ...options, headers });
+  }
+
   if (res.status === 401 && tokenRefreshFn) {
     const refreshed = await tokenRefreshFn();
     if (refreshed) {
@@ -78,7 +89,9 @@ export async function apiRequest<T>(
     const errMsg =
       typeof data === 'object' && data && 'error' in data
         ? String((data as { error: unknown }).error)
-        : `Permintaan gagal (${res.status})`;
+        : res.status >= 500
+          ? `Koneksi ke server sempat terganggu (${res.status}). Silakan coba muat ulang sebentar lagi.`
+          : `Permintaan gagal (${res.status})`;
     throw new Error(errMsg);
   }
 

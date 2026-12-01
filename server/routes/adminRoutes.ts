@@ -79,6 +79,29 @@ const upload = multer({
 });
 
 export const adminRouter = Router();
+for (const method of ['get', 'post', 'put', 'delete'] as const) {
+  const orig = adminRouter[method].bind(adminRouter);
+  (adminRouter as unknown as Record<string, (...args: unknown[]) => unknown>)[method] = (
+    path: unknown,
+    ...handlers: unknown[]
+  ) => {
+    const wrapped = handlers.map((h) =>
+      typeof h === 'function'
+        ? (req: unknown, res: unknown, next: (err?: unknown) => void) => {
+            try {
+              const out = (h as (...a: unknown[]) => unknown)(req, res, next);
+              if (out && typeof (out as Promise<unknown>).catch === 'function') {
+                (out as Promise<unknown>).catch(next);
+              }
+            } catch (err) {
+              next(err);
+            }
+          }
+        : h
+    );
+    return (orig as (...a: unknown[]) => unknown)(path, ...wrapped);
+  };
+}
 adminRouter.use(requireAdmin);
 
 // 1. Dashboard Stats & Analytics

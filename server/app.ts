@@ -20,6 +20,21 @@ export function createApp(): express.Express {
     })
   );
 
+  app.use((req, res, next) => {
+    const p = req.path.toLowerCase();
+    if (
+      /(^|\/)\.(env|git|jalenku|vercel)/.test(p) ||
+      p === '/firebase-applet-config.json' ||
+      p === '/package.json' ||
+      p === '/server.ts' ||
+      p === '/server.js'
+    ) {
+      res.status(404).end();
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '5mb' }));
   app.use(express.urlencoded({ extended: true }));
 
@@ -38,6 +53,20 @@ export function createApp(): express.Express {
   app.use('/api', orderRouter);
   app.use('/api', customerRouter);
   app.use('/api', adminRouter);
+
+  app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const status =
+      typeof (err as { status?: number })?.status === 'number'
+        ? (err as { status: number }).status
+        : 500;
+    const message =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Terjadi kesalahan internal server.';
+    if (!res.headersSent) {
+      res.status(status).json({ error: message });
+    }
+  });
 
   return app;
 }

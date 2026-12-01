@@ -1,0 +1,21 @@
+# Environment & Secrets (NEVER upload or publish)
+.env
+.env.*
+!.env.example
+.jalenku-workspace.json
+*.pem
+*.key
+*-service-account*.json
+*credentials*.json
+
+# Local & VCS metadata
+.git
+.gitignore
+.vercel
+.aistudio
+node_modules
+dist
+server.js
+*.log
+*.tsbuildinfo
+gas
