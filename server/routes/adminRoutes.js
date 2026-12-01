@@ -1,0 +1,967 @@
+import { Router } from 'express';
+import multer from 'multer';
+import { requireAdmin } from '../middleware/auth.js';
+import { appendSheetRow, createStoreSpreadsheet, deleteSheetRow, enrichProductsWithMetadata, getActiveSpreadsheetId, getEmailConfig, getSettingsMap, hasServiceAccountSheets, initializeDatabase, invalidateSheetCache, isSheetsConfigured, readSheet, saveEmailConfig, saveProductWithMetadata, syncSheetsBidirectional, testSheetsConnection, upsertSheetRow, } from '../services/googleSheets.js';
+import { autoDetectWorkspaceResources, browseUserDriveWorkspace, createFolderStructure, createRootDriveFolder, deleteFile, downloadDriveFile, getActiveRootFolderId, hasServiceAccountDrive, isDriveConfigured, listDriveFiles, testDriveConnection, uploadFile, } from '../services/googleDrive.js';
+import { getRequestGoogleAccessToken, getWorkspaceResourceConfig, saveWorkspaceResourceConfig, } from '../services/workspaceContext.js';
+import { dispatchEmail, retryEmailQueueItem } from '../services/gasEmail.js';
+import { cancelOrRefundOrderViaMidtrans, getMidtransAdminView, getMidtransTransactionStatus, saveMidtransAdminConfig, testMidtransCredentials, } from '../services/midtrans.js';
+import { createBillingRecord, generateBillingFromSubscriptions, runBillingReminderScheduler, } from '../services/billing.js';
+import { createNotification, recordAdminLog } from '../services/notifications.js';
+import { formatWibDateOnly, generateId, nowWibIso, sanitizeText } from '../utils/crypto.js';
+import { resolveCheckoutFormType } from '../../src/utils/checkoutForm.js';
+const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024 },
+});
+export const adminRouter = Router();
+for (const method of ['get', 'post', 'put', 'delete']) {
+    const orig = adminRouter[method].bind(adminRouter);
+    adminRouter[method] = (path, ...handlers) => {
+        const wrapped = handlers.map((h) => typeof h === 'function'
+            ? (req, res, next) => {
+                try {
+                    const out = h(req, res, next);
+                    if (out && typeof out.catch === 'function') {
+                        out.catch(next);
+                    }
+                }
+                catch (err) {
+                    next(err);
+                }
+            }
+            : h);
+        return orig(path, ...wrapped);
+    };
+}
+adminRouter.use(requireAdmin);
+// 1. Dashboard Stats & Analytics
+adminRouter.get('/admin/stats', async (req, res) => {
+    try {
+        const startDate = sanitizeText(req.query.startDate, 20);
+        const endDate = sanitizeText(req.query.endDate, 20);
+        const [orders, orderItems, users, products, categories, subs, bills, emailLogs] = await Promise.all([
+            readSheet('Orders'),
+            readSheet('Order_Items'),
+            readSheet('Users'),
+            readSheet('Products'),
+            readSheet('Categories'),
+            readSheet('Subscriptions'),
+            readSheet('Billing'),
+            readSheet('Email_Logs'),
+        ]);
+        const today = formatWibDateOnly();
+        const monthPrefix = today.slice(0, 7);
+        const filteredOrders = orders.filter((o) => {
+            const d = o.tanggal_order.slice(0, 10);
+            if (startDate && d < startDate)
+                return false;
+            if (endDate && d > endDate)
+                return false;
+            return true;
+        });
+        const paidOrders = filteredOrders.filter((o) => o.payment_status === 'BERHASIL');
+        const totalPendapatan = paidOrders.reduce((s, o) => s + Number(o.total_bayar || 0), 0);
+        const pendapatanHariIni = paidOrders
+            .filter((o) => o.tanggal_order.slice(0, 10) === today)
+            .reduce((s, o) => s + Number(o.total_bayar || 0), 0);
+        const pendapatanBulanIni = paidOrders
+            .filter((o) => o.tanggal_order.slice(0, 7) === monthPrefix)
+            .reduce((s, o) => s + Number(o.total_bayar || 0), 0);
+        // Daily revenue chart data
+        const dailyMap = new Map();
+        for (const o of filteredOrders) {
+            const d = o.tanggal_order.slice(0, 10);
+            const cur = dailyMap.get(d) || { date: d, revenue: 0, orders: 0 };
+            cur.orders += 1;
+            if (o.payment_status === 'BERHASIL')
+                cur.revenue += Number(o.total_bayar || 0);
+            dailyMap.set(d, cur);
+        }
+        // Top products & categories
+        const paidIds = new Set(paidOrders.map((o) => o.order_id));
+        const prodSales = new Map();
+        const catSales = new Map();
+        const prodToCat = new Map(products.map((p) => [p.product_id, p.kategori_id]));
+        const catNames = new Map(categories.map((c) => [c.kategori_id, c.nama_kategori]));
+        for (const it of orderItems) {
+            if (!paidIds.has(it.order_id))
+                continue;
+            const pCur = prodSales.get(it.product_id) || { name: it.nama_produk, qty: 0, revenue: 0 };
+            pCur.qty += Number(it.jumlah || 1);
+            pCur.revenue += Number(it.subtotal || 0);
+            prodSales.set(it.product_id, pCur);
+            const catId = prodToCat.get(it.product_id) || 'CAT-08';
+            const cName = catNames.get(catId) || catId;
+            const cCur = catSales.get(catId) || { name: cName, qty: 0, revenue: 0 };
+            cCur.qty += Number(it.jumlah || 1);
+            cCur.revenue += Number(it.subtotal || 0);
+            catSales.set(catId, cCur);
+        }
+        const billingStats = [
+            { status: 'Belum Dibayar', count: bills.filter((b) => b.status_tagihan === 'BELUM DIBAYAR').length },
+            { status: 'Terlambat', count: bills.filter((b) => b.status_tagihan === 'TERLAMBAT').length },
+            { status: 'Lunas', count: bills.filter((b) => b.status_tagihan === 'LUNAS').length },
+            { status: 'Dibatalkan', count: bills.filter((b) => b.status_tagihan === 'DIBATALKAN').length },
+        ];
+        const emailStats = [
+            { status: 'Terkirim', count: emailLogs.filter((e) => e.status === 'SENT').length },
+            { status: 'Antrean Preview', count: emailLogs.filter((e) => e.status === 'QUEUED_PREVIEW').length },
+            { status: 'Gagal', count: emailLogs.filter((e) => e.status === 'FAILED').length },
+        ];
+        res.json({
+            kpis: {
+                totalPendapatan,
+                pendapatanHariIni,
+                pendapatanBulanIni,
+                totalTransaksi: filteredOrders.length,
+                transaksiBerhasil: paidOrders.length,
+                transaksiPending: filteredOrders.filter((o) => o.payment_status === 'PENDING').length,
+                totalPelanggan: users.length,
+                produkAktif: products.filter((p) => p.status === 'AKTIF').length,
+                langgananAktif: subs.filter((s) => s.status_langganan === 'AKTIF').length,
+                langgananAkanBerakhir: subs.filter((s) => s.status_langganan === 'AKAN_BERAKHIR').length,
+                tagihanBelumDibayar: bills.filter((b) => b.status_tagihan === 'BELUM DIBAYAR' || b.status_tagihan === 'MENUNGGU PEMBAYARAN').length,
+                tagihanTerlambat: bills.filter((b) => b.status_tagihan === 'TERLAMBAT').length,
+                totalTagihanLunas: bills.filter((b) => b.status_tagihan === 'LUNAS').length,
+                emailTerkirim: emailLogs.filter((e) => e.status === 'SENT' || e.status === 'QUEUED_PREVIEW').length,
+                emailGagal: emailLogs.filter((e) => e.status === 'FAILED').length,
+            },
+            charts: {
+                dailyRevenue: Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
+                topProducts: Array.from(prodSales.values()).sort((a, b) => b.revenue - a.revenue).slice(0, 6),
+                topCategories: Array.from(catSales.values()).sort((a, b) => b.revenue - a.revenue),
+                billingStats,
+                emailStats,
+            },
+        });
+    }
+    catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memuat statistik' });
+    }
+});
+// 2. Products CRUD & Variations
+adminRouter.get('/admin/products', async (_req, res) => {
+    const raw = await readSheet('Products');
+    const products = await enrichProductsWithMetadata(raw);
+    res.json({ products });
+});
+adminRouter.post('/admin/products', async (req, res) => {
+    try {
+        const b = req.body;
+        const productId = sanitizeText(b.product_id, 60) || generateId('PRD');
+        const nama = sanitizeText(b.nama_produk, 160);
+        if (!nama) {
+            res.status(400).json({ error: 'Nama produk wajib diisi.' });
+            return;
+        }
+        const slug = sanitizeText(b.slug, 160) || nama.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        const product = {
+            product_id: productId,
+            nama_produk: nama,
+            slug,
+            kategori_id: sanitizeText(b.kategori_id, 40) || 'CAT-08',
+            deskripsi: sanitizeText(b.deskripsi, 3000),
+            gambar: sanitizeText(b.gambar, 500) || '/src/assets/images/cat_software_cloud_1795968734635.jpg',
+            harga_normal: Number(b.harga_normal || b.harga_jual || 0),
+            harga_jual: Number(b.harga_jual || 0),
+            harga_promo: Number(b.harga_promo || 0),
+            tipe_produk: b.tipe_produk || 'OTOMATIS',
+            sistem_pengiriman: b.sistem_pengiriman || 'OTOMATIS',
+            masa_aktif: Number(b.masa_aktif || 0),
+            stok: Number(b.stok || 0),
+            status: b.status === 'NONAKTIF' ? 'NONAKTIF' : 'AKTIF',
+            produk_unggulan: Boolean(b.produk_unggulan),
+            poin_reward: Number(b.poin_reward || 0),
+            tanggal_dibuat: b.tanggal_dibuat || nowWibIso(),
+            tanggal_update: nowWibIso(),
+            variasi: Array.isArray(b.variasi) ? b.variasi : [],
+            ketentuan: sanitizeText(b.ketentuan, 2000),
+            cara_penggunaan: sanitizeText(b.cara_penggunaan, 2000),
+            harga_perpanjangan: Number(b.harga_perpanjangan || b.harga_jual || 0),
+        };
+        await saveProductWithMetadata(product);
+        await recordAdminLog(req.userRecord.firebase_uid, 'SIMPAN_PRODUK', `${product.product_id} (${product.nama_produk})`);
+        res.json({ product });
+    }
+    catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan produk' });
+    }
+});
+adminRouter.delete('/admin/products/:id', async (req, res) => {
+    const ok = await deleteSheetRow('Products', 'product_id', String(req.params.id));
+    await recordAdminLog(req.userRecord.firebase_uid, 'HAPUS_PRODUK', String(req.params.id));
+    res.json({ ok });
+});
+// 3. Categories CRUD
+adminRouter.get('/admin/categories', async (_req, res) => {
+    const categories = await readSheet('Categories');
+    const normalized = categories
+        .map((c) => ({ ...c, checkout_form_type: resolveCheckoutFormType(c) }))
+        .sort((a, b) => Number(a.urutan) - Number(b.urutan));
+    res.json({ categories: normalized });
+});
+adminRouter.post('/admin/categories', async (req, res) => {
+    const b = req.body;
+    const nama = sanitizeText(b.nama_kategori, 100);
+    if (!nama) {
+        res.status(400).json({ error: 'Nama kategori wajib diisi.' });
+        return;
+    }
+    const kategoriId = sanitizeText(b.kategori_id, 40) || generateId('CAT');
+    const slug = sanitizeText(b.slug, 120) || nama.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const cat = {
+        kategori_id: kategoriId,
+        nama_kategori: nama,
+        slug,
+        gambar: sanitizeText(b.gambar, 500) || '/src/assets/images/cat_premium_apps_1795968735715.jpg',
+        deskripsi: sanitizeText(b.deskripsi, 500),
+        status: b.status === 'NONAKTIF' ? 'NONAKTIF' : 'AKTIF',
+        urutan: Number(b.urutan || 99),
+        checkout_form_type: resolveCheckoutFormType({
+            kategori_id: kategoriId,
+            nama_kategori: nama,
+            slug,
+            checkout_form_type: b.checkout_form_type,
+        }),
+    };
+    await upsertSheetRow('Categories', 'kategori_id', cat);
+    await recordAdminLog(req.userRecord.firebase_uid, 'SIMPAN_KATEGORI', `${cat.kategori_id} (${cat.nama_kategori})`);
+    res.json({ category: cat });
+});
+adminRouter.delete('/admin/categories/:id', async (req, res) => {
+    const ok = await deleteSheetRow('Categories', 'kategori_id', String(req.params.id));
+    await recordAdminLog(req.userRecord.firebase_uid, 'HAPUS_KATEGORI', String(req.params.id));
+    res.json({ ok });
+});
+// 4. Digital Stock CRUD
+adminRouter.get('/admin/stock', async (_req, res) => {
+    const stock = await readSheet('Digital_Stock');
+    res.json({ stock });
+});
+adminRouter.post('/admin/stock', async (req, res) => {
+    const productId = sanitizeText(req.body.product_id, 60);
+    const rawCodes = String(req.body.codes || '');
+    const lines = rawCodes
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+    if (!productId || lines.length === 0) {
+        res.status(400).json({ error: 'Produk dan minimal 1 kode digital wajib diisi.' });
+        return;
+    }
+    const added = [];
+    for (const code of lines) {
+        const rec = {
+            kode_id: generateId('STK'),
+            product_id: productId,
+            kode_digital: code,
+            status_stok: 'TERSEDIA',
+            order_id: '',
+            tanggal_penggunaan: '',
+        };
+        await appendSheetRow('Digital_Stock', rec);
+        added.push(rec);
+    }
+    await recordAdminLog(req.userRecord.firebase_uid, 'TAMBAH_STOK_DIGITAL', `${added.length} kode untuk ${productId}`);
+    res.json({ addedCount: added.length, added });
+});
+adminRouter.delete('/admin/stock/:id', async (req, res) => {
+    const ok = await deleteSheetRow('Digital_Stock', 'kode_id', String(req.params.id));
+    res.json({ ok });
+});
+// 5. Orders & Manual Fulfillment & Refund
+adminRouter.get('/admin/orders', async (_req, res) => {
+    const [orders, items, stocks] = await Promise.all([
+        readSheet('Orders'),
+        readSheet('Order_Items'),
+        readSheet('Digital_Stock'),
+    ]);
+    const enriched = orders
+        .sort((a, b) => b.tanggal_order.localeCompare(a.tanggal_order))
+        .map((o) => ({
+        ...o,
+        items: items.filter((i) => i.order_id === o.order_id),
+        digitalCodes: stocks.filter((s) => s.order_id === o.order_id).map((s) => s.kode_digital),
+    }));
+    res.json({ orders: enriched });
+});
+adminRouter.post('/admin/orders/:id/fulfill', async (req, res) => {
+    const [orders, items] = await Promise.all([
+        readSheet('Orders'),
+        readSheet('Order_Items'),
+    ]);
+    const order = orders.find((o) => o.order_id === req.params.id);
+    if (!order) {
+        res.status(404).json({ error: 'Order tidak ditemukan.' });
+        return;
+    }
+    if (order.payment_status !== 'BERHASIL') {
+        res.status(400).json({ error: 'Pesanan hanya dapat dikonfirmasi setelah pembayaran BERHASIL.' });
+        return;
+    }
+    const adminNote = sanitizeText(req.body.result ?? req.body.catatan, 1500);
+    const nextStatus = req.body.status === 'DIPROSES' ? 'DIPROSES' : 'SELESAI';
+    const now = nowWibIso();
+    const appUrl = process.env.APP_URL || 'http://localhost:3000';
+    const orderItems = items.filter((i) => i.order_id === order.order_id);
+    const productSummary = orderItems.map((i) => `${i.nama_produk} (${i.jumlah}x)`).join(', ') || 'Produk Digital';
+    const allocatedCodes = [];
+    if (nextStatus === 'SELESAI') {
+        const stocks = await readSheet('Digital_Stock');
+        const alreadyAssigned = stocks.some((s) => s.order_id === order.order_id);
+        if (!alreadyAssigned) {
+            for (const item of orderItems) {
+                const available = stocks.filter((s) => s.product_id === item.product_id && s.status_stok === 'TERSEDIA');
+                if (available.length >= item.jumlah) {
+                    for (let k = 0; k < item.jumlah; k++) {
+                        const stk = available[k];
+                        await upsertSheetRow('Digital_Stock', 'kode_id', {
+                            ...stk,
+                            status_stok: 'TERPAKAI',
+                            order_id: order.order_id,
+                            tanggal_penggunaan: now,
+                        });
+                        allocatedCodes.push(`${item.nama_produk}: ${stk.kode_digital}`);
+                    }
+                }
+            }
+        }
+    }
+    const noteSegments = [];
+    if (order.catatan)
+        noteSegments.push(order.catatan);
+    if (allocatedCodes.length)
+        noteSegments.push(`DELIVERED: ${allocatedCodes.join(' ; ')}`);
+    if (adminNote)
+        noteSegments.push(`CATATAN ADMIN: ${adminNote}`);
+    const updated = {
+        ...order,
+        fulfillment_status: nextStatus,
+        tanggal_selesai: nextStatus === 'SELESAI' ? now : order.tanggal_selesai,
+        catatan: noteSegments.join(' | '),
+    };
+    await upsertSheetRow('Orders', 'order_id', updated);
+    await createNotification({
+        userId: order.user_id,
+        judul: nextStatus === 'SELESAI' ? `Pesanan ${order.order_id} Dikonfirmasi & Selesai` : `Pesanan ${order.order_id} Sedang Diproses`,
+        pesan: adminNote
+            ? `Catatan Admin: ${adminNote}`
+            : `Pesanan ${order.order_id} (${productSummary}) telah dikonfirmasi oleh Admin dan berstatus ${nextStatus}.`,
+        jenis: 'TRANSAKSI',
+    });
+    if (nextStatus === 'SELESAI') {
+        await dispatchEmail({
+            recipient: order.email,
+            recipientType: 'CUSTOMER',
+            emailType: 'ORDER_COMPLETED',
+            relatedId: order.order_id,
+            subject: `[JALENKU INDONESIA] Pesanan ${order.order_id} Dikonfirmasi & Selesai`,
+            title: 'Pesanan Digital Anda Telah Dikonfirmasi',
+            recipientName: order.nama_pelanggan,
+            bodyLines: [
+                'Pesanan Anda telah dikonfirmasi dan diselesaikan oleh tim Admin JALENKU INDONESIA.',
+                ...(allocatedCodes.length ? [`Kode / Data Produk: ${allocatedCodes.join(', ')}`] : []),
+                ...(adminNote
+                    ? [
+                        `Catatan Admin: ${adminNote}`,
+                        'Anda juga dapat melihat catatan serta rincian pesanan ini di menu Riwayat Pembelian akun Anda.',
+                    ]
+                    : ['Silakan periksa dashboard akun Anda untuk melihat detail transaksi dan status pesanan.']),
+            ],
+            details: [
+                { label: 'Nomor Order', value: order.order_id },
+                { label: 'Produk', value: productSummary },
+                { label: 'Total Pembayaran', value: `Rp ${Number(order.total_bayar || 0).toLocaleString('id-ID')}` },
+                { label: 'Status Pesanan', value: 'SELESAI' },
+                ...(adminNote ? [{ label: 'Catatan Admin', value: adminNote }] : []),
+            ],
+            ctaLabel: 'Lihat Riwayat Pembelian',
+            ctaUrl: `${appUrl}/dashboard?tab=orders&order=${order.order_id}`,
+            uniqueKey: `ORDER_COMPLETED:${order.order_id}:${Date.now()}`,
+            forceResend: true,
+        });
+    }
+    await recordAdminLog(req.userRecord.firebase_uid, 'CONFIRM_FULFILL_ORDER', `${order.order_id} -> ${nextStatus}${adminNote ? ' (dengan catatan)' : ''}`);
+    res.json({ order: updated });
+});
+adminRouter.post('/admin/orders/:id/check-midtrans', async (req, res) => {
+    try {
+        const status = await getMidtransTransactionStatus(String(req.params.id));
+        res.json({ status });
+    }
+    catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal cek Midtrans' });
+    }
+});
+async function handleAdminOrderCancelOrRefund(req, res) {
+    try {
+        const reason = sanitizeText(req.body?.reason, 250);
+        const forceRecordOnUnsupported = Boolean(req.body?.forceRecordOnUnsupported);
+        const result = await cancelOrRefundOrderViaMidtrans({
+            orderId: String(req.params.id),
+            reason,
+            forceRecordOnUnsupported,
+        });
+        if (!result.ok) {
+            res.status(400).json(result);
+            return;
+        }
+        await recordAdminLog(req.userRecord.firebase_uid, result.action === 'REFUND' ? 'AUTO_REFUND_MIDTRANS' : 'CANCEL_ORDER_MIDTRANS', `${req.params.id} (${result.refundMode}${result.refundKey ? ` · ${result.refundKey}` : ''})`);
+        res.json(result);
+    }
+    catch (err) {
+        res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Gagal memproses pembatalan/refund Midtrans' });
+    }
+}
+adminRouter.post('/admin/orders/:id/refund', handleAdminOrderCancelOrRefund);
+adminRouter.post('/admin/orders/:id/cancel', handleAdminOrderCancelOrRefund);
+// 6. Customers Management
+adminRouter.get('/admin/customers', async (_req, res) => {
+    const [users, orders, subs, bills, points] = await Promise.all([
+        readSheet('Users'),
+        readSheet('Orders'),
+        readSheet('Subscriptions'),
+        readSheet('Billing'),
+        readSheet('Points'),
+    ]);
+    const customers = users.map((u) => ({
+        ...u,
+        ordersCount: orders.filter((o) => o.user_id === u.user_id).length,
+        subscriptionsCount: subs.filter((s) => s.user_id === u.user_id).length,
+        billsCount: bills.filter((b) => b.user_id === u.user_id).length,
+        pointsEntries: points.filter((p) => p.user_id === u.user_id).length,
+    }));
+    res.json({ customers });
+});
+adminRouter.put('/admin/customers/:id/status', async (req, res) => {
+    const users = await readSheet('Users');
+    const user = users.find((u) => u.user_id === req.params.id);
+    if (!user) {
+        res.status(404).json({ error: 'Pelanggan tidak ditemukan' });
+        return;
+    }
+    const status = req.body.status === 'NONAKTIF' || req.body.status === 'DIBEKUKAN' ? req.body.status : 'AKTIF';
+    const updated = { ...user, status };
+    await upsertSheetRow('Users', 'user_id', updated);
+    await recordAdminLog(req.userRecord.firebase_uid, 'UBAH_STATUS_PELANGGAN', `${user.user_id} -> ${status}`);
+    res.json({ user: updated });
+});
+adminRouter.post('/admin/customers/:id/notify', async (req, res) => {
+    const users = await readSheet('Users');
+    const user = users.find((u) => u.user_id === req.params.id);
+    if (!user) {
+        res.status(404).json({ error: 'Pelanggan tidak ditemukan' });
+        return;
+    }
+    const judul = sanitizeText(req.body.judul, 120);
+    const pesan = sanitizeText(req.body.pesan, 1000);
+    const sendEmail = Boolean(req.body.sendEmail);
+    await createNotification({ userId: user.user_id, judul, pesan, jenis: 'SISTEM' });
+    if (sendEmail && user.email) {
+        await dispatchEmail({
+            recipient: user.email,
+            recipientType: 'CUSTOMER',
+            emailType: 'ADMIN_MESSAGE',
+            relatedId: user.user_id,
+            subject: `[JALENKU INDONESIA] ${judul}`,
+            title: judul,
+            recipientName: user.nama,
+            bodyLines: [pesan],
+            uniqueKey: `ADMIN_MSG:${user.user_id}:${Date.now()}`,
+        });
+    }
+    res.json({ ok: true });
+});
+// 7. Subscriptions Management
+adminRouter.get('/admin/subscriptions', async (_req, res) => {
+    const subs = await readSheet('Subscriptions');
+    res.json({ subscriptions: subs });
+});
+adminRouter.post('/admin/subscriptions', async (req, res) => {
+    const b = req.body;
+    const sub = {
+        subscription_id: sanitizeText(b.subscription_id, 60) || generateId('SUB'),
+        user_id: sanitizeText(b.user_id, 60),
+        product_id: sanitizeText(b.product_id, 60),
+        order_id: sanitizeText(b.order_id, 60),
+        nama_produk: sanitizeText(b.nama_produk, 150),
+        tanggal_mulai: sanitizeText(b.tanggal_mulai, 20) || formatWibDateOnly(),
+        tanggal_berakhir: sanitizeText(b.tanggal_berakhir, 20),
+        periode: Number(b.periode || 30),
+        harga_perpanjangan: Number(b.harga_perpanjangan || 0),
+        status_langganan: b.status_langganan || 'AKTIF',
+        pengingat_terakhir: '',
+        tanggal_perpanjangan: nowWibIso(),
+    };
+    await upsertSheetRow('Subscriptions', 'subscription_id', sub);
+    await recordAdminLog(req.userRecord.firebase_uid, 'SIMPAN_LANGGANAN', sub.subscription_id);
+    res.json({ subscription: sub });
+});
+// 8. Billing & Due Date Automation
+adminRouter.get('/admin/billing', async (_req, res) => {
+    const [billing, reminders] = await Promise.all([
+        readSheet('Billing'),
+        readSheet('Billing_Reminders'),
+    ]);
+    res.json({ billing: billing.sort((a, b) => b.tanggal_dibuat.localeCompare(a.tanggal_dibuat)), reminders });
+});
+adminRouter.post('/admin/billing', async (req, res) => {
+    try {
+        const b = req.body;
+        if (b.billing_id) {
+            const existing = (await readSheet('Billing')).find((x) => x.billing_id === b.billing_id);
+            if (!existing) {
+                res.status(404).json({ error: 'Tagihan tidak ditemukan' });
+                return;
+            }
+            const updated = {
+                ...existing,
+                nama_tagihan: sanitizeText(b.nama_tagihan, 160) || existing.nama_tagihan,
+                jumlah_tagihan: b.jumlah_tagihan !== undefined ? Number(b.jumlah_tagihan) : existing.jumlah_tagihan,
+                tanggal_jatuh_tempo: sanitizeText(b.tanggal_jatuh_tempo, 20) || existing.tanggal_jatuh_tempo,
+                status_tagihan: b.status_tagihan || existing.status_tagihan,
+                keterangan: b.keterangan !== undefined ? sanitizeText(b.keterangan, 500) : existing.keterangan,
+            };
+            await upsertSheetRow('Billing', 'billing_id', updated);
+            await recordAdminLog(req.userRecord.firebase_uid, 'UPDATE_TAGIHAN', updated.billing_id);
+            res.json({ bill: updated });
+            return;
+        }
+        const users = await readSheet('Users');
+        const targetUser = users.find((u) => u.user_id === b.user_id || u.email.toLowerCase() === String(b.email || '').toLowerCase());
+        const bill = await createBillingRecord({
+            userId: targetUser?.user_id || sanitizeText(b.user_id, 60) || 'MANUAL',
+            subscriptionId: sanitizeText(b.subscription_id, 60),
+            namaPelanggan: sanitizeText(b.nama_pelanggan, 100) || targetUser?.nama || 'Pelanggan',
+            email: sanitizeText(b.email, 120) || targetUser?.email || '',
+            namaTagihan: sanitizeText(b.nama_tagihan, 160),
+            jumlahTagihan: Number(b.jumlah_tagihan || 0),
+            tanggalJatuhTempo: sanitizeText(b.tanggal_jatuh_tempo, 20) || formatWibDateOnly(),
+            statusTagihan: b.status_tagihan || 'BELUM DIBAYAR',
+            keterangan: sanitizeText(b.keterangan, 500),
+        });
+        await recordAdminLog(req.userRecord.firebase_uid, 'BUAT_TAGIHAN', bill.billing_id);
+        res.json({ bill });
+    }
+    catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan tagihan' });
+    }
+});
+adminRouter.post('/admin/billing/generate-from-subs', async (req, res) => {
+    const result = await generateBillingFromSubscriptions();
+    await recordAdminLog(req.userRecord.firebase_uid, 'GENERATE_TAGIHAN_LANGGANAN', `${result.createdCount} tagihan dibuat`);
+    res.json(result);
+});
+adminRouter.post('/admin/billing/:id/remind', async (req, res) => {
+    const bills = await readSheet('Billing');
+    const bill = bills.find((b) => b.billing_id === req.params.id);
+    if (!bill) {
+        res.status(404).json({ error: 'Tagihan tidak ditemukan.' });
+        return;
+    }
+    const appUrl = process.env.APP_URL || 'http://localhost:3000';
+    const result = await dispatchEmail({
+        recipient: bill.email,
+        recipientType: 'CUSTOMER',
+        emailType: 'BILLING_REMINDER',
+        relatedId: bill.billing_id,
+        subject: `[JALENKU INDONESIA] Pengingat Tagihan ${bill.billing_id} — ${bill.nama_tagihan}`,
+        title: 'Pengingat Pembayaran Tagihan',
+        recipientName: bill.nama_pelanggan,
+        bodyLines: [
+            `Ini adalah pengingat pembayaran untuk tagihan ${bill.nama_tagihan} yang jatuh tempo pada ${bill.tanggal_jatuh_tempo}.`,
+        ],
+        details: [
+            { label: 'Nomor Tagihan', value: bill.billing_id },
+            { label: 'Nominal', value: `Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')}` },
+            { label: 'Jatuh Tempo', value: bill.tanggal_jatuh_tempo },
+            { label: 'Status', value: bill.status_tagihan },
+        ],
+        ctaLabel: 'BAYAR SEKARANG',
+        ctaUrl: `${appUrl}/dashboard?tab=billing&pay=${bill.billing_id}`,
+        uniqueKey: `MANUAL_REMIND:${bill.billing_id}:${Date.now()}`,
+        forceResend: true,
+    });
+    await recordAdminLog(req.userRecord.firebase_uid, 'KIRIM_PENGINGAT_MANUAL', bill.billing_id);
+    res.json(result);
+});
+adminRouter.post('/admin/billing/run-scheduler', async (req, res) => {
+    const forceIgnoreTimeWindow = Boolean(req.body.ignoreTimeWindow);
+    const result = await runBillingReminderScheduler(forceIgnoreTimeWindow);
+    await recordAdminLog(req.userRecord.firebase_uid, 'JALANKAN_SCHEDULER_TAGIHAN', `Checked=${result.checkedBills}, Sent=${result.sentCount}, Overdue=${result.overdueMarked}`);
+    res.json(result);
+});
+// 9. Email Settings, Logs & Queue
+adminRouter.get('/admin/email-settings', async (_req, res) => {
+    const config = await getEmailConfig();
+    res.json({ config });
+});
+adminRouter.put('/admin/email-settings', async (req, res) => {
+    const saved = await saveEmailConfig(req.body.config);
+    await recordAdminLog(req.userRecord.firebase_uid, 'UPDATE_EMAIL_SETTINGS', 'Pembaruan konfigurasi & jadwal jatuh tempo email');
+    res.json({ config: saved });
+});
+adminRouter.get('/admin/email-logs', async (_req, res) => {
+    const [logs, queue] = await Promise.all([
+        readSheet('Email_Logs'),
+        readSheet('Email_Queue'),
+    ]);
+    res.json({
+        logs: logs.sort((a, b) => b.sent_at.localeCompare(a.sent_at)),
+        queue: queue.sort((a, b) => b.scheduled_at.localeCompare(a.scheduled_at)),
+    });
+});
+adminRouter.post('/admin/email-queue/:id/retry', async (req, res) => {
+    const result = await retryEmailQueueItem(String(req.params.id));
+    await recordAdminLog(req.userRecord.firebase_uid, 'RETRY_EMAIL', String(req.params.id));
+    res.json(result);
+});
+// 10. Vouchers & Points Rules
+adminRouter.get('/admin/vouchers', async (_req, res) => {
+    const vouchers = await readSheet('Vouchers');
+    const points = await readSheet('Points');
+    res.json({ vouchers, points });
+});
+adminRouter.post('/admin/vouchers', async (req, res) => {
+    const b = req.body;
+    const v = {
+        voucher_id: sanitizeText(b.voucher_id, 60) || generateId('VCR'),
+        kode_voucher: sanitizeText(b.kode_voucher, 40).toUpperCase(),
+        nama_voucher: sanitizeText(b.nama_voucher, 120),
+        jenis_diskon: b.jenis_diskon === 'PERSENTASE' ? 'PERSENTASE' : 'NOMINAL',
+        nilai_diskon: Number(b.nilai_diskon || 0),
+        minimal_pembelian: Number(b.minimal_pembelian || 0),
+        maksimal_diskon: Number(b.maksimal_diskon || 0),
+        biaya_poin: Number(b.biaya_poin || 0),
+        masa_berlaku: sanitizeText(b.masa_berlaku, 20),
+        kuota: Number(b.kuota || 100),
+        kuota_terpakai: Number(b.kuota_terpakai || 0),
+        status: b.status === 'NONAKTIF' ? 'NONAKTIF' : 'AKTIF',
+    };
+    await upsertSheetRow('Vouchers', 'voucher_id', v);
+    await recordAdminLog(req.userRecord.firebase_uid, 'SIMPAN_VOUCHER', v.kode_voucher);
+    res.json({ voucher: v });
+});
+adminRouter.delete('/admin/vouchers/:id', async (req, res) => {
+    const ok = await deleteSheetRow('Vouchers', 'voucher_id', String(req.params.id));
+    res.json({ ok });
+});
+// 11. Settings & Admin Logs
+const PROTECTED_SETTING_KEYS = new Set([
+    'preview_admin_password_hash',
+    'midtrans_sandbox_server_key',
+    'midtrans_production_server_key',
+]);
+function filterPublicAdminSettings(settings) {
+    const safe = {};
+    for (const [k, v] of Object.entries(settings)) {
+        if (!PROTECTED_SETTING_KEYS.has(k)) {
+            safe[k] = v;
+        }
+    }
+    return safe;
+}
+adminRouter.get('/admin/settings', async (_req, res) => {
+    const settings = filterPublicAdminSettings(await getSettingsMap());
+    const logs = await readSheet('Admin_Logs');
+    res.json({ settings, logs: logs.sort((a, b) => b.waktu.localeCompare(a.waktu)).slice(0, 100) });
+});
+adminRouter.put('/admin/settings', async (req, res) => {
+    const updates = req.body.settings;
+    if (!updates || typeof updates !== 'object') {
+        res.status(400).json({ error: 'Payload settings tidak valid.' });
+        return;
+    }
+    const existing = await readSheet('Settings');
+    const updatedKeys = [];
+    for (const [key, val] of Object.entries(updates)) {
+        if (PROTECTED_SETTING_KEYS.has(key))
+            continue;
+        updatedKeys.push(key);
+        const found = existing.find((s) => s.setting_key === key);
+        await upsertSheetRow('Settings', 'setting_key', {
+            setting_key: key,
+            setting_value: String(val ?? ''),
+            deskripsi: found?.deskripsi || '',
+        });
+    }
+    await recordAdminLog(req.userRecord.firebase_uid, 'UPDATE_SETTINGS', updatedKeys.join(', '));
+    res.json({ settings: filterPublicAdminSettings(await getSettingsMap()) });
+});
+adminRouter.get('/admin/integrations/midtrans', async (_req, res) => {
+    try {
+        const midtrans = await getMidtransAdminView();
+        res.json({ midtrans });
+    }
+    catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memuat pengaturan Midtrans' });
+    }
+});
+adminRouter.put('/admin/integrations/midtrans', async (req, res) => {
+    try {
+        const body = req.body;
+        const midtrans = await saveMidtransAdminConfig({
+            mode: body.mode,
+            sandbox: body.sandbox,
+            production: body.production,
+        });
+        await recordAdminLog(req.userRecord.firebase_uid, 'UPDATE_MIDTRANS_CONFIG', `Mode=${midtrans.mode.toUpperCase()}, Configured=${midtrans.activeConfigured}`);
+        res.json({ ok: true, midtrans });
+    }
+    catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan pengaturan Midtrans' });
+    }
+});
+adminRouter.post('/admin/integrations/midtrans/test', async (req, res) => {
+    try {
+        const mode = req.body?.mode === 'production' ? 'production' : req.body?.mode === 'sandbox' ? 'sandbox' : undefined;
+        const result = await testMidtransCredentials(mode);
+        res.json(result);
+    }
+    catch (err) {
+        res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Gagal menguji koneksi Midtrans' });
+    }
+});
+// 12. Google Drive File Management
+adminRouter.get('/admin/drive/files', async (_req, res) => {
+    try {
+        const files = await listDriveFiles();
+        res.json({ files });
+    }
+    catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memuat file Google Drive' });
+    }
+});
+adminRouter.post('/admin/drive/init-folders', async (req, res) => {
+    try {
+        const result = await createFolderStructure();
+        await recordAdminLog(req.userRecord.firebase_uid, 'INIT_DRIVE_FOLDERS', result.rootFolderId);
+        res.json(result);
+    }
+    catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal membuat struktur folder Drive' });
+    }
+});
+adminRouter.post('/admin/drive/upload', upload.single('file'), async (req, res) => {
+    try {
+        if (!req.file) {
+            res.status(400).json({ error: 'File wajib diunggah.' });
+            return;
+        }
+        const folder = req.body.folder || 'Product Images';
+        const meta = await uploadFile({
+            buffer: req.file.buffer,
+            fileName: req.file.originalname,
+            mimeType: req.file.mimetype,
+            folderName: folder,
+        });
+        await recordAdminLog(req.userRecord.firebase_uid, 'UPLOAD_DRIVE', `${meta.name} (${folder})`);
+        res.json({ file: meta });
+    }
+    catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal mengunggah ke Drive' });
+    }
+});
+adminRouter.delete('/admin/drive/files/:id', async (req, res) => {
+    try {
+        const ok = await deleteFile(String(req.params.id));
+        await recordAdminLog(req.userRecord.firebase_uid, 'DELETE_DRIVE', String(req.params.id));
+        res.json({ ok });
+    }
+    catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menghapus file' });
+    }
+});
+adminRouter.get('/admin/drive/file/:id', async (req, res) => {
+    try {
+        const fileId = sanitizeText(req.params.id, 120);
+        if (!fileId) {
+            res.status(400).json({ error: 'ID file tidak valid.' });
+            return;
+        }
+        const downloaded = await downloadDriveFile(fileId);
+        res.setHeader('Content-Type', downloaded.mimeType);
+        res.setHeader('Content-Disposition', `attachment; filename="${downloaded.name.replace(/"/g, '')}"`);
+        res.send(downloaded.data);
+    }
+    catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal mengunduh file dari Drive' });
+    }
+});
+// 13. Integration Diagnostics & Google Workspace Provisioning
+adminRouter.get('/admin/integrations/status', async (_req, res) => {
+    const cfg = getWorkspaceResourceConfig();
+    res.json({
+        spreadsheetId: cfg.spreadsheetId,
+        rootFolderId: cfg.rootFolderId,
+        updatedAt: cfg.updatedAt || null,
+        hasWorkspaceToken: Boolean(getRequestGoogleAccessToken()),
+        sheetsConfigured: isSheetsConfigured(),
+        driveConfigured: isDriveConfigured(),
+        sheetsServiceAccount: hasServiceAccountSheets(),
+        driveServiceAccount: hasServiceAccountDrive(),
+        spreadsheetUrl: cfg.spreadsheetId ? `https://docs.google.com/spreadsheets/d/${cfg.spreadsheetId}/edit` : null,
+        rootFolderUrl: cfg.rootFolderId ? `https://drive.google.com/drive/folders/${cfg.rootFolderId}` : null,
+    });
+});
+adminRouter.put('/admin/integrations/workspace-config', async (req, res) => {
+    try {
+        const spreadsheetId = req.body.spreadsheetId !== undefined ? String(req.body.spreadsheetId) : undefined;
+        const rootFolderId = req.body.rootFolderId !== undefined ? String(req.body.rootFolderId) : undefined;
+        const saved = saveWorkspaceResourceConfig({ spreadsheetId, rootFolderId });
+        invalidateSheetCache();
+        await recordAdminLog(req.userRecord.firebase_uid, 'UPDATE_WORKSPACE_CONFIG', `Sheets=${saved.spreadsheetId || '-'}, Drive=${saved.rootFolderId || '-'}`);
+        res.json({
+            spreadsheetId: saved.spreadsheetId,
+            rootFolderId: saved.rootFolderId,
+            spreadsheetUrl: saved.spreadsheetId ? `https://docs.google.com/spreadsheets/d/${saved.spreadsheetId}/edit` : null,
+            rootFolderUrl: saved.rootFolderId ? `https://drive.google.com/drive/folders/${saved.rootFolderId}` : null,
+        });
+    }
+    catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan ID Google Workspace' });
+    }
+});
+adminRouter.post('/admin/integrations/auto-detect', async (_req, res) => {
+    try {
+        const detected = await autoDetectWorkspaceResources();
+        invalidateSheetCache();
+        res.json({
+            ...detected,
+            needsProvisioning: !detected.sheetsFound || !detected.driveFound,
+        });
+    }
+    catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mendeteksi Google Drive & Sheets' });
+    }
+});
+adminRouter.get('/admin/integrations/workspace-browse', async (_req, res) => {
+    try {
+        const data = await browseUserDriveWorkspace();
+        res.json(data);
+    }
+    catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menelusuri Google Drive' });
+    }
+});
+adminRouter.post('/admin/integrations/provision-workspace', async (req, res) => {
+    try {
+        if (!getRequestGoogleAccessToken()) {
+            res.status(401).json({ error: 'Hubungkan akun Google terlebih dahulu (Sign in with Google).' });
+            return;
+        }
+        const createDrive = req.body.createDrive !== false;
+        const createSheets = req.body.createSheets !== false;
+        const forceNew = Boolean(req.body.forceNew);
+        let rootFolderId = getActiveRootFolderId();
+        let rootFolderUrl = rootFolderId ? `https://drive.google.com/drive/folders/${rootFolderId}` : '';
+        let folders = {};
+        if (createDrive && (!rootFolderId || forceNew)) {
+            const folderName = sanitizeText(req.body.folderName, 100) || 'JALENKU INDONESIA';
+            const driveRes = await createRootDriveFolder(folderName);
+            rootFolderId = driveRes.rootFolderId;
+            rootFolderUrl = driveRes.rootFolderUrl;
+            folders = driveRes.folders;
+        }
+        else if (rootFolderId && isDriveConfigured()) {
+            const folderRes = await createFolderStructure();
+            folders = folderRes.folders;
+        }
+        let spreadsheetId = getActiveSpreadsheetId();
+        let spreadsheetUrl = spreadsheetId ? `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit` : '';
+        let createdSheets = [];
+        let seededDefaults = [];
+        if (createSheets && (!spreadsheetId || forceNew)) {
+            const sheetTitle = sanitizeText(req.body.spreadsheetTitle, 100) || 'JALENKU INDONESIA DATABASE';
+            const sheetRes = await createStoreSpreadsheet({
+                title: sheetTitle,
+                moveToFolderId: rootFolderId || undefined,
+            });
+            spreadsheetId = sheetRes.spreadsheetId;
+            spreadsheetUrl = sheetRes.spreadsheetUrl;
+            createdSheets = sheetRes.createdSheets;
+            seededDefaults = sheetRes.seededDefaults;
+        }
+        else if (spreadsheetId && isSheetsConfigured()) {
+            const initRes = await initializeDatabase();
+            createdSheets = initRes.createdSheets;
+            seededDefaults = initRes.seededDefaults;
+        }
+        await recordAdminLog(req.userRecord.firebase_uid, 'PROVISION_WORKSPACE', `Sheets=${spreadsheetId || '-'}, Drive=${rootFolderId || '-'}`);
+        res.json({
+            ok: true,
+            spreadsheetId,
+            spreadsheetUrl,
+            rootFolderId,
+            rootFolderUrl,
+            folders,
+            createdSheets,
+            seededDefaults,
+        });
+    }
+    catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal membuat resource Google Workspace' });
+    }
+});
+adminRouter.post('/admin/integrations/sync-sheets', async (req, res) => {
+    try {
+        const direction = req.body.direction === 'pull' ? 'pull' : 'push';
+        const result = await syncSheetsBidirectional(direction);
+        await recordAdminLog(req.userRecord.firebase_uid, 'SYNC_GOOGLE_SHEETS', `Direction=${result.direction}, Sheets=${result.syncedSheets}`);
+        res.json(result);
+    }
+    catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menyinkronkan Google Sheets' });
+    }
+});
+adminRouter.post('/admin/integrations/test', async (_req, res) => {
+    const [sheets, drive] = await Promise.all([testSheetsConnection(), testDriveConnection()]);
+    let gasStatus = {
+        connected: false,
+        error: 'GAS_WEB_APP_URL atau GAS_SHARED_SECRET belum dikonfigurasi.',
+    };
+    if (process.env.GAS_WEB_APP_URL && process.env.GAS_SHARED_SECRET) {
+        try {
+            const resp = await fetch(process.env.GAS_WEB_APP_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ secret: process.env.GAS_SHARED_SECRET, action: 'ping' }),
+            });
+            const json = (await resp.json());
+            gasStatus = { connected: Boolean(resp.ok && json.ok), error: json.error };
+        }
+        catch (err) {
+            gasStatus = { connected: false, error: err instanceof Error ? err.message : 'Gagal menghubungi GAS' };
+        }
+    }
+    res.json({ sheets, drive, gas: gasStatus });
+});
+adminRouter.post('/admin/integrations/init-db', async (req, res) => {
+    try {
+        const result = await initializeDatabase();
+        await recordAdminLog(req.userRecord.firebase_uid, 'INIT_DATABASE', `Mode: ${result.mode}`);
+        res.json(result);
+    }
+    catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal inisialisasi database' });
+    }
+});
+adminRouter.post('/admin/integrations/test-email', async (req, res) => {
+    const target = sanitizeText(req.body.recipient, 120) || req.userRecord.email;
+    const result = await dispatchEmail({
+        recipient: target,
+        recipientType: 'CUSTOMER',
+        emailType: 'TEST_EMAIL',
+        relatedId: 'TEST-SYSTEM',
+        subject: '[TEST] Pengujian Koneksi Email GAS JALENKU INDONESIA',
+        title: 'Pengujian Sistem Email Otomatis Berhasil',
+        recipientName: req.userRecord.nama,
+        bodyLines: [
+            'Email ini dikirim melalui pengujian sistem integrasi JALENKU INDONESIA (Backend -> GAS Web App -> GmailApp).',
+        ],
+        uniqueKey: `TEST_EMAIL:${Date.now()}`,
+        forceResend: true,
+    });
+    res.json(result);
+});

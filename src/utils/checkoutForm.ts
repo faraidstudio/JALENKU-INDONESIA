@@ -1,4 +1,4 @@
-import type { CategoryRecord, CheckoutFormType } from '../types';
+import type { CategoryRecord, CheckoutFormType } from '../types/index.js';
 
 export const CHECKOUT_FORM_OPTIONS: Array<{
   value: CheckoutFormType;

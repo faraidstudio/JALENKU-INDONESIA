@@ -1,8 +1,7 @@
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
+import express from 'express';
 import { createApp } from '../server/app.js';
 import { initializeDatabase, isSheetsConfigured } from '../server/services/googleSheets.js';
-
-const app = createApp();
 
 let initPromise: Promise<void> | null = null;
 
@@ -19,7 +18,17 @@ function ensureInitialized(): Promise<void> {
   return initPromise;
 }
 
-export default async function handler(req: Request, res: Response) {
-  await ensureInitialized();
-  return app(req, res);
-}
+const app = express();
+
+app.use(async (_req: Request, _res: Response, next: NextFunction) => {
+  try {
+    await ensureInitialized();
+  } catch {
+    // Non-fatal on cold start; individual routes handle DB errors cleanly
+  }
+  next();
+});
+
+app.use(createApp());
+
+export default app;
