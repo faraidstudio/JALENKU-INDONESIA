@@ -36,6 +36,8 @@ import {
   type DriveFolderName,
 } from '../services/googleDrive.js';
 import {
+  clearWorkspaceResourceConfig,
+  extractGoogleResourceId,
   getRequestGoogleAccessToken,
   getWorkspaceResourceConfig,
   saveWorkspaceResourceConfig,
@@ -882,7 +884,11 @@ adminRouter.post('/admin/drive/init-folders', async (req: AuthedRequest, res) =>
     await recordAdminLog(req.userRecord!.firebase_uid, 'INIT_DRIVE_FOLDERS', result.rootFolderId);
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal membuat struktur folder Drive' });
+    const formatted = formatGoogleWorkspaceError(err);
+    res.status(formatted.status).json({
+      error: formatted.message,
+      ...(formatted.code ? { code: formatted.code } : {}),
+    });
   }
 });
 
@@ -944,6 +950,8 @@ adminRouter.get('/admin/integrations/status', async (_req, res) => {
     driveConfigured: isDriveConfigured(),
     sheetsServiceAccount: hasServiceAccountSheets(),
     driveServiceAccount: hasServiceAccountDrive(),
+    envSpreadsheetIdSet: Boolean((process.env.GOOGLE_SPREADSHEET_ID || '').trim()),
+    envRootFolderIdSet: Boolean((process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || '').trim()),
     spreadsheetUrl: cfg.spreadsheetId ? `https://docs.google.com/spreadsheets/d/${cfg.spreadsheetId}/edit` : null,
     rootFolderUrl: cfg.rootFolderId ? `https://drive.google.com/drive/folders/${cfg.rootFolderId}` : null,
   });
@@ -951,9 +959,62 @@ adminRouter.get('/admin/integrations/status', async (_req, res) => {
 
 adminRouter.put('/admin/integrations/workspace-config', async (req: AuthedRequest, res) => {
   try {
-    const spreadsheetId = req.body.spreadsheetId !== undefined ? String(req.body.spreadsheetId) : undefined;
-    const rootFolderId = req.body.rootFolderId !== undefined ? String(req.body.rootFolderId) : undefined;
-    const saved = saveWorkspaceResourceConfig({ spreadsheetId, rootFolderId });
+    if (req.body?.resetToEnv === true) {
+      const resetCfg = clearWorkspaceResourceConfig();
+      invalidateSheetCache();
+      await recordAdminLog(
+        req.userRecord!.firebase_uid,
+        'RESET_WORKSPACE_CONFIG',
+        `Sheets=${resetCfg.spreadsheetId || '-'}, Drive=${resetCfg.rootFolderId || '-'}`
+      );
+      res.json({
+        spreadsheetId: resetCfg.spreadsheetId,
+        rootFolderId: resetCfg.rootFolderId,
+        hasWorkspaceToken: Boolean(getRequestGoogleAccessToken()),
+        sheetsConfigured: isSheetsConfigured(),
+        driveConfigured: isDriveConfigured(),
+        sheetsServiceAccount: hasServiceAccountSheets(),
+        driveServiceAccount: hasServiceAccountDrive(),
+        envSpreadsheetIdSet: Boolean((process.env.GOOGLE_SPREADSHEET_ID || '').trim()),
+        envRootFolderIdSet: Boolean((process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || '').trim()),
+        spreadsheetUrl: resetCfg.spreadsheetId
+          ? `https://docs.google.com/spreadsheets/d/${resetCfg.spreadsheetId}/edit`
+          : null,
+        rootFolderUrl: resetCfg.rootFolderId
+          ? `https://drive.google.com/drive/folders/${resetCfg.rootFolderId}`
+          : null,
+      });
+      return;
+    }
+
+    const rawSheet = req.body.spreadsheetId !== undefined ? String(req.body.spreadsheetId) : undefined;
+    const rawFolder = req.body.rootFolderId !== undefined ? String(req.body.rootFolderId) : undefined;
+
+    const extractedSheet =
+      rawSheet !== undefined ? extractGoogleResourceId(rawSheet, 'spreadsheet') : undefined;
+    const extractedFolder =
+      rawFolder !== undefined ? extractGoogleResourceId(rawFolder, 'folder') : undefined;
+
+    const idPattern = /^[a-zA-Z0-9-_]{10,120}$/;
+    if (extractedSheet && !idPattern.test(extractedSheet)) {
+      res.status(400).json({
+        error:
+          'ID atau URL Google Spreadsheet tidak valid. Tempelkan ID atau link https://docs.google.com/spreadsheets/d/... yang benar.',
+      });
+      return;
+    }
+    if (extractedFolder && !idPattern.test(extractedFolder)) {
+      res.status(400).json({
+        error:
+          'ID atau URL Folder Google Drive tidak valid. Tempelkan ID atau link https://drive.google.com/drive/folders/... yang benar.',
+      });
+      return;
+    }
+
+    const saved = saveWorkspaceResourceConfig({
+      spreadsheetId: extractedSheet,
+      rootFolderId: extractedFolder,
+    });
     invalidateSheetCache();
     await recordAdminLog(
       req.userRecord!.firebase_uid,
@@ -963,6 +1024,13 @@ adminRouter.put('/admin/integrations/workspace-config', async (req: AuthedReques
     res.json({
       spreadsheetId: saved.spreadsheetId,
       rootFolderId: saved.rootFolderId,
+      hasWorkspaceToken: Boolean(getRequestGoogleAccessToken()),
+      sheetsConfigured: isSheetsConfigured(),
+      driveConfigured: isDriveConfigured(),
+      sheetsServiceAccount: hasServiceAccountSheets(),
+      driveServiceAccount: hasServiceAccountDrive(),
+      envSpreadsheetIdSet: Boolean((process.env.GOOGLE_SPREADSHEET_ID || '').trim()),
+      envRootFolderIdSet: Boolean((process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || '').trim()),
       spreadsheetUrl: saved.spreadsheetId ? `https://docs.google.com/spreadsheets/d/${saved.spreadsheetId}/edit` : null,
       rootFolderUrl: saved.rootFolderId ? `https://drive.google.com/drive/folders/${saved.rootFolderId}` : null,
     });
@@ -970,6 +1038,106 @@ adminRouter.put('/admin/integrations/workspace-config', async (req: AuthedReques
     res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan ID Google Workspace' });
   }
 });
+
+function formatGoogleWorkspaceError(err: unknown): {
+  status: number;
+  message: string;
+  code?: string;
+} {
+  const anyErr = err as {
+    status?: number;
+    code?: number | string;
+    message?: string;
+    response?: {
+      status?: number;
+      data?: { error?: { message?: string; status?: string; errors?: Array<{ reason?: string; message?: string }> } };
+    };
+    errors?: Array<{ reason?: string; message?: string }>;
+  };
+
+  const httpStatus = Number(anyErr?.response?.status || anyErr?.status || (typeof anyErr?.code === 'number' ? anyErr.code : 0));
+  const rawMsg =
+    anyErr?.response?.data?.error?.message ||
+    anyErr?.errors?.[0]?.message ||
+    (err instanceof Error ? err.message : '') ||
+    'Gagal terhubung ke Google Workspace.';
+  const reason =
+    anyErr?.response?.data?.error?.errors?.[0]?.reason ||
+    anyErr?.errors?.[0]?.reason ||
+    '';
+
+  const lower = `${rawMsg} ${reason}`.toLowerCase();
+
+  if (
+    httpStatus === 401 ||
+    lower.includes('invalid credentials') ||
+    lower.includes('invalid_token') ||
+    lower.includes('unauthenticated')
+  ) {
+    return {
+      status: 401,
+      code: 'WORKSPACE_TOKEN_EXPIRED',
+      message:
+        'Sesi izin Google Workspace sudah kedaluwarsa. Klik "Putuskan" lalu klik "Sign in with Google" ulang di menu Integrasi.',
+    };
+  }
+
+  if (
+    lower.includes('insufficient authentication scopes') ||
+    lower.includes('insufficientpermissions') ||
+    lower.includes('insufficient permission') ||
+    reason === 'insufficientPermissions'
+  ) {
+    return {
+      status: 403,
+      code: 'WORKSPACE_INSUFFICIENT_SCOPE',
+      message:
+        'Izin akses Google Sheets & Drive belum lengkap. Klik "Putuskan", hubungkan ulang dengan "Sign in with Google", lalu pastikan seluruh kotak centang izin Google Sheets & Google Drive dicentang.',
+    };
+  }
+
+  if (
+    lower.includes('has not been used in project') ||
+    lower.includes('it is disabled') ||
+    reason === 'accessNotConfigured'
+  ) {
+    const isSheets = lower.includes('sheets.googleapis.com') || lower.includes('google sheets api');
+    const isDrive = lower.includes('drive.googleapis.com') || lower.includes('google drive api');
+    const apiLabel =
+      isSheets && isDrive
+        ? 'Google Sheets API & Google Drive API'
+        : isSheets
+          ? 'Google Sheets API'
+          : isDrive
+            ? 'Google Drive API'
+            : 'Google Sheets & Drive API';
+    return {
+      status: 403,
+      code: 'GOOGLE_API_DISABLED',
+      message: `${apiLabel} belum diaktifkan di Google Cloud Console project Anda. Aktifkan di APIs & Services → Library pada Google Cloud Console lalu coba lagi.`,
+    };
+  }
+
+  if (httpStatus === 429 || lower.includes('quota exceeded') || lower.includes('rate limit')) {
+    return {
+      status: 429,
+      code: 'GOOGLE_QUOTA_EXCEEDED',
+      message: 'Batas permintaan Google Sheets/Drive API sementara penuh. Tunggu 10-15 detik lalu coba lagi.',
+    };
+  }
+
+  if (httpStatus === 403) {
+    return {
+      status: 403,
+      message: `Akses Google Workspace ditolak: ${rawMsg}`,
+    };
+  }
+
+  return {
+    status: httpStatus >= 400 && httpStatus < 600 ? httpStatus : 500,
+    message: rawMsg,
+  };
+}
 
 adminRouter.post('/admin/integrations/auto-detect', async (_req, res) => {
   try {
@@ -980,7 +1148,11 @@ adminRouter.post('/admin/integrations/auto-detect', async (_req, res) => {
       needsProvisioning: !detected.sheetsFound || !detected.driveFound,
     });
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mendeteksi Google Drive & Sheets' });
+    const formatted = formatGoogleWorkspaceError(err);
+    res.status(formatted.status >= 400 ? formatted.status : 400).json({
+      error: formatted.message,
+      ...(formatted.code ? { code: formatted.code } : {}),
+    });
   }
 });
 
@@ -989,14 +1161,21 @@ adminRouter.get('/admin/integrations/workspace-browse', async (_req, res) => {
     const data = await browseUserDriveWorkspace();
     res.json(data);
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menelusuri Google Drive' });
+    const formatted = formatGoogleWorkspaceError(err);
+    res.status(formatted.status >= 400 ? formatted.status : 400).json({
+      error: formatted.message,
+      ...(formatted.code ? { code: formatted.code } : {}),
+    });
   }
 });
 
 adminRouter.post('/admin/integrations/provision-workspace', async (req: AuthedRequest, res) => {
   try {
     if (!getRequestGoogleAccessToken()) {
-      res.status(401).json({ error: 'Hubungkan akun Google terlebih dahulu (Sign in with Google).' });
+      res.status(401).json({
+        code: 'WORKSPACE_TOKEN_MISSING',
+        error: 'Hubungkan akun Google terlebih dahulu lewat tombol "Sign in with Google" di menu Integrasi.',
+      });
       return;
     }
 
@@ -1057,7 +1236,11 @@ adminRouter.post('/admin/integrations/provision-workspace', async (req: AuthedRe
       seededDefaults,
     });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal membuat resource Google Workspace' });
+    const formatted = formatGoogleWorkspaceError(err);
+    res.status(formatted.status).json({
+      error: formatted.message,
+      ...(formatted.code ? { code: formatted.code } : {}),
+    });
   }
 });
 
@@ -1072,7 +1255,11 @@ adminRouter.post('/admin/integrations/sync-sheets', async (req: AuthedRequest, r
     );
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menyinkronkan Google Sheets' });
+    const formatted = formatGoogleWorkspaceError(err);
+    res.status(formatted.status).json({
+      error: formatted.message,
+      ...(formatted.code ? { code: formatted.code } : {}),
+    });
   }
 });
 
@@ -1104,7 +1291,11 @@ adminRouter.post('/admin/integrations/init-db', async (req: AuthedRequest, res) 
     await recordAdminLog(req.userRecord!.firebase_uid, 'INIT_DATABASE', `Mode: ${result.mode}`);
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal inisialisasi database' });
+    const formatted = formatGoogleWorkspaceError(err);
+    res.status(formatted.status).json({
+      error: formatted.message,
+      ...(formatted.code ? { code: formatted.code } : {}),
+    });
   }
 });
 

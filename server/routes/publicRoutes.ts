@@ -24,6 +24,7 @@ import {
   syncUserRecord,
   verifyPreviewAdminPassword,
   verifyRequestAuth,
+  verifyRequestAuthDetailed,
 } from '../services/firebaseAdmin.js';
 import { getMidtransPublicConfig } from '../services/midtrans.js';
 import { dispatchEmail, isGasConfigured } from '../services/gasEmail.js';
@@ -218,11 +219,15 @@ publicRouter.post('/vouchers/validate', async (req, res) => {
 // Auth Sync (Firebase ID Token or Preview Bearer Session)
 publicRouter.post('/auth/sync', async (req, res) => {
   try {
-    const principal = await verifyRequestAuth(req.headers.authorization);
-    if (!principal) {
-      res.status(401).json({ error: 'Token tidak valid atau kedaluwarsa.' });
+    const authResult = await verifyRequestAuthDetailed(req.headers.authorization);
+    if (!authResult.principal) {
+      res.status(401).json({
+        error: authResult.reason || 'Token tidak valid atau kedaluwarsa.',
+        code: authResult.code || 'TOKEN_INVALID',
+      });
       return;
     }
+    const principal = authResult.principal;
     const { user, isNew } = await syncUserRecord(principal);
     if (isNew && user.email) {
       const emailConfig = await getEmailConfig();

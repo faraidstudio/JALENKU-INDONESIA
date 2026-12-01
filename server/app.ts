@@ -16,7 +16,13 @@ export function createApp(): express.Express {
     cors({
       origin: allowedOrigin,
       methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Google-Access-Token'],
+      allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+        'X-Google-Access-Token',
+        'X-Workspace-Spreadsheet-Id',
+        'X-Workspace-Root-Folder-Id',
+      ],
     })
   );
 
@@ -45,7 +51,18 @@ export function createApp(): express.Express {
   app.use('/api', (req, _res, next) => {
     const rawToken = req.headers['x-google-access-token'];
     const token = typeof rawToken === 'string' && rawToken.trim() ? rawToken.trim() : undefined;
-    runWithGoogleAccessToken(token, () => next());
+    const isAdminRoute = req.path.startsWith('/admin');
+    const rawSheetId = isAdminRoute ? req.headers['x-workspace-spreadsheet-id'] : undefined;
+    const rawFolderId = isAdminRoute ? req.headers['x-workspace-root-folder-id'] : undefined;
+    const spreadsheetId =
+      typeof rawSheetId === 'string' && /^[a-zA-Z0-9-_]{10,120}$/.test(rawSheetId.trim())
+        ? rawSheetId.trim()
+        : undefined;
+    const rootFolderId =
+      typeof rawFolderId === 'string' && /^[a-zA-Z0-9-_]{10,120}$/.test(rawFolderId.trim())
+        ? rawFolderId.trim()
+        : undefined;
+    runWithGoogleAccessToken(token, () => next(), { spreadsheetId, rootFolderId });
   });
 
   app.use('/api', rateLimit(180, 60_000));

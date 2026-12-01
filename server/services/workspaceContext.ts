@@ -6,12 +6,25 @@ import { google } from 'googleapis';
 
 interface WorkspaceRequestStore {
   googleAccessToken?: string;
+  spreadsheetIdOverride?: string;
+  rootFolderIdOverride?: string;
 }
 
 const workspaceAls = new AsyncLocalStorage<WorkspaceRequestStore>();
 
-export function runWithGoogleAccessToken<T>(token: string | undefined, fn: () => T): T {
-  return workspaceAls.run({ googleAccessToken: token }, fn);
+export function runWithGoogleAccessToken<T>(
+  token: string | undefined,
+  fn: () => T,
+  overrides?: { spreadsheetId?: string; rootFolderId?: string }
+): T {
+  return workspaceAls.run(
+    {
+      googleAccessToken: token,
+      spreadsheetIdOverride: overrides?.spreadsheetId,
+      rootFolderIdOverride: overrides?.rootFolderId,
+    },
+    fn
+  );
 }
 
 export function getRequestGoogleAccessToken(): string | undefined {
@@ -35,6 +48,7 @@ const CONFIG_FILE_PATH = process.env.VERCEL
   : path.resolve(process.cwd(), '.jalenku-workspace.json');
 
 let memoryResourceConfig: WorkspaceResourceConfig | null = null;
+let hasExplicitResourceOverride = false;
 
 function readDiskConfig(): Partial<WorkspaceResourceConfig> {
   try {
@@ -69,15 +83,32 @@ export function extractGoogleResourceId(input: string, kind: 'spreadsheet' | 'fo
 export function getWorkspaceResourceConfig(): WorkspaceResourceConfig {
   if (!memoryResourceConfig) {
     const disk = readDiskConfig();
+    if (disk.spreadsheetId || disk.rootFolderId) {
+      hasExplicitResourceOverride = true;
+    }
     memoryResourceConfig = {
       spreadsheetId: disk.spreadsheetId || (process.env.GOOGLE_SPREADSHEET_ID || '').trim(),
       rootFolderId: disk.rootFolderId || (process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || '').trim(),
       updatedAt: disk.updatedAt,
     };
   }
+  const store = workspaceAls.getStore();
+  const envSpreadsheetId = (process.env.GOOGLE_SPREADSHEET_ID || '').trim();
+  const envRootFolderId = (process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || '').trim();
+
   return {
-    spreadsheetId: memoryResourceConfig.spreadsheetId || (process.env.GOOGLE_SPREADSHEET_ID || '').trim(),
-    rootFolderId: memoryResourceConfig.rootFolderId || (process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || '').trim(),
+    spreadsheetId:
+      store?.spreadsheetIdOverride ||
+      (hasExplicitResourceOverride ? memoryResourceConfig.spreadsheetId : '') ||
+      envSpreadsheetId ||
+      memoryResourceConfig.spreadsheetId ||
+      '',
+    rootFolderId:
+      store?.rootFolderIdOverride ||
+      (hasExplicitResourceOverride ? memoryResourceConfig.rootFolderId : '') ||
+      envRootFolderId ||
+      memoryResourceConfig.rootFolderId ||
+      '',
     updatedAt: memoryResourceConfig.updatedAt,
   };
 }
@@ -99,10 +130,34 @@ export function saveWorkspaceResourceConfig(partial: {
     updatedAt: new Date().toISOString(),
   };
   memoryResourceConfig = next;
+  hasExplicitResourceOverride = true;
+  const store = workspaceAls.getStore();
+  if (store) {
+    store.spreadsheetIdOverride = next.spreadsheetId || undefined;
+    store.rootFolderIdOverride = next.rootFolderId || undefined;
+  }
   try {
     fs.writeFileSync(CONFIG_FILE_PATH, JSON.stringify(next, null, 2), 'utf8');
   } catch {
     // Ignore read-only filesystem errors (e.g. serverless /tmp only environments)
   }
   return next;
+}
+
+export function clearWorkspaceResourceConfig(): WorkspaceResourceConfig {
+  hasExplicitResourceOverride = false;
+  memoryResourceConfig = null;
+  const store = workspaceAls.getStore();
+  if (store) {
+    store.spreadsheetIdOverride = undefined;
+    store.rootFolderIdOverride = undefined;
+  }
+  try {
+    if (fs.existsSync(CONFIG_FILE_PATH)) {
+      fs.unlinkSync(CONFIG_FILE_PATH);
+    }
+  } catch {
+    // Ignore filesystem errors
+  }
+  return getWorkspaceResourceConfig();
 }

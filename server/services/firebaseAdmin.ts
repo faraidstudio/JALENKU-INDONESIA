@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { App } from 'firebase-admin/app';
@@ -22,6 +23,12 @@ export interface FirebaseWebConfig {
   projectId: string;
   appId?: string;
 }
+
+const GOOGLE_SECURETOKEN_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+let cachedGoogleCerts: Record<string, string> | null = null;
+let cachedGoogleCertsExpiresAt = 0;
 
 let cachedAppletConfig: Partial<FirebaseWebConfig> | null | undefined;
 
@@ -136,8 +143,19 @@ export function getFirebaseWebConfig(): FirebaseWebConfig | null {
   return null;
 }
 
+export function getConfiguredFirebaseProjectId(): string {
+  const webCfg = getFirebaseWebConfig();
+  if (webCfg?.projectId) return webCfg.projectId;
+  return (
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ||
+    ''
+  ).trim();
+}
+
 export function isFirebaseAdminConfigured(): boolean {
-  return Boolean(getFirebaseWebConfig()?.projectId || process.env.FIREBASE_PROJECT_ID);
+  return Boolean(getConfiguredFirebaseProjectId());
 }
 
 export function isFirebaseWebConfigured(): boolean {
@@ -145,10 +163,7 @@ export function isFirebaseWebConfigured(): boolean {
 }
 
 async function ensureFirebaseAdminApp(): Promise<App | null> {
-  if (!isFirebaseAdminConfigured()) return null;
-
-  const webCfg = getFirebaseWebConfig();
-  const targetProjectId = webCfg?.projectId || (process.env.FIREBASE_PROJECT_ID || '').trim();
+  const targetProjectId = getConfiguredFirebaseProjectId();
   if (!targetProjectId) return null;
 
   const { getApps, initializeApp } = await import('firebase-admin/app');
@@ -157,6 +172,147 @@ async function ensureFirebaseAdminApp(): Promise<App | null> {
   if (existing) return existing;
 
   return initializeApp({ projectId: targetProjectId }, appName);
+}
+
+async function fetchGoogleSecureTokenCerts(forceRefresh = false): Promise<Record<string, string>> {
+  if (!forceRefresh && cachedGoogleCerts && Date.now() < cachedGoogleCertsExpiresAt) {
+    return cachedGoogleCerts;
+  }
+
+  const res = await fetch(GOOGLE_SECURETOKEN_CERTS_URL);
+  if (!res.ok) {
+    throw new Error(`Gagal mengambil sertifikat publik Google (${res.status}).`);
+  }
+  const certs = (await res.json()) as Record<string, string>;
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = /max-age=(\d+)/i.exec(cacheControl);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) : 3600;
+  cachedGoogleCerts = certs;
+  cachedGoogleCertsExpiresAt = Date.now() + maxAgeSec * 1000;
+  return certs;
+}
+
+interface FirebaseJwtPayload {
+  aud?: string;
+  iss?: string;
+  sub?: string;
+  exp?: number;
+  iat?: number;
+  auth_time?: number;
+  email?: string;
+  name?: string;
+  picture?: string;
+}
+
+interface FirebaseJwtHeader {
+  alg?: string;
+  kid?: string;
+}
+
+function parseJwtParts(token: string): {
+  header: FirebaseJwtHeader;
+  payload: FirebaseJwtPayload;
+  signingInput: string;
+  signature: Buffer;
+} | null {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as FirebaseJwtHeader;
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as FirebaseJwtPayload;
+    const signature = Buffer.from(parts[2], 'base64url');
+    return {
+      header,
+      payload,
+      signingInput: `${parts[0]}.${parts[1]}`,
+      signature,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function verifyFirebaseIdTokenWithCrypto(
+  token: string,
+  expectedProjectId: string
+): Promise<{ principal?: AuthenticatedPrincipal; reason?: string; code?: string }> {
+  const parsed = parseJwtParts(token);
+  if (!parsed) {
+    return { reason: 'Format token sesi tidak valid.', code: 'INVALID_JWT_FORMAT' };
+  }
+
+  const { header, payload, signingInput, signature } = parsed;
+  if (header.alg !== 'RS256' || !header.kid) {
+    return { reason: 'Header token Firebase tidak valid.', code: 'INVALID_JWT_HEADER' };
+  }
+
+  if (payload.aud !== expectedProjectId) {
+    return {
+      reason: `Konfigurasi Firebase client ("${payload.aud || 'unknown'}") tidak cocok dengan server ("${expectedProjectId}").`,
+      code: 'FIREBASE_PROJECT_MISMATCH',
+    };
+  }
+
+  const expectedIssuer = `https://securetoken.google.com/${expectedProjectId}`;
+  if (payload.iss !== expectedIssuer) {
+    return {
+      reason: 'Penerbit (issuer) token Firebase tidak cocok dengan proyek server.',
+      code: 'FIREBASE_ISSUER_MISMATCH',
+    };
+  }
+
+  if (!payload.sub || typeof payload.sub !== 'string' || payload.sub.length > 128) {
+    return { reason: 'Identitas pengguna (sub) di token Firebase tidak valid.', code: 'INVALID_SUB' };
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!payload.exp || payload.exp <= nowSec - 60) {
+    return {
+      reason: 'Sesi token login Google sudah kedaluwarsa. Silakan klik Masuk kembali.',
+      code: 'TOKEN_EXPIRED',
+    };
+  }
+
+  if (payload.iat && payload.iat > nowSec + 300) {
+    return {
+      reason: 'Waktu penerbitan token belum valid (periksa sinkronisasi jam perangkat).',
+      code: 'TOKEN_IAT_FUTURE',
+    };
+  }
+
+  let certs = await fetchGoogleSecureTokenCerts(false);
+  let certPem = certs[header.kid];
+  if (!certPem) {
+    certs = await fetchGoogleSecureTokenCerts(true);
+    certPem = certs[header.kid];
+  }
+  if (!certPem) {
+    return {
+      reason: 'Sertifikat verifikasi Google tidak cocok atau token sudah usang. Silakan login ulang.',
+      code: 'UNKNOWN_KID',
+    };
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(signingInput);
+  verifier.end();
+  const validSig = verifier.verify(certPem, signature);
+  if (!validSig) {
+    return { reason: 'Tanda tangan digital token Firebase tidak valid.', code: 'INVALID_SIGNATURE' };
+  }
+
+  const email = payload.email || '';
+  const role: 'admin' | 'customer' = isAdminUidOrEmail(payload.sub, email) ? 'admin' : 'customer';
+  return {
+    principal: {
+      uid: payload.sub,
+      email,
+      nama: payload.name || email.split('@')[0] || 'Pengguna',
+      picture: payload.picture || '',
+      role,
+      authProvider: 'firebase',
+    },
+  };
 }
 
 export function getAdminUidList(): string[] {
@@ -228,45 +384,111 @@ export interface AuthenticatedPrincipal {
   authProvider: 'firebase' | 'preview_session';
 }
 
-export async function verifyRequestAuth(authHeader?: string): Promise<AuthenticatedPrincipal | null> {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-  const token = authHeader.slice(7).trim();
-  if (!token) return null;
+export interface AuthVerificationResult {
+  principal: AuthenticatedPrincipal | null;
+  reason?: string;
+  code?: string;
+}
 
-  // 1. Try Firebase Admin verification when configured
-  const app = await ensureFirebaseAdminApp();
-  if (app) {
-    try {
+export async function verifyRequestAuthDetailed(authHeader?: string): Promise<AuthVerificationResult> {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return {
+      principal: null,
+      reason: 'Sesi otorisasi tidak ditemukan. Silakan login kembali.',
+      code: 'MISSING_AUTH_HEADER',
+    };
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    return {
+      principal: null,
+      reason: 'Token autentikasi kosong. Silakan login kembali.',
+      code: 'EMPTY_AUTH_TOKEN',
+    };
+  }
+
+  // 1. Check server-issued HMAC-SHA256 preview session token first when formatted as payload.sig (2 parts)
+  if (token.split('.').length === 2) {
+    const session = verifySessionToken(token);
+    if (session) {
+      return {
+        principal: {
+          uid: session.uid,
+          email: session.email,
+          nama: session.nama,
+          picture: '',
+          role: session.role,
+          authProvider: 'preview_session',
+        },
+      };
+    }
+    return {
+      principal: null,
+      reason: 'Sesi preview tidak valid atau kedaluwarsa. Silakan masuk ulang.',
+      code: 'PREVIEW_SESSION_EXPIRED',
+    };
+  }
+
+  // 2. Verify Firebase ID Token (3-part JWT)
+  const targetProjectId = getConfiguredFirebaseProjectId();
+  if (!targetProjectId) {
+    return {
+      principal: null,
+      reason: 'Firebase Project ID di server belum terkonfigurasi.',
+      code: 'FIREBASE_PROJECT_UNCONFIGURED',
+    };
+  }
+
+  try {
+    const app = await ensureFirebaseAdminApp();
+    if (app) {
       const { getAuth } = await import('firebase-admin/auth');
       const decoded = await getAuth(app).verifyIdToken(token);
       const role: 'admin' | 'customer' = isAdminUidOrEmail(decoded.uid, decoded.email) ? 'admin' : 'customer';
       return {
-        uid: decoded.uid,
-        email: decoded.email || '',
-        nama: decoded.name || decoded.email?.split('@')[0] || 'Pengguna',
-        picture: decoded.picture || '',
-        role,
-        authProvider: 'firebase',
+        principal: {
+          uid: decoded.uid,
+          email: decoded.email || '',
+          nama: decoded.name || decoded.email?.split('@')[0] || 'Pengguna',
+          picture: decoded.picture || '',
+          role,
+          authProvider: 'firebase',
+        },
       };
-    } catch {
-      // Fall through to check preview session token ONLY if token is a signed preview token
     }
+  } catch (adminErr) {
+    console.warn(
+      'firebase-admin verifyIdToken fallback triggered:',
+      adminErr instanceof Error ? adminErr.message : adminErr
+    );
   }
 
-  // 2. Verify server-issued HMAC-SHA256 preview session token
-  const session = verifySessionToken(token);
-  if (session) {
+  // 3. Resilient pure-Node crypto RS256 fallback (handles serverless bundler/HttpClient issues)
+  try {
+    const fallbackResult = await verifyFirebaseIdTokenWithCrypto(token, targetProjectId);
+    if (fallbackResult.principal) {
+      return { principal: fallbackResult.principal };
+    }
     return {
-      uid: session.uid,
-      email: session.email,
-      nama: session.nama,
-      picture: '',
-      role: session.role,
-      authProvider: 'preview_session',
+      principal: null,
+      reason: fallbackResult.reason || 'Token tidak valid atau kedaluwarsa.',
+      code: fallbackResult.code || 'TOKEN_INVALID',
+    };
+  } catch (cryptoErr) {
+    return {
+      principal: null,
+      reason:
+        cryptoErr instanceof Error && cryptoErr.message
+          ? cryptoErr.message
+          : 'Gagal memverifikasi token login Google di server.',
+      code: 'TOKEN_VERIFICATION_ERROR',
     };
   }
+}
 
-  return null;
+export async function verifyRequestAuth(authHeader?: string): Promise<AuthenticatedPrincipal | null> {
+  const result = await verifyRequestAuthDetailed(authHeader);
+  return result.principal;
 }
 
 export async function syncUserRecord(principal: AuthenticatedPrincipal): Promise<{

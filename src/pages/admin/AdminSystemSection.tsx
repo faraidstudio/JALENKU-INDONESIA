@@ -24,7 +24,14 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react';
-import { apiRequest, formatDateId, formatRupiah, getAuthHeaders } from '../../services/api';
+import {
+  ApiError,
+  apiRequest,
+  formatDateId,
+  formatRupiah,
+  getAuthHeaders,
+  setWorkspaceResourceHints,
+} from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { StoreLogo } from '../../components/StoreLogo';
@@ -50,6 +57,8 @@ interface WorkspaceStatusPayload {
   driveConfigured: boolean;
   sheetsServiceAccount: boolean;
   driveServiceAccount: boolean;
+  envSpreadsheetIdSet?: boolean;
+  envRootFolderIdSet?: boolean;
   spreadsheetUrl: string | null;
   rootFolderUrl: string | null;
 }
@@ -110,6 +119,8 @@ export function AdminSystemSection({
   const [driveFiles, setDriveFiles] = useState<DriveFileItem[]>([]);
 
   const [workspaceStatus, setWorkspaceStatus] = useState<WorkspaceStatusPayload | null>(null);
+  const [spreadsheetIdInput, setSpreadsheetIdInput] = useState('');
+  const [rootFolderIdInput, setRootFolderIdInput] = useState('');
   const [browseData, setBrowseData] = useState<WorkspaceBrowsePayload | null>(null);
   const [browseOpen, setBrowseOpen] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
@@ -154,6 +165,9 @@ export function AdminSystemSection({
     try {
       const ws = await apiRequest<WorkspaceStatusPayload>('/api/admin/integrations/status');
       setWorkspaceStatus(ws);
+      setSpreadsheetIdInput(ws.spreadsheetId || '');
+      setRootFolderIdInput(ws.rootFolderId || '');
+      setWorkspaceResourceHints(ws.spreadsheetId || null, ws.rootFolderId || null);
     } catch {
       // ignore if unauthorized initially
     }
@@ -293,9 +307,40 @@ export function AdminSystemSection({
     }
   };
 
+  const handleWorkspaceFailure = useCallback(
+    (err: unknown, fallback: string) => {
+      const apiErr = err instanceof ApiError ? err : null;
+      const code = apiErr?.code || (err as { code?: string })?.code || '';
+      if (
+        code === 'WORKSPACE_TOKEN_EXPIRED' ||
+        code === 'WORKSPACE_TOKEN_MISSING' ||
+        code === 'WORKSPACE_INSUFFICIENT_SCOPE'
+      ) {
+        disconnectGoogleWorkspace();
+      }
+      showToast(err instanceof Error ? err.message : fallback, 'error');
+    },
+    [disconnectGoogleWorkspace, showToast]
+  );
+
   const handleConnectWorkspace = async () => {
     try {
       await connectGoogleWorkspace();
+
+      const hasConfiguredIds = Boolean(
+        spreadsheetIdInput.trim() ||
+          rootFolderIdInput.trim() ||
+          workspaceStatus?.spreadsheetId ||
+          workspaceStatus?.rootFolderId
+      );
+
+      if (hasConfiguredIds) {
+        await refreshConfig();
+        await loadData();
+        showToast('Akun Google terhubung dan siap mengakses ID Spreadsheet & Folder Drive Anda.', 'success');
+        return;
+      }
+
       let detected: {
         needsProvisioning: boolean;
         spreadsheetId: string;
@@ -312,8 +357,20 @@ export function AdminSystemSection({
           sheetsFound: boolean;
           driveFound: boolean;
         }>('/api/admin/integrations/auto-detect', { method: 'POST' });
-      } catch {
-        // Fallback silently if auto-detect is skipped or fails
+        setWorkspaceResourceHints(detected.spreadsheetId || null, detected.rootFolderId || null);
+      } catch (detectErr) {
+        const apiErr = detectErr instanceof ApiError ? detectErr : null;
+        if (
+          apiErr &&
+          (apiErr.code === 'WORKSPACE_TOKEN_EXPIRED' ||
+            apiErr.code === 'WORKSPACE_INSUFFICIENT_SCOPE' ||
+            apiErr.code === 'GOOGLE_API_DISABLED' ||
+            apiErr.status === 401 ||
+            apiErr.status === 403)
+        ) {
+          handleWorkspaceFailure(detectErr, 'Gagal mengakses Google Drive & Sheets.');
+          return;
+        }
       }
 
       await refreshConfig();
@@ -321,21 +378,25 @@ export function AdminSystemSection({
 
       if (detected && !detected.needsProvisioning) {
         showToast(
-          'Akun Google terhubung. Folder Drive & Spreadsheet JALENKU INDONESIA terdeteksi otomatis!',
+          'Akun Google terhubung. ID Folder Drive & Spreadsheet berhasil dideteksi dan diisi ke form!',
           'success'
         );
       } else if (detected && detected.needsProvisioning) {
         setConfirmDialog({
           title: 'Buat Otomatis Folder Google Drive & Spreadsheet Toko?',
           description:
-            'Folder "JALENKU INDONESIA" atau Spreadsheet "JALENKU INDONESIA DATABASE" belum lengkap di akun Google Anda. Izinkan aplikasi membuat folder Drive (6 subfolder) dan Spreadsheet (19 sheet) secara otomatis tanpa memasukkan ID manual?',
+            'ID Spreadsheet atau Folder Drive belum diisi dan belum ditemukan di Google Drive Anda. Ingin membuat folder Drive (6 subfolder) & Spreadsheet (19 sheet) baru secara otomatis sekarang?',
           confirmLabel: 'Buat Sekarang',
           onConfirm: async () => {
-            await apiRequest('/api/admin/integrations/provision-workspace', {
+            const provRes = await apiRequest<{
+              spreadsheetId?: string;
+              rootFolderId?: string;
+            }>('/api/admin/integrations/provision-workspace', {
               method: 'POST',
               body: JSON.stringify({ createDrive: true, createSheets: true }),
             });
-            showToast('Folder Drive & Spreadsheet 19 sheet berhasil dibuat dan terhubung otomatis!', 'success');
+            setWorkspaceResourceHints(provRes.spreadsheetId || null, provRes.rootFolderId || null);
+            showToast('Folder Drive & Spreadsheet 19 sheet berhasil dibuat dan ID-nya diisi ke form!', 'success');
             await refreshConfig();
             await loadWorkspaceStatus();
           },
@@ -348,7 +409,7 @@ export function AdminSystemSection({
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         return;
       }
-      showToast(err instanceof Error ? err.message : 'Gagal menghubungkan akun Google', 'error');
+      handleWorkspaceFailure(err, 'Gagal menghubungkan akun Google');
     }
   };
 
@@ -359,7 +420,51 @@ export function AdminSystemSection({
       setBrowseData(res);
       setBrowseOpen(true);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal menelusuri Google Drive', 'error');
+      handleWorkspaceFailure(err, 'Gagal menelusuri Google Drive');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveWorkspaceIds = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const saved = await apiRequest<WorkspaceStatusPayload>('/api/admin/integrations/workspace-config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          spreadsheetId: spreadsheetIdInput.trim(),
+          rootFolderId: rootFolderIdInput.trim(),
+        }),
+      });
+      setWorkspaceStatus(saved);
+      setSpreadsheetIdInput(saved.spreadsheetId || '');
+      setRootFolderIdInput(saved.rootFolderId || '');
+      setWorkspaceResourceHints(saved.spreadsheetId || null, saved.rootFolderId || null);
+      await refreshConfig();
+      showToast('ID Google Spreadsheet & Google Drive berhasil disimpan.', 'success');
+    } catch (err) {
+      handleWorkspaceFailure(err, 'Gagal menyimpan ID Spreadsheet & Drive');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetWorkspaceIds = async () => {
+    setBusy(true);
+    try {
+      const resetCfg = await apiRequest<WorkspaceStatusPayload>('/api/admin/integrations/workspace-config', {
+        method: 'PUT',
+        body: JSON.stringify({ resetToEnv: true }),
+      });
+      setWorkspaceResourceHints(null, null);
+      setWorkspaceStatus(resetCfg);
+      setSpreadsheetIdInput(resetCfg.spreadsheetId || '');
+      setRootFolderIdInput(resetCfg.rootFolderId || '');
+      await refreshConfig();
+      showToast('Konfigurasi ID dikembalikan ke Environment Variables Vercel/Server.', 'info');
+    } catch (err) {
+      handleWorkspaceFailure(err, 'Gagal mereset konfigurasi ID');
     } finally {
       setBusy(false);
     }
@@ -372,7 +477,8 @@ export function AdminSystemSection({
       await confirmDialog.onConfirm();
       setConfirmDialog(null);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Operasi gagal dijalankan', 'error');
+      setConfirmDialog(null);
+      handleWorkspaceFailure(err, 'Operasi gagal dijalankan');
     } finally {
       setBusy(false);
     }
@@ -896,19 +1002,19 @@ export function AdminSystemSection({
         name: 'Google Sheets API (Database Utama)',
         ok: sheetsReady,
         detail: sheetsReady
-          ? 'Terhubung otomatis (JALENKU INDONESIA DATABASE)'
-          : workspaceConnected
-            ? 'Akun Google aktif — klik Buat Otomatis di bawah'
-            : 'Hubungkan akun Google di bawah (otomatis tanpa ID)',
+          ? 'Terhubung ke Google Spreadsheet'
+          : workspaceStatus?.spreadsheetId
+            ? 'ID tersimpan — hubungkan Google atau atur Service Account'
+            : 'Masukkan ID Spreadsheet pada form di bawah',
       },
       {
         name: 'Google Drive API (Penyimpanan File)',
         ok: driveReady,
         detail: driveReady
-          ? 'Terhubung otomatis (Folder JALENKU INDONESIA)'
-          : workspaceConnected
-            ? 'Akun Google aktif — klik Buat Otomatis di bawah'
-            : 'Hubungkan akun Google di bawah (otomatis tanpa ID)',
+          ? 'Terhubung ke Folder Google Drive'
+          : workspaceStatus?.rootFolderId
+            ? 'ID tersimpan — hubungkan Google atau atur Service Account'
+            : 'Masukkan ID Folder Drive pada form di bawah',
       },
       {
         name: 'Firebase Authentication (Web + Admin SDK)',
@@ -1001,80 +1107,190 @@ export function AdminSystemSection({
           </div>
         </div>
 
-        {/* Direct Google Workspace OAuth Connection & Provisioning */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
+        {/* Form Input ID Google Spreadsheet & Google Drive (Aplikasi & Vercel) */}
+        <form
+          onSubmit={handleSaveWorkspaceIds}
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
             <div>
               <h3 className="text-sm font-bold text-slate-900 dark:text-white font-display">
-                Koneksi Langsung Google Sheets & Google Drive (Otomatis Tanpa Input ID)
+                Integrasi Google Spreadsheet &amp; Google Drive (Form Input ID)
               </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Hubungkan akun Google Anda untuk mendeteksi atau membuat otomatis folder Google Drive &ldquo;JALENKU INDONESIA&rdquo; (6 subfolder) dan Spreadsheet &ldquo;JALENKU INDONESIA DATABASE&rdquo; (19 sheet) tanpa perlu menyalin ID ataupun client_email.
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                Tempelkan <strong>ID atau tautan URL</strong> Google Spreadsheet dan Root Folder Google Drive Anda untuk menghubungkan database toko (19 sheet) &amp; penyimpanan file (6 subfolder).
               </p>
             </div>
-            {workspaceConnected ? (
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {workspaceStatus?.sheetsServiceAccount || workspaceStatus?.driveServiceAccount ? (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Terhubung{workspaceUserEmail ? `: ${workspaceUserEmail}` : ''}
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Service Account Aktif
                 </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    disconnectGoogleWorkspace();
-                    showToast('Sesi koneksi Google Workspace diputus.', 'info');
-                  }}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  Putuskan
-                </button>
-              </div>
-            ) : (
-              <GoogleWorkspaceButton
-                onClick={() => void handleConnectWorkspace()}
-                disabled={authBusy}
-                label={authBusy ? 'Menghubungkan...' : 'Sign in with Google'}
-              />
-            )}
+              ) : null}
+              {workspaceConnected ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Google Terhubung{workspaceUserEmail ? `: ${workspaceUserEmail}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      disconnectGoogleWorkspace();
+                      showToast('Sesi izin Google Workspace diputus.', 'info');
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Putuskan
+                  </button>
+                </div>
+              ) : (
+                <GoogleWorkspaceButton
+                  onClick={() => void handleConnectWorkspace()}
+                  disabled={authBusy}
+                  label={authBusy ? 'Menghubungkan...' : 'Sign in with Google'}
+                />
+              )}
+            </div>
           </div>
 
-          {/* 1-Click Auto Provision + Browse Drive */}
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                  ID atau URL Google Spreadsheet
+                </label>
+                {workspaceStatus?.spreadsheetUrl && (
+                  <a
+                    href={workspaceStatus.spreadsheetUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    Buka Sheets <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+              <input
+                type="text"
+                value={spreadsheetIdInput}
+                onChange={(e) => setSpreadsheetIdInput(e.target.value)}
+                placeholder="Tempel ID atau https://docs.google.com/spreadsheets/d/..."
+                className="w-full px-3.5 py-2.5 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+              <p className="text-[11px] text-slate-500">
+                Nama variabel Vercel: <code className="font-mono font-semibold">GOOGLE_SPREADSHEET_ID</code>
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
+                  ID atau URL Folder Root Google Drive
+                </label>
+                {workspaceStatus?.rootFolderUrl && (
+                  <a
+                    href={workspaceStatus.rootFolderUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    Buka Drive <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+              <input
+                type="text"
+                value={rootFolderIdInput}
+                onChange={(e) => setRootFolderIdInput(e.target.value)}
+                placeholder="Tempel ID atau https://drive.google.com/drive/folders/..."
+                className="w-full px-3.5 py-2.5 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+              <p className="text-[11px] text-slate-500">
+                Nama variabel Vercel: <code className="font-mono font-semibold">GOOGLE_DRIVE_ROOT_FOLDER_ID</code>
+              </p>
+            </div>
+          </div>
+
+          {/* Primary Save & Workspace Action Toolbar */}
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <button
+              type="submit"
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Simpan ID Drive &amp; Spreadsheet
+            </button>
+
             <button
               type="button"
-              disabled={!workspaceConnected || busy}
+              disabled={!driveReady || busy}
               onClick={() =>
                 setConfirmDialog({
-                  title: 'Buat Otomatis Spreadsheet & Folder Drive?',
+                  title: 'Buat 6 Subfolder di Google Drive?',
                   description:
-                    'Dengan izin Anda, aplikasi akan membuat folder "JALENKU INDONESIA" beserta 6 subfolder di Google Drive dan membuat spreadsheet "JALENKU INDONESIA DATABASE" lengkap dengan 19 sheet data toko.',
-                  confirmLabel: 'Buat Sekarang',
+                    'Aplikasi akan memastikan 6 subfolder (Product Images, Category Images, Digital Products, Transaction Documents, Email Assets, Application Assets) tersedia di Folder Drive yang ID-nya Anda masukkan.',
+                  confirmLabel: 'Buat Subfolder',
                   onConfirm: async () => {
-                    await apiRequest('/api/admin/integrations/provision-workspace', {
-                      method: 'POST',
-                      body: JSON.stringify({ createDrive: true, createSheets: true }),
-                    });
-                    showToast('Spreadsheet 19 sheet dan Root Folder Drive berhasil dibuat & dihubungkan!', 'success');
+                    const res = await apiRequest<{ folders: Record<string, string> }>(
+                      '/api/admin/drive/init-folders',
+                      { method: 'POST' }
+                    );
+                    showToast(`${Object.keys(res.folders || {}).length} subfolder Drive siap digunakan.`, 'success');
                     await refreshConfig();
                     await loadWorkspaceStatus();
                   },
                 })
               }
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+              Buat 6 Subfolder Drive
+            </button>
+
+            <button
+              type="button"
+              disabled={!workspaceConnected || busy}
+              onClick={() =>
+                setConfirmDialog({
+                  title: 'Buat Otomatis Spreadsheet & Folder Drive Baru?',
+                  description:
+                    'Dengan izin Anda, aplikasi akan membuat folder baru "JALENKU INDONESIA" (6 subfolder) di Google Drive dan spreadsheet baru "JALENKU INDONESIA DATABASE" (19 sheet), lalu mengisi ID-nya ke form.',
+                  confirmLabel: 'Buat Sekarang',
+                  onConfirm: async () => {
+                    const provRes = await apiRequest<{
+                      spreadsheetId?: string;
+                      rootFolderId?: string;
+                    }>('/api/admin/integrations/provision-workspace', {
+                      method: 'POST',
+                      body: JSON.stringify({ createDrive: true, createSheets: true, forceNew: false }),
+                    });
+                    setWorkspaceResourceHints(provRes.spreadsheetId || null, provRes.rootFolderId || null);
+                    showToast('Spreadsheet 19 sheet dan Root Folder Drive berhasil dibuat & ditautkan!', 'success');
+                    await refreshConfig();
+                    await loadWorkspaceStatus();
+                  },
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              Buat Otomatis Spreadsheet & Folder Drive
+              Buat Otomatis Baru
             </button>
 
             <button
               type="button"
               disabled={!workspaceConnected || busy}
               onClick={() => void handleBrowseWorkspace()}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
             >
               <FolderOpen className="w-3.5 h-3.5" />
-              Pilih Spreadsheet / Folder dari Drive
+              Pilih dari Drive
             </button>
 
             <button
@@ -1131,66 +1347,54 @@ export function AdminSystemSection({
               <RefreshCw className="w-3.5 h-3.5" />
               Muat Data dari Sheets
             </button>
+
+            {(workspaceStatus?.spreadsheetId || workspaceStatus?.rootFolderId) && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleResetWorkspaceIds()}
+                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-slate-500 hover:text-rose-600 dark:hover:text-rose-400"
+              >
+                Reset ke Default Env
+              </button>
+            )}
           </div>
 
-          {/* Automatic Workspace Link Status Summary (No Manual ID Inputs Required) */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                  <FileSpreadsheet className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                    Spreadsheet Database (19 Sheet)
-                  </div>
-                  <div className="text-[11px] text-slate-500 truncate">
-                    {workspaceStatus?.spreadsheetId
-                      ? 'Terhubung otomatis ke JALENKU INDONESIA DATABASE'
-                      : 'Dibuat & ditautkan otomatis saat hubungkan Google'}
-                  </div>
-                </div>
+          {(workspaceStatus?.spreadsheetId || workspaceStatus?.rootFolderId) && (
+            <div className="rounded-xl border border-blue-200/80 dark:border-blue-900/50 bg-blue-50/60 dark:bg-blue-950/30 p-3.5 flex flex-col gap-2">
+              <div className="text-[11px] font-semibold text-blue-900 dark:text-blue-200">
+                Sinkronisasi Permanen Vercel: setelah menyimpan ID di form di atas, salin kedua ID berikut ke Vercel → Project Settings → Environment Variables (agar pelanggan publik &amp; webhook selalu membaca resource yang sama):
               </div>
-              {workspaceStatus?.spreadsheetUrl && (
-                <a
-                  href={workspaceStatus.spreadsheetUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-800 shrink-0"
-                >
-                  Buka Sheets <ExternalLink className="w-3 h-3" />
-                </a>
-              )}
-            </div>
-
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-lg bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0">
-                  <FolderOpen className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                    Folder Google Drive (6 Subfolder)
-                  </div>
-                  <div className="text-[11px] text-slate-500 truncate">
-                    {workspaceStatus?.rootFolderId
-                      ? 'Terhubung otomatis ke folder JALENKU INDONESIA'
-                      : 'Dibuat & ditautkan otomatis saat hubungkan Google'}
-                  </div>
-                </div>
+              <div className="flex flex-wrap gap-2">
+                {workspaceStatus.spreadsheetId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(workspaceStatus.spreadsheetId);
+                      showToast('GOOGLE_SPREADSHEET_ID disalin.', 'success');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:bg-blue-50"
+                  >
+                    <Copy className="w-3 h-3 text-blue-600" />
+                    GOOGLE_SPREADSHEET_ID: {workspaceStatus.spreadsheetId}
+                  </button>
+                )}
+                {workspaceStatus.rootFolderId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(workspaceStatus.rootFolderId);
+                      showToast('GOOGLE_DRIVE_ROOT_FOLDER_ID disalin.', 'success');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:bg-blue-50"
+                  >
+                    <Copy className="w-3 h-3 text-blue-600" />
+                    GOOGLE_DRIVE_ROOT_FOLDER_ID: {workspaceStatus.rootFolderId}
+                  </button>
+                )}
               </div>
-              {workspaceStatus?.rootFolderUrl && (
-                <a
-                  href={workspaceStatus.rootFolderUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-800 shrink-0"
-                >
-                  Buka Drive <ExternalLink className="w-3 h-3" />
-                </a>
-              )}
             </div>
-          </div>
+          )}
 
           {/* Drive Picker Browser */}
           {browseOpen && browseData && (
@@ -1226,10 +1430,17 @@ export function AdminSystemSection({
                             description: `Aplikasi akan langsung menautkan "${s.name}" sebagai database Google Sheets toko Anda.`,
                             confirmLabel: 'Tautkan Spreadsheet',
                             onConfirm: async () => {
-                              await apiRequest('/api/admin/integrations/workspace-config', {
+                              const cfgRes = await apiRequest<{
+                                spreadsheetId?: string;
+                                rootFolderId?: string;
+                              }>('/api/admin/integrations/workspace-config', {
                                 method: 'PUT',
                                 body: JSON.stringify({ spreadsheetId: s.id }),
                               });
+                              setWorkspaceResourceHints(
+                                cfgRes.spreadsheetId || s.id,
+                                cfgRes.rootFolderId || workspaceStatus?.rootFolderId || null
+                              );
                               await refreshConfig();
                               await loadWorkspaceStatus();
                               setBrowseOpen(false);
@@ -1264,10 +1475,17 @@ export function AdminSystemSection({
                             description: `Aplikasi akan langsung menautkan folder "${f.name}" sebagai root folder penyimpanan Google Drive toko Anda.`,
                             confirmLabel: 'Tautkan Folder',
                             onConfirm: async () => {
-                              await apiRequest('/api/admin/integrations/workspace-config', {
+                              const cfgRes = await apiRequest<{
+                                spreadsheetId?: string;
+                                rootFolderId?: string;
+                              }>('/api/admin/integrations/workspace-config', {
                                 method: 'PUT',
                                 body: JSON.stringify({ rootFolderId: f.id }),
                               });
+                              setWorkspaceResourceHints(
+                                cfgRes.spreadsheetId || workspaceStatus?.spreadsheetId || null,
+                                cfgRes.rootFolderId || f.id
+                              );
                               await refreshConfig();
                               await loadWorkspaceStatus();
                               setBrowseOpen(false);
@@ -1286,7 +1504,7 @@ export function AdminSystemSection({
               </div>
             </div>
           )}
-        </div>
+        </form>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {checks.map((c) => (

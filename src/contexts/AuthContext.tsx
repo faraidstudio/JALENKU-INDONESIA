@@ -14,6 +14,7 @@ import {
   setAuthToken,
   setTokenRefresher,
   setWorkspaceAccessToken,
+  setWorkspaceResourceHints,
 } from '../services/api';
 import { useToast } from './ToastContext';
 import type { PublicAppConfig, UserRecord } from '../types';
@@ -69,6 +70,7 @@ const AuthContext = createContext<AuthContextValue>({
 
 let firebaseAppInstance: FirebaseApp | null = null;
 let firebaseAuthInstance: Auth | null = null;
+let explicitAuthInFlight = false;
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const { showToast } = useToast();
@@ -150,6 +152,7 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
         });
         unsub = onAuthStateChanged(firebaseAuthInstance, async (fbUser) => {
           if (fbUser) {
+            if (explicitAuthInFlight) return;
             try {
               const token = await fbUser.getIdToken();
               setAuthToken(token);
@@ -157,13 +160,16 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
             } catch {
               setAuthToken(null);
               setWorkspaceAccessToken(null);
+              setWorkspaceResourceHints(null, null);
               setWorkspaceConnected(false);
               setWorkspaceUserEmail(null);
               setUser(null);
             }
           } else {
+            if (explicitAuthInFlight) return;
             setAuthToken(null);
             setWorkspaceAccessToken(null);
+            setWorkspaceResourceHints(null, null);
             setWorkspaceConnected(false);
             setWorkspaceUserEmail(null);
             setUser(null);
@@ -203,15 +209,18 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
     setAuthBusy(true);
+    explicitAuthInFlight = true;
     try {
       const cred = await signInWithPopup(firebaseAuthInstance, provider);
-      const token = await cred.user.getIdToken();
+      const token = await cred.user.getIdToken(true);
       setAuthToken(token);
       await syncWithBackend();
       setAuthModalOpen(false);
     } catch (err) {
+      setAuthToken(null);
       throw buildAuthError(err);
     } finally {
+      explicitAuthInFlight = false;
       setAuthBusy(false);
     }
   };
@@ -224,25 +233,55 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
     for (const scope of SCOPES) {
       provider.addScope(scope);
     }
-    provider.setCustomParameters({ prompt: 'consent select_account' });
+    provider.setCustomParameters({
+      prompt: 'consent select_account',
+      include_granted_scopes: 'true',
+    });
     setAuthBusy(true);
+    explicitAuthInFlight = true;
     try {
       const cred = await signInWithPopup(firebaseAuthInstance, provider);
       const credential = GoogleAuthProvider.credentialFromResult(cred);
       if (!credential?.accessToken) {
-        throw new Error('Gagal memperoleh akses Google Workspace. Pastikan seluruh izin Sheets & Drive dicentang.');
+        throw new Error('Gagal memperoleh token akses Google Workspace. Pastikan popup izin disetujui.');
       }
+
+      // Verify granular consent actually granted both Google Sheets & Google Drive scopes
+      try {
+        const infoRes = await fetch(
+          `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(credential.accessToken)}`
+        );
+        if (infoRes.ok) {
+          const info = (await infoRes.json()) as { scope?: string };
+          const granted = (info.scope || '').split(/\s+/);
+          const hasSheets = granted.some(
+            (s) => s === 'https://www.googleapis.com/auth/spreadsheets' || s === 'https://www.googleapis.com/auth/drive'
+          );
+          const hasDrive = granted.some((s) => s === 'https://www.googleapis.com/auth/drive');
+          if (!hasSheets || !hasDrive) {
+            throw new Error(
+              'Izin Google Sheets & Google Drive belum dicentang semua pada layar persetujuan Google. Silakan klik "Sign in with Google" lagi dan centang seluruh kotak izin.'
+            );
+          }
+        }
+      } catch (scopeErr) {
+        if (scopeErr instanceof Error && scopeErr.message.includes('belum dicentang')) {
+          throw scopeErr;
+        }
+      }
+
       setWorkspaceAccessToken(credential.accessToken);
       setWorkspaceConnected(true);
       setWorkspaceUserEmail(cred.user.email || null);
 
-      const idToken = await cred.user.getIdToken();
+      const idToken = await cred.user.getIdToken(true);
       setAuthToken(idToken);
       await syncWithBackend();
       return credential.accessToken;
     } catch (err) {
       throw buildAuthError(err);
     } finally {
+      explicitAuthInFlight = false;
       setAuthBusy(false);
     }
   };
@@ -325,6 +364,7 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
     } finally {
       setAuthToken(null);
       setWorkspaceAccessToken(null);
+      setWorkspaceResourceHints(null, null);
       setWorkspaceConnected(false);
       setWorkspaceUserEmail(null);
       setUser(null);

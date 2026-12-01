@@ -1,6 +1,46 @@
+const WORKSPACE_SHEET_HINT_KEY = 'jalenku_workspace_spreadsheet_id';
+const WORKSPACE_FOLDER_HINT_KEY = 'jalenku_workspace_root_folder_id';
+
+function readStoredHint(key: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = window.localStorage.getItem(key);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredHint(key: string, value: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (value && value.trim()) {
+      window.localStorage.setItem(key, value.trim());
+    } else {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage quota/private mode errors
+  }
+}
+
 let memoryBearerToken: string | null = null;
 let memoryWorkspaceToken: string | null = null;
+let memoryWorkspaceSpreadsheetId: string | null = readStoredHint(WORKSPACE_SHEET_HINT_KEY);
+let memoryWorkspaceRootFolderId: string | null = readStoredHint(WORKSPACE_FOLDER_HINT_KEY);
 let tokenRefreshFn: (() => Promise<string | null>) | null = null;
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
 
 export function setAuthToken(token: string | null): void {
   memoryBearerToken = token;
@@ -16,6 +56,13 @@ export function setWorkspaceAccessToken(token: string | null): void {
 
 export function getWorkspaceAccessToken(): string | null {
   return memoryWorkspaceToken;
+}
+
+export function setWorkspaceResourceHints(spreadsheetId: string | null, rootFolderId: string | null): void {
+  memoryWorkspaceSpreadsheetId = spreadsheetId ? spreadsheetId.trim() : null;
+  memoryWorkspaceRootFolderId = rootFolderId ? rootFolderId.trim() : null;
+  writeStoredHint(WORKSPACE_SHEET_HINT_KEY, memoryWorkspaceSpreadsheetId);
+  writeStoredHint(WORKSPACE_FOLDER_HINT_KEY, memoryWorkspaceRootFolderId);
 }
 
 export function getAuthHeaders(): Record<string, string> {
@@ -59,6 +106,14 @@ export async function apiRequest<T>(
   if (memoryWorkspaceToken) {
     headers.set('X-Google-Access-Token', memoryWorkspaceToken);
   }
+  if (path.startsWith('/api/admin')) {
+    if (memoryWorkspaceSpreadsheetId) {
+      headers.set('X-Workspace-Spreadsheet-Id', memoryWorkspaceSpreadsheetId);
+    }
+    if (memoryWorkspaceRootFolderId) {
+      headers.set('X-Workspace-Root-Folder-Id', memoryWorkspaceRootFolderId);
+    }
+  }
 
   let res = await fetch(path, { ...options, headers });
 
@@ -92,7 +147,11 @@ export async function apiRequest<T>(
         : res.status >= 500
           ? `Koneksi ke server sempat terganggu (${res.status}). Silakan coba muat ulang sebentar lagi.`
           : `Permintaan gagal (${res.status})`;
-    throw new Error(errMsg);
+    const errCode =
+      typeof data === 'object' && data && 'code' in data
+        ? String((data as { code: unknown }).code)
+        : undefined;
+    throw new ApiError(errMsg, res.status, errCode);
   }
 
   return data as T;

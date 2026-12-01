@@ -804,60 +804,64 @@ export async function initializeDatabase(): Promise<{
     });
   }
 
-  // Ensure headers exist on empty sheets without overwriting existing data
-  for (const [sheetName, headers] of Object.entries(SHEETS_SCHEMA)) {
-    const check = await client.spreadsheets.values.get({
-      spreadsheetId,
-      range: `${sheetName}!A1:Z2`,
-    });
-    if (!check.data.values || check.data.values.length === 0) {
-      await client.spreadsheets.values.update({
-        spreadsheetId,
+  const sheetNames = Object.keys(SHEETS_SCHEMA) as Array<keyof MemoryDatabase & string>;
+  const batchGet = await client.spreadsheets.values.batchGet({
+    spreadsheetId,
+    ranges: sheetNames.map((name) => `${name}!A1:Z2`),
+  });
+
+  const seededDefaults: string[] = [];
+  const seedSources: Partial<Record<keyof MemoryDatabase & string, Record<string, unknown>[]>> = {
+    Categories: (memoryDb.Categories.length > 0 ? memoryDb.Categories : INITIAL_CATEGORIES) as unknown as Record<string, unknown>[],
+    Products: (memoryDb.Products.length > 0 ? memoryDb.Products : INITIAL_PRODUCTS) as unknown as Record<string, unknown>[],
+    Digital_Stock: (memoryDb.Digital_Stock.length > 0 ? memoryDb.Digital_Stock : INITIAL_DIGITAL_STOCK) as unknown as Record<string, unknown>[],
+    Vouchers: (memoryDb.Vouchers.length > 0 ? memoryDb.Vouchers : INITIAL_VOUCHERS) as unknown as Record<string, unknown>[],
+    Settings: memoryDb.Settings as unknown as Record<string, unknown>[],
+    Email_Settings: memoryDb.Email_Settings as unknown as Record<string, unknown>[],
+  };
+
+  const batchWriteData: sheets_v4.Schema$ValueRange[] = [];
+
+  sheetNames.forEach((sheetName, idx) => {
+    const headers = SHEETS_SCHEMA[sheetName];
+    const rows = batchGet.data.valueRanges?.[idx]?.values || [];
+    const seedRows = seedSources[sheetName];
+
+    if (seedRows && rows.length <= 1) {
+      if (seedRows.length > 0) {
+        batchWriteData.push({
+          range: `${sheetName}!A1`,
+          values: [headers, ...seedRows.map((rec) => serializeRow(headers, rec))],
+        });
+        seededDefaults.push(sheetName);
+      } else if (rows.length === 0) {
+        batchWriteData.push({
+          range: `${sheetName}!A1`,
+          values: [headers],
+        });
+      }
+      return;
+    }
+
+    if (rows.length === 0) {
+      batchWriteData.push({
         range: `${sheetName}!A1`,
-        valueInputOption: 'RAW',
-        requestBody: { values: [headers] },
+        values: [headers],
       });
     }
+  });
+
+  if (batchWriteData.length > 0) {
+    await client.spreadsheets.values.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        valueInputOption: 'RAW',
+        data: batchWriteData,
+      },
+    });
   }
 
   invalidateSheetCache();
-
-  // Seed initial categories/products/vouchers/settings ONLY if completely empty
-  const seededDefaults: string[] = [];
-  const cats = await readSheet<CategoryRecord>('Categories');
-  if (cats.length === 0) {
-    const seedCats = memoryDb.Categories.length > 0 ? memoryDb.Categories : INITIAL_CATEGORIES;
-    await writeAllSheetRows('Categories', seedCats);
-    seededDefaults.push('Categories');
-  }
-  const prods = await readSheet<ProductRecord>('Products');
-  if (prods.length === 0) {
-    const seedProds = memoryDb.Products.length > 0 ? memoryDb.Products : INITIAL_PRODUCTS;
-    await writeAllSheetRows('Products', seedProds);
-    seededDefaults.push('Products');
-  }
-  const stocks = await readSheet<DigitalStockRecord>('Digital_Stock');
-  if (stocks.length === 0) {
-    const seedStocks = memoryDb.Digital_Stock.length > 0 ? memoryDb.Digital_Stock : INITIAL_DIGITAL_STOCK;
-    await writeAllSheetRows('Digital_Stock', seedStocks);
-    seededDefaults.push('Digital_Stock');
-  }
-  const vouchers = await readSheet<VoucherRecord>('Vouchers');
-  if (vouchers.length === 0) {
-    const seedVouchers = memoryDb.Vouchers.length > 0 ? memoryDb.Vouchers : INITIAL_VOUCHERS;
-    await writeAllSheetRows('Vouchers', seedVouchers);
-    seededDefaults.push('Vouchers');
-  }
-  const settings = await readSheet<SettingRecord>('Settings');
-  if (settings.length === 0) {
-    await writeAllSheetRows('Settings', memoryDb.Settings);
-    seededDefaults.push('Settings');
-  }
-  const emailSettings = await readSheet<EmailSettingRecord>('Email_Settings');
-  if (emailSettings.length === 0) {
-    await writeAllSheetRows('Email_Settings', memoryDb.Email_Settings);
-    seededDefaults.push('Email_Settings');
-  }
 
   return {
     mode: 'google_sheets',
@@ -921,7 +925,7 @@ export async function createStoreSpreadsheet(options?: {
   saveWorkspaceResourceConfig({ spreadsheetId });
   const initResult = await initializeDatabase();
 
-  // Also push any preview transactional tables that already contain data
+  // Also push any preview transactional tables that already contain data in a single batch
   const extraSheets: Array<keyof MemoryDatabase & string> = [
     'Users',
     'Orders',
@@ -937,11 +941,28 @@ export async function createStoreSpreadsheet(options?: {
     'Email_Queue',
     'Billing_Reminders',
   ];
+  const extraBatchData: sheets_v4.Schema$ValueRange[] = [];
   for (const name of extraSheets) {
     const rows = memoryDb[name] as unknown[];
     if (Array.isArray(rows) && rows.length > 0) {
-      await writeAllSheetRows(name, rows as Record<string, unknown>[]);
+      const headers = SHEETS_SCHEMA[name];
+      extraBatchData.push({
+        range: `${name}!A1`,
+        values: [
+          headers,
+          ...rows.map((rec) => serializeRow(headers, rec as Record<string, unknown>)),
+        ],
+      });
     }
+  }
+  if (extraBatchData.length > 0) {
+    await sheetsClient.spreadsheets.values.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        valueInputOption: 'RAW',
+        data: extraBatchData,
+      },
+    });
   }
 
   return {

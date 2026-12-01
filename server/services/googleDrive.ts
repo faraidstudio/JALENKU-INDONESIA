@@ -115,22 +115,34 @@ export async function createFolderStructure(): Promise<{
   }
 
   const folderMap: Record<string, string> = {};
+  const missingNames: DriveFolderName[] = [];
+
   for (const name of DRIVE_SUBFOLDERS) {
     if (existingByName.has(name)) {
       folderMap[name] = existingByName.get(name)!;
     } else if (existingMap[name]) {
-      // Verify existing mapped folder still belongs to root or reuse/recreate cleanly
       folderMap[name] = existingMap[name];
     } else {
-      const created = await drive.files.create({
-        requestBody: {
-          name,
-          mimeType: 'application/vnd.google-apps.folder',
-          parents: [rootId],
-        },
-        fields: 'id',
-      });
-      if (created.data.id) folderMap[name] = created.data.id;
+      missingNames.push(name);
+    }
+  }
+
+  if (missingNames.length > 0) {
+    const createdResults = await Promise.all(
+      missingNames.map(async (name) => {
+        const created = await drive.files.create({
+          requestBody: {
+            name,
+            mimeType: 'application/vnd.google-apps.folder',
+            parents: [rootId],
+          },
+          fields: 'id',
+        });
+        return { name, id: created.data.id || '' };
+      })
+    );
+    for (const item of createdResults) {
+      if (item.id) folderMap[item.name] = item.id;
     }
   }
 
