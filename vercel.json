@@ -3,12 +3,6 @@
   "framework": "vite",
   "buildCommand": "vite build",
   "outputDirectory": "dist",
-  "functions": {
-    "api/index.mjs": {
-      "maxDuration": 30,
-      "includeFiles": "firebase-applet-config.json"
-    }
-  },
   "rewrites": [
     {
       "source": "/api",
