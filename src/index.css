@@ -103,7 +103,7 @@
 @keyframes jalenku-toast-in {
   0% {
     opacity: 0;
-    transform: translate3d(18px, 0, 0) scale(0.96);
+    transform: translate3d(0, 14px, 0) scale(0.95);
   }
   100% {
     opacity: 1;

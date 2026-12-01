@@ -7,7 +7,6 @@ import {
   AlertTriangle,
   ShieldAlert,
   ArrowRight,
-  BellRing,
 } from 'lucide-react';
 
 export type ToastType = 'success' | 'error' | 'warning' | 'info';
@@ -44,16 +43,16 @@ interface ToastContextValue {
 }
 
 const DEFAULT_TITLES: Record<ToastType, string> = {
-  success: 'Proses Berhasil',
+  success: 'Berhasil Diproses',
   error: 'Terjadi Kendala',
   warning: 'Peringatan Sistem',
-  info: 'Notifikasi Layanan',
+  info: 'Informasi Layanan',
 };
 
 const DEFAULT_DURATION_MS: Record<ToastType, number> = {
-  success: 4800,
-  info: 5000,
-  warning: 6000,
+  success: 4200,
+  info: 4600,
+  warning: 5800,
   error: 6800,
 };
 
@@ -78,17 +77,25 @@ const ToastContext = createContext<ToastContextValue>({
   confirmAction: async () => false,
 });
 
-function ToastCard({
+function CenteredNotificationModal({
   item,
+  queueCount,
   onDismiss,
+  onDismissAll,
 }: {
   item: ToastItem;
+  queueCount: number;
   onDismiss: (id: string) => void;
+  onDismissAll: () => void;
 }) {
   const [paused, setPaused] = useState(false);
   const remainingRef = useRef(item.durationMs);
   const startedAtRef = useRef(Date.now());
   const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    remainingRef.current = item.durationMs;
+  }, [item.id, item.durationMs]);
 
   useEffect(() => {
     if (paused) {
@@ -114,56 +121,74 @@ function ToastCard({
     };
   }, [paused, item.id, onDismiss]);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'Enter') {
+        onDismiss(item.id);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [item.id, onDismiss]);
+
   const themeMap: Record<
     ToastType,
     {
       topBar: string;
-      border: string;
-      iconWrap: string;
-      titleColor: string;
+      glowBg: string;
+      iconOuter: string;
+      iconInner: string;
+      buttonBg: string;
       progressBar: string;
-      label: string;
+      statusLabel: string;
+      statusTextColor: string;
       Icon: React.ElementType;
     }
   > = {
     success: {
       topBar: 'from-emerald-500 via-teal-500 to-emerald-600',
-      border: 'border-emerald-200/90 dark:border-emerald-800/70',
-      iconWrap:
-        'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 border-emerald-200/80 dark:border-emerald-800/60',
-      titleColor: 'text-emerald-800 dark:text-emerald-300',
-      progressBar: 'bg-emerald-500',
-      label: 'Sukses',
+      glowBg: 'from-emerald-500/12 via-teal-400/5 to-transparent',
+      iconOuter: 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200/80 dark:border-emerald-800/70',
+      iconInner: 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/25',
+      buttonBg:
+        'bg-gradient-to-r from-[#033EDD] to-[#041954] hover:from-[#0334BE] hover:to-[#021244] text-white',
+      progressBar: 'bg-gradient-to-r from-emerald-500 to-teal-500',
+      statusLabel: 'Sukses',
+      statusTextColor: 'text-emerald-700 dark:text-emerald-400',
       Icon: CheckCircle2,
     },
     error: {
-      topBar: 'from-rose-500 via-orange-500 to-rose-600',
-      border: 'border-rose-200/90 dark:border-rose-800/70',
-      iconWrap:
-        'bg-rose-50 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400 border-rose-200/80 dark:border-rose-800/60',
-      titleColor: 'text-rose-800 dark:text-rose-300',
-      progressBar: 'bg-rose-500',
-      label: 'Gangguan',
+      topBar: 'from-rose-500 via-[#F97316] to-rose-600',
+      glowBg: 'from-rose-500/12 via-orange-400/5 to-transparent',
+      iconOuter: 'bg-rose-50 dark:bg-rose-950/60 border-rose-200/80 dark:border-rose-800/70',
+      iconInner: 'bg-rose-600 text-white shadow-lg shadow-rose-600/25',
+      buttonBg: 'bg-rose-600 hover:bg-rose-700 text-white',
+      progressBar: 'bg-gradient-to-r from-rose-500 to-[#F97316]',
+      statusLabel: 'Gangguan Sistem',
+      statusTextColor: 'text-rose-700 dark:text-rose-400',
       Icon: AlertCircle,
     },
     warning: {
       topBar: 'from-[#F97316] via-amber-500 to-[#EA580C]',
-      border: 'border-orange-200/90 dark:border-orange-800/70',
-      iconWrap:
-        'bg-orange-50 dark:bg-orange-950/70 text-[#EA580C] dark:text-orange-400 border-orange-200/80 dark:border-orange-800/60',
-      titleColor: 'text-orange-800 dark:text-orange-300',
-      progressBar: 'bg-[#F97316]',
-      label: 'Peringatan',
+      glowBg: 'from-orange-500/12 via-amber-400/5 to-transparent',
+      iconOuter: 'bg-orange-50 dark:bg-orange-950/60 border-orange-200/80 dark:border-orange-800/70',
+      iconInner: 'bg-[#F97316] text-white shadow-lg shadow-orange-500/25',
+      buttonBg: 'bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white',
+      progressBar: 'bg-gradient-to-r from-[#F97316] to-amber-500',
+      statusLabel: 'Peringatan',
+      statusTextColor: 'text-[#EA580C] dark:text-orange-400',
       Icon: AlertTriangle,
     },
     info: {
       topBar: 'from-[#033EDD] via-[#2563EB] to-[#F97316]',
-      border: 'border-blue-200/90 dark:border-blue-800/70',
-      iconWrap:
-        'bg-blue-50 dark:bg-blue-950/70 text-[#033EDD] dark:text-blue-400 border-blue-200/80 dark:border-blue-800/60',
-      titleColor: 'text-[#033EDD] dark:text-blue-300',
+      glowBg: 'from-[#033EDD]/12 via-orange-400/5 to-transparent',
+      iconOuter: 'bg-blue-50 dark:bg-blue-950/60 border-blue-200/80 dark:border-blue-800/70',
+      iconInner: 'bg-gradient-to-br from-[#033EDD] to-[#041954] text-white shadow-lg shadow-blue-900/25',
+      buttonBg:
+        'bg-gradient-to-r from-[#033EDD] to-[#041954] hover:from-[#0334BE] hover:to-[#021244] text-white',
       progressBar: 'bg-gradient-to-r from-[#033EDD] to-[#F97316]',
-      label: 'Sistem',
+      statusLabel: 'Informasi Sistem',
+      statusTextColor: 'text-[#033EDD] dark:text-blue-400',
       Icon: Info,
     },
   };
@@ -173,79 +198,129 @@ function ToastCard({
 
   return (
     <div
-      role={item.type === 'error' ? 'alert' : 'status'}
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
-      className={`pointer-events-auto animate-toast-in relative overflow-hidden bg-white/95 dark:bg-[#081333]/95 backdrop-blur-xl border ${ui.border} rounded-2xl shadow-2xl shadow-[#020B2B]/20 dark:shadow-black/50`}
+      className="fixed inset-0 z-[115] bg-[#020B2B]/55 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onDismiss(item.id);
+      }}
     >
-      {/* Top gradient accent hairline */}
-      <div aria-hidden="true" className={`h-[3px] w-full bg-gradient-to-r ${ui.topBar}`} />
+      <div
+        key={item.id}
+        role={item.type === 'error' ? 'alertdialog' : 'dialog'}
+        aria-modal="true"
+        onMouseEnter={() => setPaused(true)}
+        onMouseLeave={() => setPaused(false)}
+        className="animate-toast-in relative w-full max-w-[420px] bg-white dark:bg-[#091536] border border-slate-200/90 dark:border-blue-800/60 rounded-3xl shadow-2xl shadow-[#020B2B]/40 overflow-hidden"
+      >
+        {/* Top gradient hairline */}
+        <div aria-hidden="true" className={`h-1 w-full bg-gradient-to-r ${ui.topBar}`} />
 
-      <div className="p-4">
-        <div className="flex items-start gap-3.5">
-          <div
-            className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${ui.iconWrap}`}
-          >
-            <Icon className="w-5 h-5" />
+        {/* Subtle centered top atmospheric glow */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b ${ui.glowBg}`}
+        />
+
+        {/* Top Bar Meta + Close */}
+        <div className="relative px-6 pt-4 pb-1 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-[11px] font-medium text-slate-500 dark:text-blue-200/70 tabular-nums min-w-0">
+            <span className="font-bold tracking-wide text-[#041954] dark:text-white truncate">
+              JALENKU INDONESIA
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className={`font-semibold ${ui.statusTextColor}`}>{ui.statusLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span className="shrink-0">{item.timestamp}</span>
           </div>
 
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <h4 className={`text-xs sm:text-[13px] font-bold font-display truncate ${ui.titleColor}`}>
-                  {item.title}
-                </h4>
-                <div className="flex items-center gap-1.5 text-[11px] text-slate-400 dark:text-slate-400 mt-0.5 tabular-nums">
-                  <span>{ui.label}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{item.timestamp}</span>
-                </div>
-              </div>
+          <button
+            type="button"
+            onClick={() => onDismiss(item.id)}
+            aria-label="Tutup notifikasi"
+            className="p-1.5 -mr-1.5 rounded-xl text-slate-400 hover:text-[#041954] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-blue-950/70 transition-colors shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
 
-              <button
-                type="button"
-                onClick={() => onDismiss(item.id)}
-                className="p-1.5 -mt-1 -mr-1 rounded-lg text-slate-400 hover:text-[#041954] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-blue-950/60 transition-colors shrink-0"
-                aria-label="Tutup notifikasi"
-              >
-                <X className="w-4 h-4" />
-              </button>
+        {/* Centered Hero Body */}
+        <div className="relative px-6 pt-4 pb-6 text-center">
+          <div
+            className={`mx-auto w-16 h-16 rounded-2xl border ${ui.iconOuter} flex items-center justify-center mb-4`}
+          >
+            <div className={`w-11 h-11 rounded-xl flex items-center justify-center ${ui.iconInner}`}>
+              <Icon className="w-6 h-6" />
             </div>
+          </div>
 
-            <p className="mt-2 text-xs sm:text-[13px] font-medium text-[#041954] dark:text-slate-100 leading-relaxed break-words">
-              {item.message}
-            </p>
+          <h3 className="text-lg sm:text-xl font-extrabold text-[#041954] dark:text-white font-display leading-snug">
+            {item.title}
+          </h3>
 
-            {item.actionLabel && item.onAction && (
-              <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-blue-900/50 flex items-center justify-end">
+          <p className="mt-2 text-sm text-slate-600 dark:text-slate-300 leading-relaxed break-words">
+            {item.message}
+          </p>
+
+          {/* Action Buttons */}
+          <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-2.5">
+            {item.actionLabel && item.onAction ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onDismiss(item.id)}
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#050C24] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-blue-950/60 text-xs sm:text-sm font-semibold transition-colors"
+                >
+                  Tutup
+                </button>
                 <button
                   type="button"
                   onClick={() => {
                     item.onAction?.();
                     onDismiss(item.id);
                   }}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#033EDD] dark:text-blue-400 hover:text-[#EA580C] dark:hover:text-orange-400 transition-colors"
+                  className={`w-full sm:flex-1 inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold shadow-md transition-all ${ui.buttonBg}`}
                 >
                   <span>{item.actionLabel}</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
+                  <ArrowRight className="w-4 h-4" />
                 </button>
-              </div>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onDismiss(item.id)}
+                className={`w-full sm:min-w-[160px] sm:w-auto px-6 py-2.5 rounded-xl text-xs sm:text-sm font-semibold shadow-md transition-all ${ui.buttonBg}`}
+              >
+                Mengerti
+              </button>
             )}
           </div>
-        </div>
-      </div>
 
-      {/* Smooth auto-dismiss countdown progress bar */}
-      <div className="h-[2.5px] w-full bg-slate-100 dark:bg-blue-950/80 overflow-hidden">
-        <div
-          aria-hidden="true"
-          className={`h-full w-full ${ui.progressBar}`}
-          style={{
-            transformOrigin: 'left center',
-            animation: `jalenku-toast-progress ${item.durationMs}ms linear forwards`,
-            animationPlayState: paused ? 'paused' : 'running',
-          }}
-        />
+          {queueCount > 1 && (
+            <div className="mt-3 flex items-center justify-center gap-3 text-[11px] text-slate-400 dark:text-slate-400">
+              <span>1 dari {queueCount} notifikasi</span>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={onDismissAll}
+                className="font-semibold text-[#033EDD] dark:text-blue-400 hover:text-[#F97316] transition-colors"
+              >
+                Tutup semua
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Auto-dismiss countdown hairline */}
+        <div className="h-[3px] w-full bg-slate-100 dark:bg-blue-950/80 overflow-hidden">
+          <div
+            aria-hidden="true"
+            className={`h-full w-full ${ui.progressBar}`}
+            style={{
+              transformOrigin: 'left center',
+              animation: `jalenku-toast-progress ${item.durationMs}ms linear forwards`,
+              animationPlayState: paused ? 'paused' : 'running',
+            }}
+          />
+        </div>
       </div>
     </div>
   );
@@ -275,7 +350,10 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         actionLabel: options?.actionLabel,
         onAction: options?.onAction,
       };
-      setToasts((prev) => [...prev.slice(-3), item]);
+      setToasts((prev) => {
+        const deduped = prev.filter((t) => t.message !== message);
+        return [...deduped.slice(-3), item];
+      });
     },
     []
   );
@@ -305,42 +383,26 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [confirmState, handleConfirmClose]);
 
+  const activeToast = toasts[0] || null;
+
   return (
     <ToastContext.Provider value={{ showToast, confirmAction }}>
       {children}
 
-      {/* Enterprise System Notification Center */}
-      {toasts.length > 0 && (
-        <div
-          aria-live="polite"
-          className="fixed top-3 sm:top-5 inset-x-3 sm:inset-x-auto sm:right-5 z-[110] flex flex-col gap-2.5 sm:w-[410px] max-w-full pointer-events-none"
-        >
-          {toasts.length > 1 && (
-            <div className="pointer-events-auto flex items-center justify-between px-3 py-1.5 rounded-xl bg-[#041954]/92 text-white text-[11px] font-medium shadow-lg backdrop-blur-md border border-blue-800/60">
-              <span className="inline-flex items-center gap-1.5">
-                <BellRing className="w-3.5 h-3.5 text-[#FB923C]" />
-                <span>{toasts.length} Notifikasi Sistem</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setToasts([])}
-                className="text-orange-300 hover:text-white font-semibold transition-colors"
-              >
-                Tutup Semua
-              </button>
-            </div>
-          )}
-
-          {toasts.map((t) => (
-            <ToastCard key={t.id} item={t} onDismiss={dismissToast} />
-          ))}
-        </div>
+      {/* Centered Premium Notification Modal */}
+      {activeToast && !confirmState && (
+        <CenteredNotificationModal
+          item={activeToast}
+          queueCount={toasts.length}
+          onDismiss={dismissToast}
+          onDismissAll={() => setToasts([])}
+        />
       )}
 
       {/* Professional Confirmation Modal */}
       {confirmState && (
         <div
-          className="fixed inset-0 z-[105] bg-[#020B2B]/70 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-[120] bg-[#020B2B]/70 backdrop-blur-md flex items-center justify-center p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) handleConfirmClose(false);
           }}
@@ -348,7 +410,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           <div
             role="dialog"
             aria-modal="true"
-            className="animate-modal-in bg-white dark:bg-[#091536] border border-slate-200/90 dark:border-blue-800/60 rounded-2xl max-w-md w-full shadow-2xl shadow-[#020B2B]/40 overflow-hidden"
+            className="animate-modal-in bg-white dark:bg-[#091536] border border-slate-200/90 dark:border-blue-800/60 rounded-3xl max-w-md w-full shadow-2xl shadow-[#020B2B]/40 overflow-hidden"
           >
             <div
               className={`h-1 w-full bg-gradient-to-r ${
