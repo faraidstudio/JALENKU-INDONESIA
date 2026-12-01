@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { getApps, initializeApp, type App } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
+import type { App } from 'firebase-admin/app';
 import {
   getPreviewAdminHash,
   readSheet,
@@ -145,13 +144,14 @@ export function isFirebaseWebConfigured(): boolean {
   return Boolean(getFirebaseWebConfig());
 }
 
-function ensureFirebaseAdminApp(): App | null {
+async function ensureFirebaseAdminApp(): Promise<App | null> {
   if (!isFirebaseAdminConfigured()) return null;
 
   const webCfg = getFirebaseWebConfig();
   const targetProjectId = webCfg?.projectId || (process.env.FIREBASE_PROJECT_ID || '').trim();
   if (!targetProjectId) return null;
 
+  const { getApps, initializeApp } = await import('firebase-admin/app');
   const appName = `jalenku-${targetProjectId}`;
   const existing = getApps().find((a) => a.name === appName);
   if (existing) return existing;
@@ -234,9 +234,10 @@ export async function verifyRequestAuth(authHeader?: string): Promise<Authentica
   if (!token) return null;
 
   // 1. Try Firebase Admin verification when configured
-  const app = ensureFirebaseAdminApp();
+  const app = await ensureFirebaseAdminApp();
   if (app) {
     try {
+      const { getAuth } = await import('firebase-admin/auth');
       const decoded = await getAuth(app).verifyIdToken(token);
       const role: 'admin' | 'customer' = isAdminUidOrEmail(decoded.uid, decoded.email) ? 'admin' : 'customer';
       return {
