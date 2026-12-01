@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { createApp } from './app.js';
-import { initializeDatabase, isSheetsConfigured } from './services/googleSheets.js';
+import { createApp } from '../server/app.js';
+import { initializeDatabase, isSheetsConfigured } from '../server/services/googleSheets.js';
 
 let initPromise: Promise<void> | null = null;
 let cachedApp: express.Express | null = null;
