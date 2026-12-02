@@ -54,14 +54,20 @@ export function createApp(): express.Express {
     const isAdminRoute = req.path.startsWith('/admin');
     const rawSheetId = isAdminRoute ? req.headers['x-workspace-spreadsheet-id'] : undefined;
     const rawFolderId = isAdminRoute ? req.headers['x-workspace-root-folder-id'] : undefined;
+    const rawSheetStr = typeof rawSheetId === 'string' ? rawSheetId.trim() : '';
+    const rawFolderStr = typeof rawFolderId === 'string' ? rawFolderId.trim() : '';
     const spreadsheetId =
-      typeof rawSheetId === 'string' && /^[a-zA-Z0-9-_]{10,120}$/.test(rawSheetId.trim())
-        ? rawSheetId.trim()
-        : undefined;
+      rawSheetStr === '__CLEARED__'
+        ? ''
+        : /^[a-zA-Z0-9-_]{10,120}$/.test(rawSheetStr)
+          ? rawSheetStr
+          : undefined;
     const rootFolderId =
-      typeof rawFolderId === 'string' && /^[a-zA-Z0-9-_]{10,120}$/.test(rawFolderId.trim())
-        ? rawFolderId.trim()
-        : undefined;
+      rawFolderStr === '__CLEARED__'
+        ? ''
+        : /^[a-zA-Z0-9-_]{10,120}$/.test(rawFolderStr)
+          ? rawFolderStr
+          : undefined;
     runWithGoogleAccessToken(token, () => next(), { spreadsheetId, rootFolderId });
   });
 

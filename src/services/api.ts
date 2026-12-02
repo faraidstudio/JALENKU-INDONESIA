@@ -1,11 +1,14 @@
 const WORKSPACE_SHEET_HINT_KEY = 'jalenku_workspace_spreadsheet_id';
 const WORKSPACE_FOLDER_HINT_KEY = 'jalenku_workspace_root_folder_id';
+export const WORKSPACE_CLEARED_SENTINEL = '__CLEARED__';
 
 function readStoredHint(key: string): string | null {
   if (typeof window === 'undefined') return null;
   try {
     const val = window.localStorage.getItem(key);
-    return val && val.trim() ? val.trim() : null;
+    if (val === null) return null;
+    const trimmed = val.trim();
+    return trimmed ? trimmed : null;
   } catch {
     return null;
   }
@@ -14,10 +17,12 @@ function readStoredHint(key: string): string | null {
 function writeStoredHint(key: string, value: string | null): void {
   if (typeof window === 'undefined') return;
   try {
-    if (value && value.trim()) {
-      window.localStorage.setItem(key, value.trim());
-    } else {
+    if (value === null) {
       window.localStorage.removeItem(key);
+    } else if (value === WORKSPACE_CLEARED_SENTINEL || value.trim() === '') {
+      window.localStorage.setItem(key, WORKSPACE_CLEARED_SENTINEL);
+    } else {
+      window.localStorage.setItem(key, value.trim());
     }
   } catch {
     // Ignore storage quota/private mode errors
@@ -58,9 +63,19 @@ export function getWorkspaceAccessToken(): string | null {
   return memoryWorkspaceToken;
 }
 
-export function setWorkspaceResourceHints(spreadsheetId: string | null, rootFolderId: string | null): void {
-  memoryWorkspaceSpreadsheetId = spreadsheetId ? spreadsheetId.trim() : null;
-  memoryWorkspaceRootFolderId = rootFolderId ? rootFolderId.trim() : null;
+export function setWorkspaceResourceHints(
+  spreadsheetId: string | null,
+  rootFolderId: string | null
+): void {
+  const norm = (val: string | null): string | null => {
+    if (val === null) return null;
+    const trimmed = val.trim();
+    return trimmed === '' || trimmed === WORKSPACE_CLEARED_SENTINEL
+      ? WORKSPACE_CLEARED_SENTINEL
+      : trimmed;
+  };
+  memoryWorkspaceSpreadsheetId = norm(spreadsheetId);
+  memoryWorkspaceRootFolderId = norm(rootFolderId);
   writeStoredHint(WORKSPACE_SHEET_HINT_KEY, memoryWorkspaceSpreadsheetId);
   writeStoredHint(WORKSPACE_FOLDER_HINT_KEY, memoryWorkspaceRootFolderId);
 }
@@ -107,10 +122,10 @@ export async function apiRequest<T>(
     headers.set('X-Google-Access-Token', memoryWorkspaceToken);
   }
   if (path.startsWith('/api/admin')) {
-    if (memoryWorkspaceSpreadsheetId) {
+    if (memoryWorkspaceSpreadsheetId !== null) {
       headers.set('X-Workspace-Spreadsheet-Id', memoryWorkspaceSpreadsheetId);
     }
-    if (memoryWorkspaceRootFolderId) {
+    if (memoryWorkspaceRootFolderId !== null) {
       headers.set('X-Workspace-Root-Folder-Id', memoryWorkspaceRootFolderId);
     }
   }

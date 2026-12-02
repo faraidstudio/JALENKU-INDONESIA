@@ -51,18 +51,36 @@ let memoryResourceConfig: WorkspaceResourceConfig | null = null;
 let explicitSpreadsheetOverride = false;
 let explicitRootFolderOverride = false;
 
-function readDiskConfig(): Partial<WorkspaceResourceConfig> {
+interface DiskConfigResult {
+  spreadsheetId?: string;
+  rootFolderId?: string;
+  hasSpreadsheetKey: boolean;
+  hasRootFolderKey: boolean;
+  updatedAt?: string;
+}
+
+function readDiskConfig(): DiskConfigResult {
   try {
-    if (!fs.existsSync(CONFIG_FILE_PATH)) return {};
+    if (!fs.existsSync(CONFIG_FILE_PATH)) {
+      return { hasSpreadsheetKey: false, hasRootFolderKey: false };
+    }
     const raw = fs.readFileSync(CONFIG_FILE_PATH, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<WorkspaceResourceConfig>;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const hasSpreadsheetKey =
+      Object.prototype.hasOwnProperty.call(parsed, 'spreadsheetId') &&
+      typeof parsed.spreadsheetId === 'string';
+    const hasRootFolderKey =
+      Object.prototype.hasOwnProperty.call(parsed, 'rootFolderId') &&
+      typeof parsed.rootFolderId === 'string';
     return {
-      spreadsheetId: typeof parsed.spreadsheetId === 'string' ? parsed.spreadsheetId.trim() : '',
-      rootFolderId: typeof parsed.rootFolderId === 'string' ? parsed.rootFolderId.trim() : '',
-      updatedAt: parsed.updatedAt,
+      spreadsheetId: hasSpreadsheetKey ? (parsed.spreadsheetId as string).trim() : undefined,
+      rootFolderId: hasRootFolderKey ? (parsed.rootFolderId as string).trim() : undefined,
+      hasSpreadsheetKey,
+      hasRootFolderKey,
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : undefined,
     };
   } catch {
-    return {};
+    return { hasSpreadsheetKey: false, hasRootFolderKey: false };
   }
 }
 
@@ -87,11 +105,11 @@ export function getWorkspaceResourceConfig(): WorkspaceResourceConfig {
 
   if (!memoryResourceConfig) {
     const disk = readDiskConfig();
-    if (disk.spreadsheetId) explicitSpreadsheetOverride = true;
-    if (disk.rootFolderId) explicitRootFolderOverride = true;
+    if (disk.hasSpreadsheetKey) explicitSpreadsheetOverride = true;
+    if (disk.hasRootFolderKey) explicitRootFolderOverride = true;
     memoryResourceConfig = {
-      spreadsheetId: disk.spreadsheetId || envSpreadsheetId,
-      rootFolderId: disk.rootFolderId || envRootFolderId,
+      spreadsheetId: disk.hasSpreadsheetKey ? disk.spreadsheetId || '' : envSpreadsheetId,
+      rootFolderId: disk.hasRootFolderKey ? disk.rootFolderId || '' : envRootFolderId,
       updatedAt: disk.updatedAt,
     };
   }
@@ -116,6 +134,21 @@ export function getWorkspaceResourceConfig(): WorkspaceResourceConfig {
     spreadsheetId,
     rootFolderId,
     updatedAt: memoryResourceConfig.updatedAt,
+  };
+}
+
+export function getWorkspaceResourceOverrideState(): {
+  spreadsheetOverridden: boolean;
+  rootFolderOverridden: boolean;
+} {
+  // Ensure disk config has been loaded at least once
+  getWorkspaceResourceConfig();
+  const store = workspaceAls.getStore();
+  return {
+    spreadsheetOverridden:
+      store?.spreadsheetIdOverride !== undefined || explicitSpreadsheetOverride,
+    rootFolderOverridden:
+      store?.rootFolderIdOverride !== undefined || explicitRootFolderOverride,
   };
 }
 

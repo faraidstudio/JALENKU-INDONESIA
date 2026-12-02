@@ -56,6 +56,8 @@ interface DriveFileItem {
 interface WorkspaceStatusPayload {
   spreadsheetId: string;
   rootFolderId: string;
+  spreadsheetOverridden?: boolean;
+  rootFolderOverridden?: boolean;
   updatedAt: string | null;
   hasWorkspaceToken: boolean;
   sheetsConfigured: boolean;
@@ -176,6 +178,28 @@ export function AdminSystemSection({
     message: string;
   } | null>(null);
 
+  const syncHintsFromStatus = useCallback(
+    (ws: {
+      spreadsheetId?: string | null;
+      rootFolderId?: string | null;
+      spreadsheetOverridden?: boolean;
+      rootFolderOverridden?: boolean;
+    }) => {
+      const sheetHint = ws.spreadsheetId
+        ? ws.spreadsheetId
+        : ws.spreadsheetOverridden
+          ? ''
+          : null;
+      const folderHint = ws.rootFolderId
+        ? ws.rootFolderId
+        : ws.rootFolderOverridden
+          ? ''
+          : null;
+      setWorkspaceResourceHints(sheetHint, folderHint);
+    },
+    []
+  );
+
   const loadWorkspaceStatus = useCallback(async (verify = true) => {
     try {
       const ws = await apiRequest<WorkspaceStatusPayload>(
@@ -184,12 +208,12 @@ export function AdminSystemSection({
       setWorkspaceStatus(ws);
       setSpreadsheetIdInput(ws.spreadsheetId || '');
       setRootFolderIdInput(ws.rootFolderId || '');
-      setWorkspaceResourceHints(ws.spreadsheetId || null, ws.rootFolderId || null);
+      syncHintsFromStatus(ws);
       return ws;
     } catch {
       return null;
     }
-  }, []);
+  }, [syncHintsFromStatus]);
 
   const loadData = useCallback(async () => {
     try {
@@ -345,13 +369,17 @@ export function AdminSystemSection({
   const handleConnectWorkspace = async () => {
     connectFlowActiveRef.current = true;
     try {
-      const currentSheet = spreadsheetIdInput.trim() || workspaceStatus?.spreadsheetId || '';
-      const currentFolder = rootFolderIdInput.trim() || workspaceStatus?.rootFolderId || '';
+      const currentSheet = spreadsheetIdInput.trim();
+      const currentFolder = rootFolderIdInput.trim();
       const hasConfiguredIds = Boolean(currentSheet || currentFolder);
+      const wasIntentionallyCleared = Boolean(
+        !hasConfiguredIds &&
+          (workspaceStatus?.spreadsheetOverridden || workspaceStatus?.rootFolderOverridden)
+      );
 
       await connectGoogleWorkspace();
 
-      if (hasConfiguredIds) {
+      if (hasConfiguredIds || wasIntentionallyCleared) {
         const synced = await apiRequest<WorkspaceStatusPayload>('/api/admin/integrations/workspace-config', {
           method: 'PUT',
           body: JSON.stringify({
@@ -362,8 +390,16 @@ export function AdminSystemSection({
         setWorkspaceStatus(synced);
         setSpreadsheetIdInput(synced.spreadsheetId || '');
         setRootFolderIdInput(synced.rootFolderId || '');
-        setWorkspaceResourceHints(synced.spreadsheetId || null, synced.rootFolderId || null);
+        syncHintsFromStatus(synced);
         await refreshConfig();
+
+        if (!hasConfiguredIds) {
+          showToast(
+            'Akun Google terhubung! Masukkan ID di form, klik "Pilih dari Drive", atau klik "Buat Otomatis Baru" untuk menautkan Spreadsheet & Drive.',
+            'info'
+          );
+          return;
+        }
 
         const sheetIssue = currentSheet && !synced.sheetsConnected ? synced.sheetsError : '';
         const driveIssue = currentFolder && !synced.driveConnected ? synced.driveError : '';
@@ -497,7 +533,12 @@ export function AdminSystemSection({
       setWorkspaceStatus(saved);
       setSpreadsheetIdInput(saved.spreadsheetId || '');
       setRootFolderIdInput(saved.rootFolderId || '');
-      setWorkspaceResourceHints(saved.spreadsheetId || null, saved.rootFolderId || null);
+      syncHintsFromStatus({
+        spreadsheetId: saved.spreadsheetId,
+        rootFolderId: saved.rootFolderId,
+        spreadsheetOverridden: true,
+        rootFolderOverridden: true,
+      });
       await refreshConfig();
 
       const hasSheet = Boolean(saved.spreadsheetId);
@@ -506,7 +547,7 @@ export function AdminSystemSection({
         (!hasSheet || Boolean(saved.sheetsConnected)) && (!hasFolder || Boolean(saved.driveConnected));
 
       if (!hasSheet && !hasFolder) {
-        showToast('ID Spreadsheet dan Folder Drive dikosongkan (mode preview).', 'info');
+        showToast('ID Spreadsheet dan Folder Drive berhasil dihapus.', 'info');
       } else if (allConnected) {
         showToast(
           'ID tersimpan! Google Spreadsheet (19 sheet) & Google Drive (6 subfolder) berhasil terhubung.',
@@ -540,6 +581,58 @@ export function AdminSystemSection({
     }
   };
 
+  const handleDeleteSingleWorkspaceId = async (kind: 'spreadsheet' | 'folder') => {
+    setBusy(true);
+    try {
+      const payload =
+        kind === 'spreadsheet' ? { spreadsheetId: '' } : { rootFolderId: '' };
+      const saved = await apiRequest<WorkspaceStatusPayload>('/api/admin/integrations/workspace-config', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      setWorkspaceStatus(saved);
+      setSpreadsheetIdInput(kind === 'spreadsheet' ? '' : saved.spreadsheetId || '');
+      setRootFolderIdInput(kind === 'folder' ? '' : saved.rootFolderId || '');
+      syncHintsFromStatus({
+        spreadsheetId: saved.spreadsheetId,
+        rootFolderId: saved.rootFolderId,
+        spreadsheetOverridden: saved.spreadsheetOverridden ?? kind === 'spreadsheet',
+        rootFolderOverridden: saved.rootFolderOverridden ?? kind === 'folder',
+      });
+      await refreshConfig();
+      showToast(
+        kind === 'spreadsheet'
+          ? 'ID Google Spreadsheet berhasil dihapus.'
+          : 'ID Folder Root Google Drive berhasil dihapus.',
+        'info'
+      );
+    } catch (err) {
+      handleWorkspaceFailure(err, 'Gagal menghapus ID Google Workspace');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClearWorkspaceIds = async () => {
+    setBusy(true);
+    try {
+      const saved = await apiRequest<WorkspaceStatusPayload>('/api/admin/integrations/workspace-config', {
+        method: 'PUT',
+        body: JSON.stringify({ spreadsheetId: '', rootFolderId: '' }),
+      });
+      setWorkspaceStatus(saved);
+      setSpreadsheetIdInput('');
+      setRootFolderIdInput('');
+      setWorkspaceResourceHints('', '');
+      await refreshConfig();
+      showToast('ID Google Spreadsheet dan Folder Google Drive berhasil dihapus.', 'info');
+    } catch (err) {
+      handleWorkspaceFailure(err, 'Gagal menghapus ID Google Workspace');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleResetWorkspaceIds = async () => {
     setBusy(true);
     try {
@@ -552,9 +645,10 @@ export function AdminSystemSection({
       setSpreadsheetIdInput(resetCfg.spreadsheetId || '');
       setRootFolderIdInput(resetCfg.rootFolderId || '');
       await refreshConfig();
-      showToast('Konfigurasi ID dikembalikan ke Environment Variables Vercel/Server.', 'info');
+      await loadWorkspaceStatus(true);
+      showToast('Konfigurasi ID dipulihkan dari Environment Variables Vercel/Server.', 'info');
     } catch (err) {
-      handleWorkspaceFailure(err, 'Gagal mereset konfigurasi ID');
+      handleWorkspaceFailure(err, 'Gagal memulihkan konfigurasi ID');
     } finally {
       setBusy(false);
     }
@@ -1320,7 +1414,12 @@ export function AdminSystemSection({
                     setWorkspaceStatus(savedFirst);
                     setSpreadsheetIdInput(savedFirst.spreadsheetId || '');
                     setRootFolderIdInput(savedFirst.rootFolderId || '');
-                    setWorkspaceResourceHints(savedFirst.spreadsheetId || null, savedFirst.rootFolderId || null);
+                    syncHintsFromStatus({
+                      spreadsheetId: savedFirst.spreadsheetId,
+                      rootFolderId: savedFirst.rootFolderId,
+                      spreadsheetOverridden: savedFirst.spreadsheetOverridden ?? true,
+                      rootFolderOverridden: savedFirst.rootFolderOverridden ?? true,
+                    });
                   }
 
                   const res = await apiRequest<{
@@ -1412,16 +1511,29 @@ export function AdminSystemSection({
                   <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
                   ID atau URL Google Spreadsheet
                 </label>
-                {workspaceStatus?.spreadsheetUrl && (
-                  <a
-                    href={workspaceStatus.spreadsheetUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
-                  >
-                    Buka Sheets <ExternalLink className="w-3 h-3" />
-                  </a>
-                )}
+                <div className="flex items-center gap-2.5">
+                  {workspaceStatus?.spreadsheetUrl && (
+                    <a
+                      href={workspaceStatus.spreadsheetUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                    >
+                      Buka Sheets <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                  {(spreadsheetIdInput.trim() || workspaceStatus?.spreadsheetId) && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDeleteSingleWorkspaceId('spreadsheet')}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Hapus ID
+                    </button>
+                  )}
+                </div>
               </div>
               <input
                 type="text"
@@ -1441,16 +1553,29 @@ export function AdminSystemSection({
                   <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
                   ID atau URL Folder Root Google Drive
                 </label>
-                {workspaceStatus?.rootFolderUrl && (
-                  <a
-                    href={workspaceStatus.rootFolderUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
-                  >
-                    Buka Drive <ExternalLink className="w-3 h-3" />
-                  </a>
-                )}
+                <div className="flex items-center gap-2.5">
+                  {workspaceStatus?.rootFolderUrl && (
+                    <a
+                      href={workspaceStatus.rootFolderUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                    >
+                      Buka Drive <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                  {(rootFolderIdInput.trim() || workspaceStatus?.rootFolderId) && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDeleteSingleWorkspaceId('folder')}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Hapus ID
+                    </button>
+                  )}
+                </div>
               </div>
               <input
                 type="text"
@@ -1531,7 +1656,12 @@ export function AdminSystemSection({
                       method: 'POST',
                       body: JSON.stringify({ createDrive: true, createSheets: true, forceNew: true }),
                     });
-                    setWorkspaceResourceHints(provRes.spreadsheetId || null, provRes.rootFolderId || null);
+                    syncHintsFromStatus({
+                      spreadsheetId: provRes.spreadsheetId || workspaceStatus?.spreadsheetId || null,
+                      rootFolderId: provRes.rootFolderId || workspaceStatus?.rootFolderId || null,
+                      spreadsheetOverridden: Boolean(provRes.spreadsheetId) || workspaceStatus?.spreadsheetOverridden,
+                      rootFolderOverridden: Boolean(provRes.rootFolderId) || workspaceStatus?.rootFolderOverridden,
+                    });
                     showToast('Spreadsheet 19 sheet dan Root Folder Drive baru berhasil dibuat & diisi ke form!', 'success');
                     await refreshConfig();
                     await loadWorkspaceStatus(true);
@@ -1609,16 +1739,32 @@ export function AdminSystemSection({
               Muat Data dari Sheets
             </button>
 
-            {(workspaceStatus?.spreadsheetId || workspaceStatus?.rootFolderId) && (
+            {(spreadsheetIdInput.trim() ||
+              rootFolderIdInput.trim() ||
+              workspaceStatus?.spreadsheetId ||
+              workspaceStatus?.rootFolderId) && (
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleResetWorkspaceIds()}
-                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-slate-500 hover:text-rose-600 dark:hover:text-rose-400"
+                onClick={() => void handleClearWorkspaceIds()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-rose-200 dark:border-rose-900/60 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50"
               >
-                Reset ke Default Env
+                <Trash2 className="w-3.5 h-3.5" />
+                Hapus Semua ID
               </button>
             )}
+
+            {(workspaceStatus?.envSpreadsheetIdSet || workspaceStatus?.envRootFolderIdSet) &&
+              (workspaceStatus?.spreadsheetOverridden || workspaceStatus?.rootFolderOverridden) && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleResetWorkspaceIds()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-slate-500 hover:text-blue-600 dark:hover:text-blue-400"
+                >
+                  Pulihkan dari Env Vercel
+                </button>
+              )}
           </div>
 
           {(workspaceStatus?.spreadsheetId || workspaceStatus?.rootFolderId) && (
@@ -1691,17 +1837,20 @@ export function AdminSystemSection({
                             description: `Aplikasi akan langsung menautkan "${s.name}" sebagai database Google Sheets toko Anda.`,
                             confirmLabel: 'Tautkan Spreadsheet',
                             onConfirm: async () => {
-                              const cfgRes = await apiRequest<{
-                                spreadsheetId?: string;
-                                rootFolderId?: string;
-                              }>('/api/admin/integrations/workspace-config', {
-                                method: 'PUT',
-                                body: JSON.stringify({ spreadsheetId: s.id }),
-                              });
-                              setWorkspaceResourceHints(
-                                cfgRes.spreadsheetId || s.id,
-                                cfgRes.rootFolderId || workspaceStatus?.rootFolderId || null
+                              const cfgRes = await apiRequest<WorkspaceStatusPayload>(
+                                '/api/admin/integrations/workspace-config',
+                                {
+                                  method: 'PUT',
+                                  body: JSON.stringify({ spreadsheetId: s.id }),
+                                }
                               );
+                              syncHintsFromStatus({
+                                spreadsheetId: cfgRes.spreadsheetId || s.id,
+                                rootFolderId: cfgRes.rootFolderId ?? workspaceStatus?.rootFolderId ?? null,
+                                spreadsheetOverridden: true,
+                                rootFolderOverridden:
+                                  cfgRes.rootFolderOverridden ?? workspaceStatus?.rootFolderOverridden,
+                              });
                               await refreshConfig();
                               await loadWorkspaceStatus();
                               setBrowseOpen(false);
@@ -1736,17 +1885,20 @@ export function AdminSystemSection({
                             description: `Aplikasi akan langsung menautkan folder "${f.name}" sebagai root folder penyimpanan Google Drive toko Anda.`,
                             confirmLabel: 'Tautkan Folder',
                             onConfirm: async () => {
-                              const cfgRes = await apiRequest<{
-                                spreadsheetId?: string;
-                                rootFolderId?: string;
-                              }>('/api/admin/integrations/workspace-config', {
-                                method: 'PUT',
-                                body: JSON.stringify({ rootFolderId: f.id }),
-                              });
-                              setWorkspaceResourceHints(
-                                cfgRes.spreadsheetId || workspaceStatus?.spreadsheetId || null,
-                                cfgRes.rootFolderId || f.id
+                              const cfgRes = await apiRequest<WorkspaceStatusPayload>(
+                                '/api/admin/integrations/workspace-config',
+                                {
+                                  method: 'PUT',
+                                  body: JSON.stringify({ rootFolderId: f.id }),
+                                }
                               );
+                              syncHintsFromStatus({
+                                spreadsheetId: cfgRes.spreadsheetId ?? workspaceStatus?.spreadsheetId ?? null,
+                                rootFolderId: cfgRes.rootFolderId || f.id,
+                                spreadsheetOverridden:
+                                  cfgRes.spreadsheetOverridden ?? workspaceStatus?.spreadsheetOverridden,
+                                rootFolderOverridden: true,
+                              });
                               await refreshConfig();
                               await loadWorkspaceStatus();
                               setBrowseOpen(false);

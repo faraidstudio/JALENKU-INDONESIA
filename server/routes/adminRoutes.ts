@@ -40,6 +40,7 @@ import {
   extractGoogleResourceId,
   getRequestGoogleAccessToken,
   getWorkspaceResourceConfig,
+  getWorkspaceResourceOverrideState,
   saveWorkspaceResourceConfig,
 } from '../services/workspaceContext.js';
 import { dispatchEmail, retryEmailQueueItem } from '../services/gasEmail.js';
@@ -983,9 +984,13 @@ adminRouter.get('/admin/integrations/status', async (req, res) => {
     }
   }
 
+  const overrideState = getWorkspaceResourceOverrideState();
+
   res.json({
     spreadsheetId: cfg.spreadsheetId,
     rootFolderId: cfg.rootFolderId,
+    spreadsheetOverridden: overrideState.spreadsheetOverridden,
+    rootFolderOverridden: overrideState.rootFolderOverridden,
     updatedAt: cfg.updatedAt || null,
     hasWorkspaceToken: Boolean(getRequestGoogleAccessToken()),
     sheetsConfigured: isSheetsConfigured(),
@@ -1025,6 +1030,8 @@ adminRouter.put('/admin/integrations/workspace-config', async (req: AuthedReques
       res.json({
         spreadsheetId: resetCfg.spreadsheetId,
         rootFolderId: resetCfg.rootFolderId,
+        spreadsheetOverridden: false,
+        rootFolderOverridden: false,
         hasWorkspaceToken: Boolean(getRequestGoogleAccessToken()),
         sheetsConfigured: isSheetsConfigured(),
         driveConfigured: isDriveConfigured(),
@@ -1144,9 +1151,13 @@ adminRouter.put('/admin/integrations/workspace-config', async (req: AuthedReques
       // Do not fail saving workspace IDs if Sheets log write is unavailable yet
     }
 
+    const overrideState = getWorkspaceResourceOverrideState();
+
     res.json({
       spreadsheetId: saved.spreadsheetId,
       rootFolderId: saved.rootFolderId,
+      spreadsheetOverridden: overrideState.spreadsheetOverridden,
+      rootFolderOverridden: overrideState.rootFolderOverridden,
       hasWorkspaceToken: Boolean(getRequestGoogleAccessToken()),
       sheetsConfigured: isSheetsConfigured(),
       driveConfigured: isDriveConfigured(),
