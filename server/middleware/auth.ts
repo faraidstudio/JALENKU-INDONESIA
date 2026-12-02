@@ -1,5 +1,10 @@
 import type { NextFunction, Request, Response } from 'express';
-import { verifyRequestAuth, syncUserRecord, type AuthenticatedPrincipal } from '../services/firebaseAdmin.js';
+import {
+  buildFallbackUserRecord,
+  verifyRequestAuth,
+  syncUserRecord,
+  type AuthenticatedPrincipal,
+} from '../services/firebaseAdmin.js';
 import type { UserRecord } from '../../src/types/index.js';
 
 export interface AuthedRequest extends Request {
@@ -29,7 +34,21 @@ export async function requireAdmin(req: AuthedRequest, res: Response, next: Next
     res.status(401).json({ error: 'Autentikasi admin diperlukan.' });
     return;
   }
-  const { user } = await syncUserRecord(principal);
+
+  let user: UserRecord;
+  try {
+    const synced = await syncUserRecord(principal);
+    user = synced.user;
+  } catch (err) {
+    const isSetupRoute =
+      req.path.startsWith('/admin/integrations') || req.path.startsWith('/admin/drive');
+    if (principal.role === 'admin' && isSetupRoute) {
+      user = buildFallbackUserRecord(principal);
+    } else {
+      throw err;
+    }
+  }
+
   if (principal.role !== 'admin' && user.role !== 'admin') {
     res.status(403).json({ error: 'Akses ditolak. Hanya admin yang diizinkan.' });
     return;

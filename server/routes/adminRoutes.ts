@@ -939,8 +939,50 @@ adminRouter.get('/admin/drive/file/:id', async (req: AuthedRequest, res) => {
 });
 
 // 13. Integration Diagnostics & Google Workspace Provisioning
-adminRouter.get('/admin/integrations/status', async (_req, res) => {
+adminRouter.get('/admin/integrations/status', async (req, res) => {
   const cfg = getWorkspaceResourceConfig();
+  const shouldVerify = req.query.verify === '1' || req.query.verify === 'true';
+
+  let sheetsConnected: boolean | undefined;
+  let driveConnected: boolean | undefined;
+  let sheetsError: string | undefined;
+  let driveError: string | undefined;
+  let sheetsCode: string | undefined;
+  let driveCode: string | undefined;
+  let spreadsheetTitle: string | undefined;
+  let sheetCount: number | undefined;
+  let rootFolderName: string | undefined;
+
+  if (shouldVerify) {
+    const [rawSheets, rawDrive] = await Promise.all([
+      cfg.spreadsheetId && isSheetsConfigured() ? testSheetsConnection() : Promise.resolve(null),
+      cfg.rootFolderId && isDriveConfigured() ? testDriveConnection() : Promise.resolve(null),
+    ]);
+    if (rawSheets) {
+      sheetsConnected = rawSheets.connected;
+      spreadsheetTitle = rawSheets.spreadsheetTitle;
+      sheetCount = rawSheets.sheetCount;
+      if (!rawSheets.connected && rawSheets.rawError) {
+        const fmt = formatGoogleWorkspaceError(rawSheets.rawError);
+        sheetsError = fmt.message;
+        sheetsCode = fmt.code;
+      } else if (!rawSheets.connected) {
+        sheetsError = rawSheets.error;
+      }
+    }
+    if (rawDrive) {
+      driveConnected = rawDrive.connected;
+      rootFolderName = rawDrive.rootFolderName;
+      if (!rawDrive.connected && rawDrive.rawError) {
+        const fmt = formatGoogleWorkspaceError(rawDrive.rawError);
+        driveError = fmt.message;
+        driveCode = fmt.code;
+      } else if (!rawDrive.connected) {
+        driveError = rawDrive.error;
+      }
+    }
+  }
+
   res.json({
     spreadsheetId: cfg.spreadsheetId,
     rootFolderId: cfg.rootFolderId,
@@ -948,6 +990,15 @@ adminRouter.get('/admin/integrations/status', async (_req, res) => {
     hasWorkspaceToken: Boolean(getRequestGoogleAccessToken()),
     sheetsConfigured: isSheetsConfigured(),
     driveConfigured: isDriveConfigured(),
+    ...(sheetsConnected !== undefined ? { sheetsConnected } : {}),
+    ...(driveConnected !== undefined ? { driveConnected } : {}),
+    ...(sheetsError ? { sheetsError } : {}),
+    ...(driveError ? { driveError } : {}),
+    ...(sheetsCode ? { sheetsCode } : {}),
+    ...(driveCode ? { driveCode } : {}),
+    ...(spreadsheetTitle ? { spreadsheetTitle } : {}),
+    ...(sheetCount !== undefined ? { sheetCount } : {}),
+    ...(rootFolderName ? { rootFolderName } : {}),
     sheetsServiceAccount: hasServiceAccountSheets(),
     driveServiceAccount: hasServiceAccountDrive(),
     envSpreadsheetIdSet: Boolean((process.env.GOOGLE_SPREADSHEET_ID || '').trim()),
@@ -962,11 +1013,15 @@ adminRouter.put('/admin/integrations/workspace-config', async (req: AuthedReques
     if (req.body?.resetToEnv === true) {
       const resetCfg = clearWorkspaceResourceConfig();
       invalidateSheetCache();
-      await recordAdminLog(
-        req.userRecord!.firebase_uid,
-        'RESET_WORKSPACE_CONFIG',
-        `Sheets=${resetCfg.spreadsheetId || '-'}, Drive=${resetCfg.rootFolderId || '-'}`
-      );
+      try {
+        await recordAdminLog(
+          req.userRecord!.firebase_uid,
+          'RESET_WORKSPACE_CONFIG',
+          `Sheets=${resetCfg.spreadsheetId || '-'}, Drive=${resetCfg.rootFolderId || '-'}`
+        );
+      } catch {
+        // ignore if sheets not yet accessible
+      }
       res.json({
         spreadsheetId: resetCfg.spreadsheetId,
         rootFolderId: resetCfg.rootFolderId,
@@ -1016,17 +1071,94 @@ adminRouter.put('/admin/integrations/workspace-config', async (req: AuthedReques
       rootFolderId: extractedFolder,
     });
     invalidateSheetCache();
-    await recordAdminLog(
-      req.userRecord!.firebase_uid,
-      'UPDATE_WORKSPACE_CONFIG',
-      `Sheets=${saved.spreadsheetId || '-'}, Drive=${saved.rootFolderId || '-'}`
-    );
+
+    let sheetsConnected = false;
+    let driveConnected = false;
+    let sheetsError: string | undefined;
+    let driveError: string | undefined;
+    let sheetsCode: string | undefined;
+    let driveCode: string | undefined;
+    let spreadsheetTitle: string | undefined;
+    let sheetCount: number | undefined;
+    let rootFolderName: string | undefined;
+
+    if (saved.spreadsheetId) {
+      if (isSheetsConfigured()) {
+        try {
+          await initializeDatabase();
+          const st = await testSheetsConnection();
+          sheetsConnected = st.connected;
+          spreadsheetTitle = st.spreadsheetTitle;
+          sheetCount = st.sheetCount;
+          if (!st.connected && st.rawError) {
+            const fmt = formatGoogleWorkspaceError(st.rawError);
+            sheetsError = fmt.message;
+            sheetsCode = fmt.code;
+          } else if (!st.connected) {
+            sheetsError = st.error;
+          }
+        } catch (err) {
+          const fmt = formatGoogleWorkspaceError(err);
+          sheetsError = fmt.message;
+          sheetsCode = fmt.code;
+        }
+      } else {
+        sheetsError =
+          'ID Spreadsheet tersimpan. Hubungkan akun Google (Sign in with Google) agar aplikasi bisa mengakses & menginisialisasi 19 sheet.';
+      }
+    }
+
+    if (saved.rootFolderId) {
+      if (isDriveConfigured()) {
+        try {
+          const dt = await testDriveConnection();
+          driveConnected = dt.connected;
+          rootFolderName = dt.rootFolderName;
+          if (dt.connected) {
+            await createFolderStructure();
+          } else if (dt.rawError) {
+            const fmt = formatGoogleWorkspaceError(dt.rawError);
+            driveError = fmt.message;
+            driveCode = fmt.code;
+          } else {
+            driveError = dt.error;
+          }
+        } catch (err) {
+          const fmt = formatGoogleWorkspaceError(err);
+          driveError = fmt.message;
+          driveCode = fmt.code;
+        }
+      } else {
+        driveError =
+          'ID Folder Drive tersimpan. Hubungkan akun Google (Sign in with Google) agar aplikasi bisa mengakses & membuat 6 subfolder.';
+      }
+    }
+
+    try {
+      await recordAdminLog(
+        req.userRecord!.firebase_uid,
+        'UPDATE_WORKSPACE_CONFIG',
+        `Sheets=${saved.spreadsheetId || '-'}, Drive=${saved.rootFolderId || '-'}`
+      );
+    } catch {
+      // Do not fail saving workspace IDs if Sheets log write is unavailable yet
+    }
+
     res.json({
       spreadsheetId: saved.spreadsheetId,
       rootFolderId: saved.rootFolderId,
       hasWorkspaceToken: Boolean(getRequestGoogleAccessToken()),
       sheetsConfigured: isSheetsConfigured(),
       driveConfigured: isDriveConfigured(),
+      sheetsConnected,
+      driveConnected,
+      sheetsError,
+      driveError,
+      sheetsCode,
+      driveCode,
+      ...(spreadsheetTitle ? { spreadsheetTitle } : {}),
+      ...(sheetCount !== undefined ? { sheetCount } : {}),
+      ...(rootFolderName ? { rootFolderName } : {}),
       sheetsServiceAccount: hasServiceAccountSheets(),
       driveServiceAccount: hasServiceAccountDrive(),
       envSpreadsheetIdSet: Boolean((process.env.GOOGLE_SPREADSHEET_ID || '').trim()),
@@ -1126,6 +1258,15 @@ function formatGoogleWorkspaceError(err: unknown): {
     };
   }
 
+  if (httpStatus === 404 || lower.includes('requested entity was not found') || lower.includes('file not found')) {
+    return {
+      status: 404,
+      code: 'GOOGLE_RESOURCE_NOT_FOUND',
+      message:
+        'ID Google Spreadsheet atau Folder Google Drive tidak ditemukan, atau akun Google yang terhubung belum memiliki akses ke ID tersebut.',
+    };
+  }
+
   if (httpStatus === 403) {
     return {
       status: 403,
@@ -1143,8 +1284,49 @@ adminRouter.post('/admin/integrations/auto-detect', async (_req, res) => {
   try {
     const detected = await autoDetectWorkspaceResources();
     invalidateSheetCache();
+
+    let sheetsConnected = false;
+    let driveConnected = false;
+    let sheetsError: string | undefined;
+    let driveError: string | undefined;
+
+    if (detected.spreadsheetId && isSheetsConfigured()) {
+      try {
+        await initializeDatabase();
+        const st = await testSheetsConnection();
+        sheetsConnected = st.connected;
+        if (!st.connected && st.rawError) {
+          sheetsError = formatGoogleWorkspaceError(st.rawError).message;
+        } else if (!st.connected) {
+          sheetsError = st.error;
+        }
+      } catch (err) {
+        sheetsError = formatGoogleWorkspaceError(err).message;
+      }
+    }
+
+    if (detected.rootFolderId && isDriveConfigured()) {
+      try {
+        const dt = await testDriveConnection();
+        driveConnected = dt.connected;
+        if (dt.connected) {
+          await createFolderStructure();
+        } else if (dt.rawError) {
+          driveError = formatGoogleWorkspaceError(dt.rawError).message;
+        } else {
+          driveError = dt.error;
+        }
+      } catch (err) {
+        driveError = formatGoogleWorkspaceError(err).message;
+      }
+    }
+
     res.json({
       ...detected,
+      sheetsConnected,
+      driveConnected,
+      ...(sheetsError ? { sheetsError } : {}),
+      ...(driveError ? { driveError } : {}),
       needsProvisioning: !detected.sheetsFound || !detected.driveFound,
     });
   } catch (err) {
@@ -1193,9 +1375,6 @@ adminRouter.post('/admin/integrations/provision-workspace', async (req: AuthedRe
       rootFolderId = driveRes.rootFolderId;
       rootFolderUrl = driveRes.rootFolderUrl;
       folders = driveRes.folders;
-    } else if (rootFolderId && isDriveConfigured()) {
-      const folderRes = await createFolderStructure();
-      folders = folderRes.folders;
     }
 
     let spreadsheetId = getActiveSpreadsheetId();
@@ -1219,11 +1398,32 @@ adminRouter.post('/admin/integrations/provision-workspace', async (req: AuthedRe
       seededDefaults = initRes.seededDefaults;
     }
 
-    await recordAdminLog(
-      req.userRecord!.firebase_uid,
-      'PROVISION_WORKSPACE',
-      `Sheets=${spreadsheetId || '-'}, Drive=${rootFolderId || '-'}`
-    );
+    if (rootFolderId && isDriveConfigured()) {
+      if (Object.keys(folders).length === 0) {
+        const folderRes = await createFolderStructure();
+        folders = folderRes.folders;
+      } else if (spreadsheetId && isSheetsConfigured()) {
+        try {
+          await upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+            setting_key: 'drive_subfolder_ids_json',
+            setting_value: JSON.stringify(folders),
+            deskripsi: 'Mapping ID subfolder Google Drive JALENKU INDONESIA',
+          });
+        } catch {
+          // ignore if Settings write fails
+        }
+      }
+    }
+
+    try {
+      await recordAdminLog(
+        req.userRecord!.firebase_uid,
+        'PROVISION_WORKSPACE',
+        `Sheets=${spreadsheetId || '-'}, Drive=${rootFolderId || '-'}`
+      );
+    } catch {
+      // ignore non-fatal log error
+    }
 
     res.json({
       ok: true,
@@ -1248,11 +1448,15 @@ adminRouter.post('/admin/integrations/sync-sheets', async (req: AuthedRequest, r
   try {
     const direction = req.body.direction === 'pull' ? 'pull' : 'push';
     const result = await syncSheetsBidirectional(direction);
-    await recordAdminLog(
-      req.userRecord!.firebase_uid,
-      'SYNC_GOOGLE_SHEETS',
-      `Direction=${result.direction}, Sheets=${result.syncedSheets}`
-    );
+    try {
+      await recordAdminLog(
+        req.userRecord!.firebase_uid,
+        'SYNC_GOOGLE_SHEETS',
+        `Direction=${result.direction}, Sheets=${result.syncedSheets}`
+      );
+    } catch {
+      // ignore
+    }
     res.json(result);
   } catch (err) {
     const formatted = formatGoogleWorkspaceError(err);
@@ -1264,7 +1468,21 @@ adminRouter.post('/admin/integrations/sync-sheets', async (req: AuthedRequest, r
 });
 
 adminRouter.post('/admin/integrations/test', async (_req, res) => {
-  const [sheets, drive] = await Promise.all([testSheetsConnection(), testDriveConnection()]);
+  const [rawSheets, rawDrive] = await Promise.all([testSheetsConnection(), testDriveConnection()]);
+
+  const sheetsFmt = !rawSheets.connected && rawSheets.rawError ? formatGoogleWorkspaceError(rawSheets.rawError) : null;
+  const driveFmt = !rawDrive.connected && rawDrive.rawError ? formatGoogleWorkspaceError(rawDrive.rawError) : null;
+
+  const { rawError: _sr, ...sheetsRest } = rawSheets;
+  const { rawError: _dr, ...driveRest } = rawDrive;
+
+  const sheets = sheetsFmt
+    ? { ...sheetsRest, error: sheetsFmt.message, ...(sheetsFmt.code ? { code: sheetsFmt.code } : {}) }
+    : sheetsRest;
+  const drive = driveFmt
+    ? { ...driveRest, error: driveFmt.message, ...(driveFmt.code ? { code: driveFmt.code } : {}) }
+    : driveRest;
+
   let gasStatus: { connected: boolean; error?: string } = {
     connected: false,
     error: 'GAS_WEB_APP_URL atau GAS_SHARED_SECRET belum dikonfigurasi.',
@@ -1288,7 +1506,11 @@ adminRouter.post('/admin/integrations/test', async (_req, res) => {
 adminRouter.post('/admin/integrations/init-db', async (req: AuthedRequest, res) => {
   try {
     const result = await initializeDatabase();
-    await recordAdminLog(req.userRecord!.firebase_uid, 'INIT_DATABASE', `Mode: ${result.mode}`);
+    try {
+      await recordAdminLog(req.userRecord!.firebase_uid, 'INIT_DATABASE', `Mode: ${result.mode}`);
+    } catch {
+      // ignore
+    }
     res.json(result);
   } catch (err) {
     const formatted = formatGoogleWorkspaceError(err);

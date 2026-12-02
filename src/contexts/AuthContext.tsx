@@ -70,6 +70,8 @@ const AuthContext = createContext<AuthContextValue>({
 
 let firebaseAppInstance: FirebaseApp | null = null;
 let firebaseAuthInstance: Auth | null = null;
+let workspaceAppInstance: FirebaseApp | null = null;
+let workspaceAuthInstance: Auth | null = null;
 let explicitAuthInFlight = false;
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -129,22 +131,23 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
           : envClientCfg || cfg?.firebaseWeb || null;
 
       if (resolvedFirebaseCfg) {
-        const existingApps = getApps();
-        const existing = existingApps[0];
+        const existingDefault = getApps().find((a) => a.name === '[DEFAULT]');
         if (
-          existing &&
-          (existing.options.projectId !== resolvedFirebaseCfg.projectId ||
-            existing.options.apiKey !== resolvedFirebaseCfg.apiKey)
+          existingDefault &&
+          (existingDefault.options.projectId !== resolvedFirebaseCfg.projectId ||
+            existingDefault.options.apiKey !== resolvedFirebaseCfg.apiKey)
         ) {
-          await Promise.all(existingApps.map((app) => deleteApp(app).catch(() => {})));
+          await Promise.all(getApps().map((app) => deleteApp(app).catch(() => {})));
         }
 
-        if (!getApps().length) {
-          firebaseAppInstance = initializeApp(resolvedFirebaseCfg);
-        } else {
-          firebaseAppInstance = getApps()[0];
-        }
+        const primaryApp = getApps().find((a) => a.name === '[DEFAULT]');
+        firebaseAppInstance = primaryApp || initializeApp(resolvedFirebaseCfg);
         firebaseAuthInstance = getAuth(firebaseAppInstance);
+
+        const secondaryApp = getApps().find((a) => a.name === 'workspace-oauth');
+        workspaceAppInstance = secondaryApp || initializeApp(resolvedFirebaseCfg, 'workspace-oauth');
+        workspaceAuthInstance = getAuth(workspaceAppInstance);
+
         setTokenRefresher(async () => {
           const cur = firebaseAuthInstance?.currentUser;
           if (!cur) return null;
@@ -198,6 +201,13 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
       formatted.code = 'auth/unauthorized-domain';
       return formatted;
     }
+    if (code === 'auth/popup-blocked') {
+      const formatted = new Error(
+        'Popup login Google diblokir oleh browser. Izinkan pop-up untuk situs ini pada bilah alamat browser lalu coba lagi.'
+      ) as Error & { code?: string };
+      formatted.code = 'auth/popup-blocked';
+      return formatted;
+    }
     if (err instanceof Error) return err;
     return new Error('Gagal melakukan autentikasi Google.');
   };
@@ -226,7 +236,8 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
   };
 
   const connectGoogleWorkspace = async (): Promise<string> => {
-    if (!firebaseAuthInstance) {
+    const targetAuth = workspaceAuthInstance || firebaseAuthInstance;
+    if (!targetAuth) {
       throw new Error('Firebase Authentication Web SDK belum dikonfigurasi.');
     }
     const provider = new GoogleAuthProvider();
@@ -238,9 +249,8 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
       include_granted_scopes: 'true',
     });
     setAuthBusy(true);
-    explicitAuthInFlight = true;
     try {
-      const cred = await signInWithPopup(firebaseAuthInstance, provider);
+      const cred = await signInWithPopup(targetAuth, provider);
       const credential = GoogleAuthProvider.credentialFromResult(cred);
       if (!credential?.accessToken) {
         throw new Error('Gagal memperoleh token akses Google Workspace. Pastikan popup izin disetujui.');
@@ -254,9 +264,7 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
         if (infoRes.ok) {
           const info = (await infoRes.json()) as { scope?: string };
           const granted = (info.scope || '').split(/\s+/);
-          const hasSheets = granted.some(
-            (s) => s === 'https://www.googleapis.com/auth/spreadsheets' || s === 'https://www.googleapis.com/auth/drive'
-          );
+          const hasSheets = granted.some((s) => s === 'https://www.googleapis.com/auth/spreadsheets');
           const hasDrive = granted.some((s) => s === 'https://www.googleapis.com/auth/drive');
           if (!hasSheets || !hasDrive) {
             throw new Error(
@@ -273,15 +281,10 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
       setWorkspaceAccessToken(credential.accessToken);
       setWorkspaceConnected(true);
       setWorkspaceUserEmail(cred.user.email || null);
-
-      const idToken = await cred.user.getIdToken(true);
-      setAuthToken(idToken);
-      await syncWithBackend();
       return credential.accessToken;
     } catch (err) {
       throw buildAuthError(err);
     } finally {
-      explicitAuthInFlight = false;
       setAuthBusy(false);
     }
   };

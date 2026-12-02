@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Plus,
   Trash2,
@@ -55,6 +55,15 @@ interface WorkspaceStatusPayload {
   hasWorkspaceToken: boolean;
   sheetsConfigured: boolean;
   driveConfigured: boolean;
+  sheetsConnected?: boolean;
+  driveConnected?: boolean;
+  sheetsError?: string;
+  driveError?: string;
+  sheetsCode?: string;
+  driveCode?: string;
+  spreadsheetTitle?: string;
+  sheetCount?: number;
+  rootFolderName?: string;
   sheetsServiceAccount: boolean;
   driveServiceAccount: boolean;
   envSpreadsheetIdSet?: boolean;
@@ -142,6 +151,7 @@ export function AdminSystemSection({
   const [diagResult, setDiagResult] = useState<Record<string, unknown> | null>(null);
   const [testEmailTarget, setTestEmailTarget] = useState('');
   const [busy, setBusy] = useState(false);
+  const connectFlowActiveRef = useRef(false);
 
   const [midtransView, setMidtransView] = useState<MidtransConfigView | null>(null);
   const [midtransMode, setMidtransMode] = useState<'sandbox' | 'production'>('sandbox');
@@ -161,15 +171,18 @@ export function AdminSystemSection({
     message: string;
   } | null>(null);
 
-  const loadWorkspaceStatus = useCallback(async () => {
+  const loadWorkspaceStatus = useCallback(async (verify = true) => {
     try {
-      const ws = await apiRequest<WorkspaceStatusPayload>('/api/admin/integrations/status');
+      const ws = await apiRequest<WorkspaceStatusPayload>(
+        `/api/admin/integrations/status${verify ? '?verify=1' : ''}`
+      );
       setWorkspaceStatus(ws);
       setSpreadsheetIdInput(ws.spreadsheetId || '');
       setRootFolderIdInput(ws.rootFolderId || '');
       setWorkspaceResourceHints(ws.spreadsheetId || null, ws.rootFolderId || null);
+      return ws;
     } catch {
-      // ignore if unauthorized initially
+      return null;
     }
   }, []);
 
@@ -186,11 +199,11 @@ export function AdminSystemSection({
       } else if (tab === 'drive') {
         const [dRes] = await Promise.all([
           apiRequest<{ files: DriveFileItem[] }>('/api/admin/drive/files'),
-          loadWorkspaceStatus(),
+          loadWorkspaceStatus(true),
         ]);
         setDriveFiles(dRes.files);
       } else if (tab === 'integrations') {
-        await loadWorkspaceStatus();
+        await loadWorkspaceStatus(true);
       } else if (tab === 'app-settings' || tab === 'logs') {
         const [sRes, mRes] = await Promise.all([
           apiRequest<{ settings: Record<string, string>; logs: AdminLogRecord[] }>('/api/admin/settings'),
@@ -219,6 +232,7 @@ export function AdminSystemSection({
   }, [tab, showToast, loadWorkspaceStatus]);
 
   useEffect(() => {
+    if (connectFlowActiveRef.current) return;
     loadData();
   }, [loadData, workspaceConnected]);
 
@@ -324,20 +338,38 @@ export function AdminSystemSection({
   );
 
   const handleConnectWorkspace = async () => {
+    connectFlowActiveRef.current = true;
     try {
+      const currentSheet = spreadsheetIdInput.trim() || workspaceStatus?.spreadsheetId || '';
+      const currentFolder = rootFolderIdInput.trim() || workspaceStatus?.rootFolderId || '';
+      const hasConfiguredIds = Boolean(currentSheet || currentFolder);
+
       await connectGoogleWorkspace();
 
-      const hasConfiguredIds = Boolean(
-        spreadsheetIdInput.trim() ||
-          rootFolderIdInput.trim() ||
-          workspaceStatus?.spreadsheetId ||
-          workspaceStatus?.rootFolderId
-      );
-
       if (hasConfiguredIds) {
+        const synced = await apiRequest<WorkspaceStatusPayload>('/api/admin/integrations/workspace-config', {
+          method: 'PUT',
+          body: JSON.stringify({
+            spreadsheetId: currentSheet,
+            rootFolderId: currentFolder,
+          }),
+        });
+        setWorkspaceStatus(synced);
+        setSpreadsheetIdInput(synced.spreadsheetId || '');
+        setRootFolderIdInput(synced.rootFolderId || '');
+        setWorkspaceResourceHints(synced.spreadsheetId || null, synced.rootFolderId || null);
         await refreshConfig();
-        await loadData();
-        showToast('Akun Google terhubung dan siap mengakses ID Spreadsheet & Folder Drive Anda.', 'success');
+
+        const sheetIssue = currentSheet && !synced.sheetsConnected ? synced.sheetsError : '';
+        const driveIssue = currentFolder && !synced.driveConnected ? synced.driveError : '';
+        if (sheetIssue || driveIssue) {
+          showToast(sheetIssue || driveIssue || 'Sebagian koneksi Google perlu diperiksa.', 'error');
+        } else {
+          showToast(
+            'Akun Google terhubung, 19 sheet & folder Drive berhasil diverifikasi dan siap digunakan!',
+            'success'
+          );
+        }
         return;
       }
 
@@ -347,6 +379,10 @@ export function AdminSystemSection({
         rootFolderId: string;
         sheetsFound: boolean;
         driveFound: boolean;
+        sheetsConnected?: boolean;
+        driveConnected?: boolean;
+        sheetsError?: string;
+        driveError?: string;
       } | null = null;
 
       try {
@@ -356,6 +392,10 @@ export function AdminSystemSection({
           rootFolderId: string;
           sheetsFound: boolean;
           driveFound: boolean;
+          sheetsConnected?: boolean;
+          driveConnected?: boolean;
+          sheetsError?: string;
+          driveError?: string;
         }>('/api/admin/integrations/auto-detect', { method: 'POST' });
         setWorkspaceResourceHints(detected.spreadsheetId || null, detected.rootFolderId || null);
       } catch (detectErr) {
@@ -374,13 +414,23 @@ export function AdminSystemSection({
       }
 
       await refreshConfig();
-      await loadData();
+      await loadWorkspaceStatus(true);
+      if (tab === 'drive') {
+        await loadData();
+      }
 
       if (detected && !detected.needsProvisioning) {
-        showToast(
-          'Akun Google terhubung. ID Folder Drive & Spreadsheet berhasil dideteksi dan diisi ke form!',
-          'success'
-        );
+        if (detected.sheetsConnected && detected.driveConnected) {
+          showToast(
+            'Akun Google terhubung! Folder Drive (6 subfolder) & Spreadsheet (19 sheet) otomatis terdeteksi dan siap digunakan.',
+            'success'
+          );
+        } else {
+          showToast(
+            detected.sheetsError || detected.driveError || 'Akun Google terhubung, periksa izin resource Drive/Sheets.',
+            'error'
+          );
+        }
       } else if (detected && detected.needsProvisioning) {
         setConfirmDialog({
           title: 'Buat Otomatis Folder Google Drive & Spreadsheet Toko?',
@@ -398,7 +448,7 @@ export function AdminSystemSection({
             setWorkspaceResourceHints(provRes.spreadsheetId || null, provRes.rootFolderId || null);
             showToast('Folder Drive & Spreadsheet 19 sheet berhasil dibuat dan ID-nya diisi ke form!', 'success');
             await refreshConfig();
-            await loadWorkspaceStatus();
+            await loadWorkspaceStatus(true);
           },
         });
       } else {
@@ -410,6 +460,8 @@ export function AdminSystemSection({
         return;
       }
       handleWorkspaceFailure(err, 'Gagal menghubungkan akun Google');
+    } finally {
+      connectFlowActiveRef.current = false;
     }
   };
 
@@ -442,7 +494,40 @@ export function AdminSystemSection({
       setRootFolderIdInput(saved.rootFolderId || '');
       setWorkspaceResourceHints(saved.spreadsheetId || null, saved.rootFolderId || null);
       await refreshConfig();
-      showToast('ID Google Spreadsheet & Google Drive berhasil disimpan.', 'success');
+
+      const hasSheet = Boolean(saved.spreadsheetId);
+      const hasFolder = Boolean(saved.rootFolderId);
+      const allConnected =
+        (!hasSheet || Boolean(saved.sheetsConnected)) && (!hasFolder || Boolean(saved.driveConnected));
+
+      if (!hasSheet && !hasFolder) {
+        showToast('ID Spreadsheet dan Folder Drive dikosongkan (mode preview).', 'info');
+      } else if (allConnected) {
+        showToast(
+          'ID tersimpan! Google Spreadsheet (19 sheet) & Google Drive (6 subfolder) berhasil terhubung.',
+          'success'
+        );
+      } else if (!saved.hasWorkspaceToken && !saved.sheetsServiceAccount && !saved.driveServiceAccount) {
+        showToast(
+          'ID berhasil disimpan. Klik tombol "Sign in with Google" di panel Integrasi agar aplikasi terhubung & bisa menginisialisasi sheet/folder.',
+          'info'
+        );
+      } else {
+        const firstErr =
+          (hasSheet && !saved.sheetsConnected ? saved.sheetsError : '') ||
+          (hasFolder && !saved.driveConnected ? saved.driveError : '') ||
+          'ID disimpan, namun gagal memverifikasi akses ke Google.';
+        const errCode =
+          (hasSheet && !saved.sheetsConnected ? saved.sheetsCode : '') ||
+          (hasFolder && !saved.driveConnected ? saved.driveCode : '');
+        if (
+          errCode === 'WORKSPACE_TOKEN_EXPIRED' ||
+          errCode === 'WORKSPACE_INSUFFICIENT_SCOPE'
+        ) {
+          disconnectGoogleWorkspace();
+        }
+        showToast(firstErr, 'error');
+      }
     } catch (err) {
       handleWorkspaceFailure(err, 'Gagal menyimpan ID Spreadsheet & Drive');
     } finally {
@@ -995,26 +1080,44 @@ export function AdminSystemSection({
 
   if (tab === 'integrations') {
     const integ = appConfig?.integrations;
-    const sheetsReady = Boolean(workspaceStatus?.sheetsConfigured || integ?.sheetsConfigured);
-    const driveReady = Boolean(workspaceStatus?.driveConfigured || integ?.driveConfigured);
+    const sheetsConfigured = Boolean(workspaceStatus?.sheetsConfigured ?? integ?.sheetsConfigured);
+    const driveConfigured = Boolean(workspaceStatus?.driveConfigured ?? integ?.driveConfigured);
+    const sheetsReady = workspaceStatus
+      ? workspaceStatus.sheetsConnected !== undefined
+        ? workspaceStatus.sheetsConnected
+        : workspaceStatus.sheetsConfigured
+      : Boolean(integ?.sheetsConfigured);
+    const driveReady = workspaceStatus
+      ? workspaceStatus.driveConnected !== undefined
+        ? workspaceStatus.driveConnected
+        : workspaceStatus.driveConfigured
+      : Boolean(integ?.driveConfigured);
     const checks = [
       {
         name: 'Google Sheets API (Database Utama)',
         ok: sheetsReady,
         detail: sheetsReady
-          ? 'Terhubung ke Google Spreadsheet'
-          : workspaceStatus?.spreadsheetId
-            ? 'ID tersimpan — hubungkan Google atau atur Service Account'
-            : 'Masukkan ID Spreadsheet pada form di bawah',
+          ? workspaceStatus?.spreadsheetTitle
+            ? `Terhubung: ${workspaceStatus.spreadsheetTitle} (${workspaceStatus.sheetCount ?? 19} sheet)`
+            : 'Terhubung ke Google Spreadsheet'
+          : workspaceStatus?.sheetsError
+            ? workspaceStatus.sheetsError
+            : workspaceStatus?.spreadsheetId
+              ? 'ID tersimpan — klik "Sign in with Google" atau atur Service Account'
+              : 'Klik "Sign in with Google" atau masukkan ID Spreadsheet di form',
       },
       {
         name: 'Google Drive API (Penyimpanan File)',
         ok: driveReady,
         detail: driveReady
-          ? 'Terhubung ke Folder Google Drive'
-          : workspaceStatus?.rootFolderId
-            ? 'ID tersimpan — hubungkan Google atau atur Service Account'
-            : 'Masukkan ID Folder Drive pada form di bawah',
+          ? workspaceStatus?.rootFolderName
+            ? `Terhubung: Folder "${workspaceStatus.rootFolderName}"`
+            : 'Terhubung ke Folder Google Drive'
+          : workspaceStatus?.driveError
+            ? workspaceStatus.driveError
+            : workspaceStatus?.rootFolderId
+              ? 'ID tersimpan — klik "Sign in with Google" atau atur Service Account'
+              : 'Klik "Sign in with Google" atau masukkan ID Folder Drive di form',
       },
       {
         name: 'Firebase Authentication (Web + Admin SDK)',
@@ -1090,11 +1193,49 @@ export function AdminSystemSection({
               onClick={async () => {
                 setBusy(true);
                 try {
-                  const res = await apiRequest<Record<string, unknown>>('/api/admin/integrations/test', {
+                  const trimmedSheet = spreadsheetIdInput.trim();
+                  const trimmedFolder = rootFolderIdInput.trim();
+                  if (
+                    trimmedSheet !== (workspaceStatus?.spreadsheetId || '') ||
+                    trimmedFolder !== (workspaceStatus?.rootFolderId || '')
+                  ) {
+                    const savedFirst = await apiRequest<WorkspaceStatusPayload>(
+                      '/api/admin/integrations/workspace-config',
+                      {
+                        method: 'PUT',
+                        body: JSON.stringify({
+                          spreadsheetId: trimmedSheet,
+                          rootFolderId: trimmedFolder,
+                        }),
+                      }
+                    );
+                    setWorkspaceStatus(savedFirst);
+                    setSpreadsheetIdInput(savedFirst.spreadsheetId || '');
+                    setRootFolderIdInput(savedFirst.rootFolderId || '');
+                    setWorkspaceResourceHints(savedFirst.spreadsheetId || null, savedFirst.rootFolderId || null);
+                  }
+
+                  const res = await apiRequest<{
+                    sheets?: { connected?: boolean; error?: string };
+                    drive?: { connected?: boolean; error?: string };
+                    gas?: { connected?: boolean; error?: string };
+                  }>('/api/admin/integrations/test', {
                     method: 'POST',
                   });
-                  setDiagResult(res);
-                  showToast('Pengujian koneksi selesai.', 'info');
+                  setDiagResult(res as Record<string, unknown>);
+                  await refreshConfig();
+                  await loadWorkspaceStatus(true);
+                  if (res.sheets?.connected && res.drive?.connected) {
+                    showToast('Koneksi Google Sheets & Google Drive aktif dan terhubung!', 'success');
+                  } else {
+                    const reason =
+                      (!res.sheets?.connected ? res.sheets?.error : '') ||
+                      (!res.drive?.connected ? res.drive?.error : '') ||
+                      'Sebagian koneksi belum terhubung.';
+                    showToast(reason, 'error');
+                  }
+                } catch (err) {
+                  handleWorkspaceFailure(err, 'Gagal menguji koneksi sistem');
                 } finally {
                   setBusy(false);
                 }
@@ -1216,6 +1357,18 @@ export function AdminSystemSection({
             </div>
           </div>
 
+          {(spreadsheetIdInput.trim() || rootFolderIdInput.trim()) &&
+            !workspaceConnected &&
+            !(workspaceStatus?.sheetsServiceAccount && workspaceStatus?.driveServiceAccount) && (
+              <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 p-3.5 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-100">
+                <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <strong>ID sudah tersimpan, menunggu izin akses Google:</strong> klik tombol{' '}
+                  <strong>Sign in with Google</strong> di pojok kanan atas panel ini agar aplikasi memiliki izin membaca &amp; menginisialisasi Spreadsheet serta Folder Drive Anda saat ini (atau lengkapi Service Account di Environment Variables Vercel).
+                </div>
+              </div>
+            )}
+
           {/* Primary Save & Workspace Action Toolbar */}
           <div className="flex flex-wrap items-center gap-2.5 pt-1">
             <button
@@ -1229,7 +1382,7 @@ export function AdminSystemSection({
 
             <button
               type="button"
-              disabled={!driveReady || busy}
+              disabled={!driveConfigured || busy}
               onClick={() =>
                 setConfirmDialog({
                   title: 'Buat 6 Subfolder di Google Drive?',
@@ -1243,7 +1396,7 @@ export function AdminSystemSection({
                     );
                     showToast(`${Object.keys(res.folders || {}).length} subfolder Drive siap digunakan.`, 'success');
                     await refreshConfig();
-                    await loadWorkspaceStatus();
+                    await loadWorkspaceStatus(true);
                   },
                 })
               }
@@ -1268,12 +1421,12 @@ export function AdminSystemSection({
                       rootFolderId?: string;
                     }>('/api/admin/integrations/provision-workspace', {
                       method: 'POST',
-                      body: JSON.stringify({ createDrive: true, createSheets: true, forceNew: false }),
+                      body: JSON.stringify({ createDrive: true, createSheets: true, forceNew: true }),
                     });
                     setWorkspaceResourceHints(provRes.spreadsheetId || null, provRes.rootFolderId || null);
-                    showToast('Spreadsheet 19 sheet dan Root Folder Drive berhasil dibuat & ditautkan!', 'success');
+                    showToast('Spreadsheet 19 sheet dan Root Folder Drive baru berhasil dibuat & diisi ke form!', 'success');
                     await refreshConfig();
-                    await loadWorkspaceStatus();
+                    await loadWorkspaceStatus(true);
                   },
                 })
               }
@@ -1295,7 +1448,7 @@ export function AdminSystemSection({
 
             <button
               type="button"
-              disabled={!sheetsReady || busy}
+              disabled={!sheetsConfigured || busy}
               onClick={() =>
                 setConfirmDialog({
                   title: 'Dorong Data Toko ke Google Sheets?',
@@ -1322,7 +1475,7 @@ export function AdminSystemSection({
 
             <button
               type="button"
-              disabled={!sheetsReady || busy}
+              disabled={!sheetsConfigured || busy}
               onClick={() =>
                 setConfirmDialog({
                   title: 'Muat Ulang Data dari Google Sheets?',

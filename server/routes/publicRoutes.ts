@@ -15,6 +15,7 @@ import {
   isDriveConfigured,
 } from '../services/googleDrive.js';
 import {
+  buildFallbackUserRecord,
   claimPreviewAdminPassword,
   getFirebaseConfigSource,
   getFirebaseWebConfig,
@@ -228,7 +229,21 @@ publicRouter.post('/auth/sync', async (req, res) => {
       return;
     }
     const principal = authResult.principal;
-    const { user, isNew } = await syncUserRecord(principal);
+    let user;
+    let isNew = false;
+    let sheetsWarning: string | undefined;
+    try {
+      const synced = await syncUserRecord(principal);
+      user = synced.user;
+      isNew = synced.isNew;
+    } catch (syncErr) {
+      user = buildFallbackUserRecord(principal);
+      sheetsWarning =
+        syncErr instanceof Error
+          ? syncErr.message
+          : 'Google Sheets belum siap atau belum dapat diakses.';
+    }
+
     if (isNew && user.email) {
       const emailConfig = await getEmailConfig();
       await dispatchEmail({
@@ -258,7 +273,7 @@ publicRouter.post('/auth/sync', async (req, res) => {
         });
       }
     }
-    res.json({ user, isNew });
+    res.json({ user, isNew, ...(sheetsWarning ? { sheetsWarning } : {}) });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menyinkronkan akun' });
   }

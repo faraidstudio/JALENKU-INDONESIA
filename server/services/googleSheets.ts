@@ -589,13 +589,22 @@ function getSheetsClient(): sheets_v4.Sheets {
   return cachedServiceAccountSheetsClient;
 }
 
-// TTL cache for Sheets reads (10 seconds)
+// TTL cache for Sheets reads (10 seconds), keyed by spreadsheetId:sheetName
 const sheetCache = new Map<string, { data: unknown[]; expiresAt: number }>();
 const CACHE_TTL_MS = 10_000;
 
+function getSheetCacheKey(spreadsheetId: string, sheetName: string): string {
+  return `${spreadsheetId || 'memory'}:${sheetName}`;
+}
+
 export function invalidateSheetCache(sheetName?: string): void {
   if (sheetName) {
-    sheetCache.delete(sheetName);
+    const suffix = `:${sheetName}`;
+    for (const key of sheetCache.keys()) {
+      if (key.endsWith(suffix)) {
+        sheetCache.delete(key);
+      }
+    }
   } else {
     sheetCache.clear();
   }
@@ -631,29 +640,54 @@ function serializeRow(headers: string[], record: Record<string, unknown>): strin
   });
 }
 
-export async function readSheet<T extends object>(sheetName: keyof MemoryDatabase & string): Promise<T[]> {
+function isMissingSheetRangeError(err: unknown): boolean {
+  const msg =
+    (err instanceof Error ? err.message : '') +
+    ' ' +
+    String((err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || '');
+  return msg.toLowerCase().includes('unable to parse range');
+}
+
+export async function readSheet<T extends object>(
+  sheetName: keyof MemoryDatabase & string,
+  allowAutoInit = true
+): Promise<T[]> {
   if (!isSheetsConfigured()) {
     return structuredClone(memoryDb[sheetName] as unknown as T[]);
   }
 
-  const cached = sheetCache.get(sheetName);
+  const client = getSheetsClient();
+  const spreadsheetId = getActiveSpreadsheetId();
+  const cacheKey = getSheetCacheKey(spreadsheetId, sheetName);
+  const cached = sheetCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return structuredClone(cached.data as T[]);
   }
 
-  const client = getSheetsClient();
-  const spreadsheetId = getActiveSpreadsheetId();
   const headers = SHEETS_SCHEMA[sheetName];
   if (!headers) throw new Error(`Unknown sheet schema: ${sheetName}`);
 
-  const res = await client.spreadsheets.values.get({
-    spreadsheetId,
-    range: `${sheetName}!A1:Z10000`,
-  });
+  let res;
+  try {
+    res = await client.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${sheetName}!A1:Z10000`,
+    });
+  } catch (err) {
+    if (allowAutoInit && isMissingSheetRangeError(err)) {
+      await initializeDatabase();
+      res = await client.spreadsheets.values.get({
+        spreadsheetId,
+        range: `${sheetName}!A1:Z10000`,
+      });
+    } else {
+      throw err;
+    }
+  }
 
   const rows = res.data.values || [];
   if (rows.length <= 1) {
-    sheetCache.set(sheetName, { data: [], expiresAt: Date.now() + CACHE_TTL_MS });
+    sheetCache.set(cacheKey, { data: [], expiresAt: Date.now() + CACHE_TTL_MS });
     (memoryDb[sheetName] as unknown as T[]) = [];
     return [];
   }
@@ -669,7 +703,7 @@ export async function readSheet<T extends object>(sheetName: keyof MemoryDatabas
     return obj as T;
   });
 
-  sheetCache.set(sheetName, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
+  sheetCache.set(cacheKey, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
   (memoryDb[sheetName] as unknown as T[]) = structuredClone(result);
   return structuredClone(result);
 }
@@ -688,12 +722,26 @@ export async function appendSheetRow<T extends object>(
   const headers = SHEETS_SCHEMA[sheetName];
   const row = serializeRow(headers, record as Record<string, unknown>);
 
-  await client.spreadsheets.values.append({
-    spreadsheetId,
-    range: `${sheetName}!A1`,
-    valueInputOption: 'RAW',
-    requestBody: { values: [row] },
-  });
+  try {
+    await client.spreadsheets.values.append({
+      spreadsheetId,
+      range: `${sheetName}!A1`,
+      valueInputOption: 'RAW',
+      requestBody: { values: [row] },
+    });
+  } catch (err) {
+    if (isMissingSheetRangeError(err)) {
+      await initializeDatabase();
+      await client.spreadsheets.values.append({
+        spreadsheetId,
+        range: `${sheetName}!A1`,
+        valueInputOption: 'RAW',
+        requestBody: { values: [row] },
+      });
+    } else {
+      throw err;
+    }
+  }
 
   (memoryDb[sheetName] as unknown as T[]).push(structuredClone(record));
   invalidateSheetCache(sheetName);
@@ -717,17 +765,30 @@ export async function writeAllSheetRows<T extends object>(
     ...records.map((rec) => serializeRow(headers, rec as Record<string, unknown>)),
   ];
 
-  await client.spreadsheets.values.clear({
-    spreadsheetId,
-    range: `${sheetName}!A1:Z10000`,
-  });
+  const performWrite = async () => {
+    await client.spreadsheets.values.clear({
+      spreadsheetId,
+      range: `${sheetName}!A1:Z10000`,
+    });
 
-  await client.spreadsheets.values.update({
-    spreadsheetId,
-    range: `${sheetName}!A1`,
-    valueInputOption: 'RAW',
-    requestBody: { values },
-  });
+    await client.spreadsheets.values.update({
+      spreadsheetId,
+      range: `${sheetName}!A1`,
+      valueInputOption: 'RAW',
+      requestBody: { values },
+    });
+  };
+
+  try {
+    await performWrite();
+  } catch (err) {
+    if (isMissingSheetRangeError(err)) {
+      await initializeDatabase();
+      await performWrite();
+    } else {
+      throw err;
+    }
+  }
 
   (memoryDb[sheetName] as unknown as T[]) = structuredClone(records);
   invalidateSheetCache(sheetName);
@@ -780,95 +841,97 @@ export async function initializeDatabase(): Promise<{
     };
   }
 
-  const client = getSheetsClient();
   const spreadsheetId = getActiveSpreadsheetId();
-  const meta = await client.spreadsheets.get({ spreadsheetId });
-  const existingTitles = new Set(
-    (meta.data.sheets || []).map((s) => s.properties?.title || '').filter(Boolean)
-  );
+  return withLock(`init-db:${spreadsheetId}`, async () => {
+    const client = getSheetsClient();
+    const meta = await client.spreadsheets.get({ spreadsheetId });
+    const existingTitles = new Set(
+      (meta.data.sheets || []).map((s) => s.properties?.title || '').filter(Boolean)
+    );
 
-  const createdSheets: string[] = [];
-  const requests: sheets_v4.Schema$Request[] = [];
+    const createdSheets: string[] = [];
+    const requests: sheets_v4.Schema$Request[] = [];
 
-  for (const sheetName of Object.keys(SHEETS_SCHEMA)) {
-    if (!existingTitles.has(sheetName)) {
-      requests.push({ addSheet: { properties: { title: sheetName } } });
-      createdSheets.push(sheetName);
+    for (const sheetName of Object.keys(SHEETS_SCHEMA)) {
+      if (!existingTitles.has(sheetName)) {
+        requests.push({ addSheet: { properties: { title: sheetName } } });
+        createdSheets.push(sheetName);
+      }
     }
-  }
 
-  if (requests.length > 0) {
-    await client.spreadsheets.batchUpdate({
+    if (requests.length > 0) {
+      await client.spreadsheets.batchUpdate({
+        spreadsheetId,
+        requestBody: { requests },
+      });
+    }
+
+    const sheetNames = Object.keys(SHEETS_SCHEMA) as Array<keyof MemoryDatabase & string>;
+    const batchGet = await client.spreadsheets.values.batchGet({
       spreadsheetId,
-      requestBody: { requests },
+      ranges: sheetNames.map((name) => `${name}!A1:Z2`),
     });
-  }
 
-  const sheetNames = Object.keys(SHEETS_SCHEMA) as Array<keyof MemoryDatabase & string>;
-  const batchGet = await client.spreadsheets.values.batchGet({
-    spreadsheetId,
-    ranges: sheetNames.map((name) => `${name}!A1:Z2`),
-  });
+    const seededDefaults: string[] = [];
+    const seedSources: Partial<Record<keyof MemoryDatabase & string, Record<string, unknown>[]>> = {
+      Categories: (memoryDb.Categories.length > 0 ? memoryDb.Categories : INITIAL_CATEGORIES) as unknown as Record<string, unknown>[],
+      Products: (memoryDb.Products.length > 0 ? memoryDb.Products : INITIAL_PRODUCTS) as unknown as Record<string, unknown>[],
+      Digital_Stock: (memoryDb.Digital_Stock.length > 0 ? memoryDb.Digital_Stock : INITIAL_DIGITAL_STOCK) as unknown as Record<string, unknown>[],
+      Vouchers: (memoryDb.Vouchers.length > 0 ? memoryDb.Vouchers : INITIAL_VOUCHERS) as unknown as Record<string, unknown>[],
+      Settings: memoryDb.Settings as unknown as Record<string, unknown>[],
+      Email_Settings: memoryDb.Email_Settings as unknown as Record<string, unknown>[],
+    };
 
-  const seededDefaults: string[] = [];
-  const seedSources: Partial<Record<keyof MemoryDatabase & string, Record<string, unknown>[]>> = {
-    Categories: (memoryDb.Categories.length > 0 ? memoryDb.Categories : INITIAL_CATEGORIES) as unknown as Record<string, unknown>[],
-    Products: (memoryDb.Products.length > 0 ? memoryDb.Products : INITIAL_PRODUCTS) as unknown as Record<string, unknown>[],
-    Digital_Stock: (memoryDb.Digital_Stock.length > 0 ? memoryDb.Digital_Stock : INITIAL_DIGITAL_STOCK) as unknown as Record<string, unknown>[],
-    Vouchers: (memoryDb.Vouchers.length > 0 ? memoryDb.Vouchers : INITIAL_VOUCHERS) as unknown as Record<string, unknown>[],
-    Settings: memoryDb.Settings as unknown as Record<string, unknown>[],
-    Email_Settings: memoryDb.Email_Settings as unknown as Record<string, unknown>[],
-  };
+    const batchWriteData: sheets_v4.Schema$ValueRange[] = [];
 
-  const batchWriteData: sheets_v4.Schema$ValueRange[] = [];
+    sheetNames.forEach((sheetName, idx) => {
+      const headers = SHEETS_SCHEMA[sheetName];
+      const rows = batchGet.data.valueRanges?.[idx]?.values || [];
+      const seedRows = seedSources[sheetName];
 
-  sheetNames.forEach((sheetName, idx) => {
-    const headers = SHEETS_SCHEMA[sheetName];
-    const rows = batchGet.data.valueRanges?.[idx]?.values || [];
-    const seedRows = seedSources[sheetName];
+      if (seedRows && rows.length <= 1) {
+        if (seedRows.length > 0) {
+          batchWriteData.push({
+            range: `${sheetName}!A1`,
+            values: [headers, ...seedRows.map((rec) => serializeRow(headers, rec))],
+          });
+          seededDefaults.push(sheetName);
+        } else if (rows.length === 0) {
+          batchWriteData.push({
+            range: `${sheetName}!A1`,
+            values: [headers],
+          });
+        }
+        return;
+      }
 
-    if (seedRows && rows.length <= 1) {
-      if (seedRows.length > 0) {
-        batchWriteData.push({
-          range: `${sheetName}!A1`,
-          values: [headers, ...seedRows.map((rec) => serializeRow(headers, rec))],
-        });
-        seededDefaults.push(sheetName);
-      } else if (rows.length === 0) {
+      if (rows.length === 0) {
         batchWriteData.push({
           range: `${sheetName}!A1`,
           values: [headers],
         });
       }
-      return;
-    }
+    });
 
-    if (rows.length === 0) {
-      batchWriteData.push({
-        range: `${sheetName}!A1`,
-        values: [headers],
+    if (batchWriteData.length > 0) {
+      await client.spreadsheets.values.batchUpdate({
+        spreadsheetId,
+        requestBody: {
+          valueInputOption: 'RAW',
+          data: batchWriteData,
+        },
       });
     }
+
+    invalidateSheetCache();
+
+    return {
+      mode: 'google_sheets',
+      createdSheets,
+      existingSheets: Array.from(existingTitles),
+      seededDefaults,
+    };
   });
-
-  if (batchWriteData.length > 0) {
-    await client.spreadsheets.values.batchUpdate({
-      spreadsheetId,
-      requestBody: {
-        valueInputOption: 'RAW',
-        data: batchWriteData,
-      },
-    });
-  }
-
-  invalidateSheetCache();
-
-  return {
-    mode: 'google_sheets',
-    createdSheets,
-    existingSheets: Array.from(existingTitles),
-    seededDefaults,
-  };
 }
 
 export async function createStoreSpreadsheet(options?: {
@@ -987,13 +1050,50 @@ export async function syncSheetsBidirectional(direction: 'push' | 'pull'): Promi
   invalidateSheetCache();
 
   if (direction === 'pull') {
-    for (const name of sheetNames) {
-      await readSheet(name);
+    const client = getSheetsClient();
+    let batchGet;
+    try {
+      batchGet = await client.spreadsheets.values.batchGet({
+        spreadsheetId,
+        ranges: sheetNames.map((name) => `${name}!A1:Z10000`),
+      });
+    } catch (err) {
+      if (isMissingSheetRangeError(err)) {
+        await initializeDatabase();
+        batchGet = await client.spreadsheets.values.batchGet({
+          spreadsheetId,
+          ranges: sheetNames.map((name) => `${name}!A1:Z10000`),
+        });
+      } else {
+        throw err;
+      }
     }
+    sheetNames.forEach((sheetName, idx) => {
+      const headers = SHEETS_SCHEMA[sheetName];
+      const rows = batchGet.data.valueRanges?.[idx]?.values || [];
+      const cacheKey = getSheetCacheKey(spreadsheetId, sheetName);
+      if (rows.length <= 1) {
+        sheetCache.set(cacheKey, { data: [], expiresAt: Date.now() + CACHE_TTL_MS });
+        (memoryDb[sheetName] as unknown[]) = [];
+        return;
+      }
+      const fileHeaders = rows[0].map((h) => String(h).trim());
+      const result = rows.slice(1).map((row) => {
+        const obj: Record<string, unknown> = {};
+        headers.forEach((h, col) => {
+          const colIdx = fileHeaders.indexOf(h);
+          const cellVal = colIdx >= 0 ? row[colIdx] : row[col];
+          obj[h] = castField(h, cellVal !== undefined ? String(cellVal) : '');
+        });
+        return obj;
+      });
+      sheetCache.set(cacheKey, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
+      (memoryDb[sheetName] as unknown[]) = structuredClone(result);
+    });
     return { direction, spreadsheetId, syncedSheets: sheetNames.length };
   }
 
-  // Push mode: ensure sheets exist first, then write memoryDb into each sheet
+  // Push mode: ensure sheets exist first, then batch-clear & batch-write memoryDb
   const client = getSheetsClient();
   const meta = await client.spreadsheets.get({ spreadsheetId });
   const existingTitles = new Set(
@@ -1009,10 +1109,30 @@ export async function syncSheetsBidirectional(direction: 'push' | 'pull'): Promi
     await client.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests } });
   }
 
-  for (const name of sheetNames) {
+  await client.spreadsheets.values.batchClear({
+    spreadsheetId,
+    requestBody: {
+      ranges: sheetNames.map((name) => `${name}!A1:Z10000`),
+    },
+  });
+
+  const data: sheets_v4.Schema$ValueRange[] = sheetNames.map((name) => {
+    const headers = SHEETS_SCHEMA[name];
     const records = (memoryDb[name] as unknown as Record<string, unknown>[]) || [];
-    await writeAllSheetRows(name, records);
-  }
+    return {
+      range: `${name}!A1`,
+      values: [headers, ...records.map((rec) => serializeRow(headers, rec))],
+    };
+  });
+
+  await client.spreadsheets.values.batchUpdate({
+    spreadsheetId,
+    requestBody: {
+      valueInputOption: 'RAW',
+      data,
+    },
+  });
+
   return { direction, spreadsheetId, syncedSheets: sheetNames.length };
 }
 
@@ -1025,6 +1145,7 @@ export async function testSheetsConnection(): Promise<{
   spreadsheetTitle?: string;
   sheetCount?: number;
   sheets?: string[];
+  rawError?: unknown;
   error?: string;
 }> {
   const spreadsheetId = getActiveSpreadsheetId();
@@ -1037,9 +1158,9 @@ export async function testSheetsConnection(): Promise<{
       mode: 'memory_preview',
       authSource: hasOAuth ? 'workspace_oauth' : hasSA ? 'service_account' : 'none',
       spreadsheetId: spreadsheetId || undefined,
-      error: !hasOAuth && !hasSA
-        ? 'Hubungkan akun Google di menu Integrasi Sistem untuk membuat Spreadsheet 19 sheet otomatis.'
-        : 'Spreadsheet JALENKU INDONESIA DATABASE belum dibuat otomatis.',
+      error: !spreadsheetId
+        ? 'ID Spreadsheet belum diisi. Masukkan ID/URL Spreadsheet di form atau hubungkan Google untuk membuat otomatis.'
+        : 'ID Spreadsheet sudah tersimpan, tetapi belum ada izin akses Google. Klik "Sign in with Google" pada panel Integrasi (atau atur Service Account di Vercel).',
     };
   }
   try {
@@ -1064,6 +1185,7 @@ export async function testSheetsConnection(): Promise<{
       mode: 'google_sheets',
       authSource: hasOAuth ? 'workspace_oauth' : 'service_account',
       spreadsheetId,
+      rawError: err,
       error: err instanceof Error ? err.message : 'Gagal terhubung ke Google Sheets API',
     };
   }

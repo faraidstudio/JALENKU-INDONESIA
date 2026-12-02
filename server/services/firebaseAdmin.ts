@@ -491,6 +491,25 @@ export async function verifyRequestAuth(authHeader?: string): Promise<Authentica
   return result.principal;
 }
 
+export function buildFallbackUserRecord(principal: AuthenticatedPrincipal): UserRecord {
+  const now = nowWibIso();
+  return {
+    user_id: generateId('USR'),
+    firebase_uid: principal.uid,
+    nama: principal.nama || 'Pelanggan Jalenku',
+    email: principal.email,
+    whatsapp: '',
+    foto_profil: principal.picture || '',
+    role: principal.role,
+    status: 'AKTIF',
+    total_transaksi: 0,
+    total_pembelian: 0,
+    total_poin: 0,
+    tanggal_daftar: now,
+    last_login: now,
+  };
+}
+
 export async function syncUserRecord(principal: AuthenticatedPrincipal): Promise<{
   user: UserRecord;
   isNew: boolean;

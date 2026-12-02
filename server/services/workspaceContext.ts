@@ -48,7 +48,8 @@ const CONFIG_FILE_PATH = process.env.VERCEL
   : path.resolve(process.cwd(), '.jalenku-workspace.json');
 
 let memoryResourceConfig: WorkspaceResourceConfig | null = null;
-let hasExplicitResourceOverride = false;
+let explicitSpreadsheetOverride = false;
+let explicitRootFolderOverride = false;
 
 function readDiskConfig(): Partial<WorkspaceResourceConfig> {
   try {
@@ -81,34 +82,39 @@ export function extractGoogleResourceId(input: string, kind: 'spreadsheet' | 'fo
 }
 
 export function getWorkspaceResourceConfig(): WorkspaceResourceConfig {
-  if (!memoryResourceConfig) {
-    const disk = readDiskConfig();
-    if (disk.spreadsheetId || disk.rootFolderId) {
-      hasExplicitResourceOverride = true;
-    }
-    memoryResourceConfig = {
-      spreadsheetId: disk.spreadsheetId || (process.env.GOOGLE_SPREADSHEET_ID || '').trim(),
-      rootFolderId: disk.rootFolderId || (process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || '').trim(),
-      updatedAt: disk.updatedAt,
-    };
-  }
-  const store = workspaceAls.getStore();
   const envSpreadsheetId = (process.env.GOOGLE_SPREADSHEET_ID || '').trim();
   const envRootFolderId = (process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || '').trim();
 
+  if (!memoryResourceConfig) {
+    const disk = readDiskConfig();
+    if (disk.spreadsheetId) explicitSpreadsheetOverride = true;
+    if (disk.rootFolderId) explicitRootFolderOverride = true;
+    memoryResourceConfig = {
+      spreadsheetId: disk.spreadsheetId || envSpreadsheetId,
+      rootFolderId: disk.rootFolderId || envRootFolderId,
+      updatedAt: disk.updatedAt,
+    };
+  }
+
+  const store = workspaceAls.getStore();
+
+  const spreadsheetId =
+    store?.spreadsheetIdOverride !== undefined
+      ? store.spreadsheetIdOverride
+      : explicitSpreadsheetOverride
+        ? memoryResourceConfig.spreadsheetId
+        : envSpreadsheetId || memoryResourceConfig.spreadsheetId || '';
+
+  const rootFolderId =
+    store?.rootFolderIdOverride !== undefined
+      ? store.rootFolderIdOverride
+      : explicitRootFolderOverride
+        ? memoryResourceConfig.rootFolderId
+        : envRootFolderId || memoryResourceConfig.rootFolderId || '';
+
   return {
-    spreadsheetId:
-      store?.spreadsheetIdOverride ||
-      (hasExplicitResourceOverride ? memoryResourceConfig.spreadsheetId : '') ||
-      envSpreadsheetId ||
-      memoryResourceConfig.spreadsheetId ||
-      '',
-    rootFolderId:
-      store?.rootFolderIdOverride ||
-      (hasExplicitResourceOverride ? memoryResourceConfig.rootFolderId : '') ||
-      envRootFolderId ||
-      memoryResourceConfig.rootFolderId ||
-      '',
+    spreadsheetId,
+    rootFolderId,
     updatedAt: memoryResourceConfig.updatedAt,
   };
 }
@@ -118,23 +124,36 @@ export function saveWorkspaceResourceConfig(partial: {
   rootFolderId?: string;
 }): WorkspaceResourceConfig {
   const current = getWorkspaceResourceConfig();
+  const nextSheetId =
+    partial.spreadsheetId !== undefined
+      ? extractGoogleResourceId(partial.spreadsheetId, 'spreadsheet')
+      : current.spreadsheetId;
+  const nextFolderId =
+    partial.rootFolderId !== undefined
+      ? extractGoogleResourceId(partial.rootFolderId, 'folder')
+      : current.rootFolderId;
+
+  if (partial.spreadsheetId !== undefined) {
+    explicitSpreadsheetOverride = true;
+  }
+  if (partial.rootFolderId !== undefined) {
+    explicitRootFolderOverride = true;
+  }
+
   const next: WorkspaceResourceConfig = {
-    spreadsheetId:
-      partial.spreadsheetId !== undefined
-        ? extractGoogleResourceId(partial.spreadsheetId, 'spreadsheet')
-        : current.spreadsheetId,
-    rootFolderId:
-      partial.rootFolderId !== undefined
-        ? extractGoogleResourceId(partial.rootFolderId, 'folder')
-        : current.rootFolderId,
+    spreadsheetId: nextSheetId,
+    rootFolderId: nextFolderId,
     updatedAt: new Date().toISOString(),
   };
   memoryResourceConfig = next;
-  hasExplicitResourceOverride = true;
   const store = workspaceAls.getStore();
   if (store) {
-    store.spreadsheetIdOverride = next.spreadsheetId || undefined;
-    store.rootFolderIdOverride = next.rootFolderId || undefined;
+    if (partial.spreadsheetId !== undefined) {
+      store.spreadsheetIdOverride = nextSheetId;
+    }
+    if (partial.rootFolderId !== undefined) {
+      store.rootFolderIdOverride = nextFolderId;
+    }
   }
   try {
     fs.writeFileSync(CONFIG_FILE_PATH, JSON.stringify(next, null, 2), 'utf8');
@@ -145,7 +164,8 @@ export function saveWorkspaceResourceConfig(partial: {
 }
 
 export function clearWorkspaceResourceConfig(): WorkspaceResourceConfig {
-  hasExplicitResourceOverride = false;
+  explicitSpreadsheetOverride = false;
+  explicitRootFolderOverride = false;
   memoryResourceConfig = null;
   const store = workspaceAls.getStore();
   if (store) {

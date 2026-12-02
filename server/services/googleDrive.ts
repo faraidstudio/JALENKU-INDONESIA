@@ -75,19 +75,7 @@ export interface DriveFileMeta {
   createdTime: string;
 }
 
-const FOLDER_MAP_KEY = 'drive_subfolder_ids_json';
 const PREVIEW_FILES_KEY = 'drive_preview_files_json';
-
-async function getSavedFolderMap(): Promise<Record<string, string>> {
-  const settings = await readSheet<SettingRecord>('Settings');
-  const row = settings.find((s) => s.setting_key === FOLDER_MAP_KEY);
-  if (!row?.setting_value) return {};
-  try {
-    return JSON.parse(row.setting_value) as Record<string, string>;
-  } catch {
-    return {};
-  }
-}
 
 export async function createFolderStructure(): Promise<{
   rootFolderId: string;
@@ -102,11 +90,12 @@ export async function createFolderStructure(): Promise<{
 
   const drive = getDriveClient();
   const rootId = getActiveRootFolderId();
-  const existingMap = await getSavedFolderMap();
 
   const res = await drive.files.list({
     q: `'${rootId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
     fields: 'files(id, name)',
+    supportsAllDrives: true,
+    includeItemsFromAllDrives: true,
   });
 
   const existingByName = new Map<string, string>();
@@ -120,8 +109,6 @@ export async function createFolderStructure(): Promise<{
   for (const name of DRIVE_SUBFOLDERS) {
     if (existingByName.has(name)) {
       folderMap[name] = existingByName.get(name)!;
-    } else if (existingMap[name]) {
-      folderMap[name] = existingMap[name];
     } else {
       missingNames.push(name);
     }
@@ -137,6 +124,7 @@ export async function createFolderStructure(): Promise<{
             parents: [rootId],
           },
           fields: 'id',
+          supportsAllDrives: true,
         });
         return { name, id: created.data.id || '' };
       })
@@ -146,11 +134,15 @@ export async function createFolderStructure(): Promise<{
     }
   }
 
-  await upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
-    setting_key: FOLDER_MAP_KEY,
-    setting_value: JSON.stringify(folderMap),
-    deskripsi: 'Mapping ID subfolder Google Drive JALENKU INDONESIA',
-  });
+  try {
+    await upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+      setting_key: 'drive_subfolder_ids_json',
+      setting_value: JSON.stringify(folderMap),
+      deskripsi: 'Mapping ID subfolder Google Drive JALENKU INDONESIA',
+    });
+  } catch {
+    // Do not fail Drive folder creation if Sheets metadata is not writable yet
+  }
 
   return { rootFolderId: rootId, folders: folderMap, mode: 'google_drive' };
 }
@@ -245,12 +237,14 @@ export async function uploadFile(params: {
       body: Readable.from(params.buffer),
     },
     fields: 'id, name, mimeType, size, createdTime',
+    supportsAllDrives: true,
   });
 
   const fileId = created.data.id!;
   if (isPublic) {
     await drive.permissions.create({
       fileId,
+      supportsAllDrives: true,
       requestBody: { role: 'reader', type: 'anyone' },
     });
   }
@@ -291,7 +285,7 @@ export async function deleteFile(fileId: string): Promise<boolean> {
   }
 
   const drive = getDriveClient();
-  await drive.files.delete({ fileId });
+  await drive.files.delete({ fileId, supportsAllDrives: true });
   return true;
 }
 
@@ -320,6 +314,8 @@ export async function listDriveFiles(): Promise<DriveFileMeta[]> {
       q: `'${folderId}' in parents and trashed = false`,
       fields: 'files(id, name, mimeType, size, createdTime)',
       pageSize: 50,
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
     });
     const isPublic = !PRIVATE_FOLDERS.has(folderName as DriveFolderName);
     for (const f of res.data.files || []) {
@@ -351,9 +347,10 @@ export async function downloadDriveFile(fileId: string): Promise<{
   const meta = await drive.files.get({
     fileId,
     fields: 'id, name, mimeType',
+    supportsAllDrives: true,
   });
   const media = await drive.files.get(
-    { fileId, alt: 'media' },
+    { fileId, alt: 'media', supportsAllDrives: true },
     { responseType: 'arraybuffer' }
   );
   return {
@@ -381,12 +378,16 @@ export async function browseUserDriveWorkspace(): Promise<{
       fields: 'files(id, name, modifiedTime, webViewLink)',
       orderBy: 'modifiedTime desc',
       pageSize: 25,
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
     }),
     drive.files.list({
       q: "mimeType = 'application/vnd.google-apps.folder' and trashed = false",
       fields: 'files(id, name, modifiedTime, webViewLink)',
       orderBy: 'modifiedTime desc',
       pageSize: 25,
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
     }),
   ]);
 
@@ -432,6 +433,8 @@ export async function autoDetectWorkspaceResources(): Promise<{
       q: "name = 'JALENKU INDONESIA' and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
       fields: 'files(id, name)',
       pageSize: 5,
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
     });
     const foundFolder = folderRes.data.files?.[0]?.id;
     if (foundFolder) {
@@ -444,6 +447,8 @@ export async function autoDetectWorkspaceResources(): Promise<{
       q: "name = 'JALENKU INDONESIA DATABASE' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false",
       fields: 'files(id, name)',
       pageSize: 5,
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
     });
     const foundSheet = sheetRes.data.files?.[0]?.id;
     if (foundSheet) {
@@ -473,6 +478,7 @@ export async function testDriveConnection(): Promise<{
   rootFolderId?: string;
   rootFolderUrl?: string;
   googleAccountEmail?: string;
+  rawError?: unknown;
   error?: string;
 }> {
   const rootFolderId = getActiveRootFolderId();
@@ -496,17 +502,36 @@ export async function testDriveConnection(): Promise<{
       authSource: hasOAuth ? 'workspace_oauth' : hasSA ? 'service_account' : 'none',
       rootFolderId: rootFolderId || undefined,
       googleAccountEmail,
-      error: !hasOAuth && !hasSA
-        ? 'Hubungkan akun Google di menu Integrasi Sistem untuk membuat folder Drive toko otomatis.'
-        : 'Folder Google Drive JALENKU INDONESIA belum dibuat otomatis.',
+      error: !rootFolderId
+        ? 'ID Folder Google Drive belum diisi. Masukkan ID/URL Folder Drive di form atau hubungkan Google untuk membuat otomatis.'
+        : 'ID Folder Drive sudah tersimpan, tetapi belum ada izin akses Google. Klik "Sign in with Google" pada panel Integrasi (atau atur Service Account di Vercel).',
     };
   }
   try {
     const drive = getDriveClient();
     const res = await drive.files.get({
       fileId: rootFolderId,
-      fields: 'id, name, mimeType',
+      fields: 'id, name, mimeType, trashed',
+      supportsAllDrives: true,
     });
+    if (res.data.trashed) {
+      return {
+        connected: false,
+        mode: 'google_drive',
+        authSource: hasOAuth ? 'workspace_oauth' : 'service_account',
+        rootFolderId,
+        error: 'Folder Google Drive tersebut berada di Trash/Sampah. Pulihkan folder atau buat folder baru.',
+      };
+    }
+    if (res.data.mimeType !== 'application/vnd.google-apps.folder') {
+      return {
+        connected: false,
+        mode: 'google_drive',
+        authSource: hasOAuth ? 'workspace_oauth' : 'service_account',
+        rootFolderId,
+        error: 'ID yang dimasukkan bukan Folder Google Drive (melainkan file/dokumen). Tempelkan ID atau URL Folder Google Drive yang valid.',
+      };
+    }
     return {
       connected: true,
       mode: 'google_drive',
@@ -521,6 +546,7 @@ export async function testDriveConnection(): Promise<{
       mode: 'google_drive',
       authSource: hasOAuth ? 'workspace_oauth' : 'service_account',
       rootFolderId,
+      rawError: err,
       error: err instanceof Error ? err.message : 'Gagal terhubung ke Google Drive API',
     };
   }
