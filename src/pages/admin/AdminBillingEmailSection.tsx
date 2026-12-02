@@ -1,7 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, Trash2, Send, Play, Save, RefreshCw } from 'lucide-react';
+import { Plus, Trash2, Send, Play, Save, RefreshCw, Download } from 'lucide-react';
 import { apiRequest, formatDateId, formatRupiah } from '../../services/api';
 import { useToast } from '../../contexts/ToastContext';
+import {
+  downloadExcelWorkbook,
+  getWibFileDate,
+  getWibStampLabel,
+} from '../../utils/excelExport';
 import type {
   BillingRecord,
   BillingScheduleRule,
@@ -81,6 +86,56 @@ export function AdminBillingEmailSection({
   };
 
   if (tab === 'billing') {
+    const exportBillingExcel = async () => {
+      await downloadExcelWorkbook({
+        fileName: `tagihan-jalenku-${getWibFileDate()}.xlsx`,
+        sheets: [
+          {
+            sheetName: 'Daftar Tagihan',
+            title: 'JALENKU INDONESIA — TAGIHAN & JATUH TEMPO PELANGGAN',
+            subtitle: `Diekspor pada ${getWibStampLabel()} · Total Tagihan: ${bills.length}`,
+            columns: [
+              { header: 'Nomor Tagihan', key: 'id', width: 20 },
+              { header: 'Nama Pelanggan', key: 'pelanggan', width: 24 },
+              { header: 'Email', key: 'email', width: 28 },
+              { header: 'Nama Tagihan', key: 'namaTagihan', width: 28 },
+              { header: 'Nominal', key: 'nominal', type: 'currency', width: 18 },
+              { header: 'Tanggal Dibuat', key: 'dibuat', width: 18 },
+              { header: 'Jatuh Tempo', key: 'jatuhTempo', width: 16, align: 'center' },
+              { header: 'Status', key: 'status', width: 20, align: 'center' },
+              { header: 'Tanggal Bayar', key: 'dibayar', width: 18 },
+              { header: 'Keterangan', key: 'keterangan', width: 28 },
+            ],
+            rows: bills.map((b) => ({
+              id: b.billing_id,
+              pelanggan: b.nama_pelanggan,
+              email: b.email,
+              namaTagihan: b.nama_tagihan,
+              nominal: b.jumlah_tagihan,
+              dibuat: b.tanggal_dibuat ? formatDateId(b.tanggal_dibuat) : '-',
+              jatuhTempo: b.tanggal_jatuh_tempo,
+              status: b.status_tagihan,
+              dibayar: b.tanggal_pembayaran ? formatDateId(b.tanggal_pembayaran) : '-',
+              keterangan: b.keterangan || '-',
+            })),
+            totalsRow: {
+              id: 'TOTAL',
+              pelanggan: `${bills.length} tagihan`,
+              email: '',
+              namaTagihan: '',
+              nominal: bills.reduce((sum, b) => sum + Number(b.jumlah_tagihan || 0), 0),
+              dibuat: '',
+              jatuhTempo: '',
+              status: '',
+              dibayar: '',
+              keterangan: '',
+            },
+          },
+        ],
+      });
+      showToast('File Excel Tagihan (.xlsx) berhasil diunduh.', 'success');
+    };
+
     return (
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -91,6 +146,14 @@ export function AdminBillingEmailSection({
             <p className="text-xs text-slate-500">Buat tagihan manual atau otomatis dari langganan aktif.</p>
           </div>
           <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => void exportBillingExcel()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm"
+            >
+              <Download className="w-4 h-4" />
+              Unduh Excel (.xlsx)
+            </button>
             <button
               onClick={async () => {
                 const res = await apiRequest<{ createdCount: number }>('/api/admin/billing/generate-from-subs', {
@@ -481,19 +544,61 @@ export function AdminBillingEmailSection({
   }
 
   if (tab === 'email-logs') {
+    const exportEmailLogsExcel = async () => {
+      await downloadExcelWorkbook({
+        fileName: `riwayat-email-jalenku-${getWibFileDate()}.xlsx`,
+        sheets: [
+          {
+            sheetName: 'Riwayat Email',
+            title: 'JALENKU INDONESIA — RIWAYAT PENGIRIMAN EMAIL GAS',
+            subtitle: `Diekspor pada ${getWibStampLabel()} · Total Catatan: ${emailLogs.length}`,
+            columns: [
+              { header: 'ID Email', key: 'id', width: 18 },
+              { header: 'Waktu Kirim', key: 'waktu', width: 22 },
+              { header: 'Penerima', key: 'penerima', width: 28 },
+              { header: 'Tipe Penerima', key: 'tipePenerima', width: 16, align: 'center' },
+              { header: 'Jenis Email', key: 'jenis', width: 22 },
+              { header: 'Subjek', key: 'subjek', width: 38 },
+              { header: 'Status', key: 'status', width: 16, align: 'center' },
+            ],
+            rows: emailLogs.map((l) => ({
+              id: l.email_id,
+              waktu: formatDateId(l.sent_at),
+              penerima: l.recipient,
+              tipePenerima: l.recipient_type,
+              jenis: l.email_type,
+              subjek: l.subject,
+              status: l.status,
+            })),
+          },
+        ],
+      });
+      showToast('File Excel Riwayat Email (.xlsx) berhasil diunduh.', 'success');
+    };
+
     return (
       <div className="space-y-6">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">
             Riwayat & Antrean Email GAS
           </h2>
-          <button
-            onClick={loadData}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Refresh
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void exportEmailLogsExcel()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm"
+            >
+              <Download className="w-4 h-4" />
+              Unduh Excel (.xlsx)
+            </button>
+            <button
+              onClick={loadData}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Refresh
+            </button>
+          </div>
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">

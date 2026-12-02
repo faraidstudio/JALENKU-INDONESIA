@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, Trash2, Edit2, Save } from 'lucide-react';
+import { Plus, Trash2, Edit2, Save, Download } from 'lucide-react';
 import { apiRequest, formatRupiah } from '../../services/api';
 import { useToast } from '../../contexts/ToastContext';
+import { downloadExcelWorkbook, getWibFileDate, getWibStampLabel } from '../../utils/excelExport';
 import type { CategoryRecord, CheckoutFormType, DigitalStockRecord, ProductRecord, ProductVariation } from '../../types';
 import {
   CHECKOUT_FORM_OPTIONS,
@@ -448,34 +449,75 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
     );
   }
 
+  const exportProductsExcel = async () => {
+    const categoryNameMap = new Map(categories.map((c) => [c.kategori_id, c.nama_kategori]));
+    await downloadExcelWorkbook({
+      fileName: `katalog-produk-jalenku-${getWibFileDate()}.xlsx`,
+      sheets: [
+        {
+          sheetName: 'Katalog Produk',
+          title: 'DAFTAR KATALOG PRODUK DIGITAL — JALENKU INDONESIA',
+          subtitle: `Total Produk: ${products.length} · Dicetak: ${getWibStampLabel()}`,
+          columns: [
+            { header: 'ID Produk', key: 'product_id', width: 18, type: 'text' },
+            { header: 'Nama Produk', key: 'nama_produk', width: 36, type: 'text' },
+            { header: 'Kategori', key: 'kategori', width: 22, type: 'text' },
+            { header: 'Tipe', key: 'tipe_produk', width: 14, type: 'text', align: 'center' },
+            { header: 'Pengiriman', key: 'sistem_pengiriman', width: 14, type: 'text', align: 'center' },
+            { header: 'Harga Normal', key: 'harga_normal', width: 18, type: 'currency' },
+            { header: 'Harga Jual', key: 'harga_jual', width: 18, type: 'currency' },
+            { header: 'Harga Promo', key: 'harga_promo', width: 18, type: 'currency' },
+            { header: 'Stok', key: 'stok', width: 12, type: 'number' },
+            { header: 'Status', key: 'status', width: 12, type: 'text', align: 'center' },
+          ],
+          rows: products.map((p) => ({
+            ...p,
+            kategori: categoryNameMap.get(p.kategori_id) || p.kategori_id,
+          })),
+        },
+      ],
+    });
+    showToast('Data produk Excel (.xlsx) berhasil diunduh.', 'success');
+  };
+
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">Katalog Produk Digital</h2>
-        <button
-          onClick={() =>
-            setEditingProd({
-              nama_produk: '',
-              kategori_id: categories[0]?.kategori_id || 'CAT-01',
-              deskripsi: '',
-              gambar: '/src/assets/images/cat_software_cloud_1795968734635.jpg',
-              harga_normal: 100000,
-              harga_jual: 85000,
-              harga_promo: 0,
-              tipe_produk: 'OTOMATIS',
-              sistem_pengiriman: 'OTOMATIS',
-              masa_aktif: 0,
-              stok: 50,
-              status: 'AKTIF',
-              produk_unggulan: true,
-              poin_reward: 50,
-            })
-          }
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-700 text-white text-xs font-semibold"
-        >
-          <Plus className="w-4 h-4" />
-          Tambah Produk
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void exportProductsExcel()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-100"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Unduh Excel (.xlsx)
+          </button>
+          <button
+            onClick={() =>
+              setEditingProd({
+                nama_produk: '',
+                kategori_id: categories[0]?.kategori_id || 'CAT-01',
+                deskripsi: '',
+                gambar: '/src/assets/images/cat_software_cloud_1795968734635.jpg',
+                harga_normal: 100000,
+                harga_jual: 85000,
+                harga_promo: 0,
+                tipe_produk: 'OTOMATIS',
+                sistem_pengiriman: 'OTOMATIS',
+                masa_aktif: 0,
+                stok: 50,
+                status: 'AKTIF',
+                produk_unggulan: true,
+                poin_reward: 50,
+              })
+            }
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-700 text-white text-xs font-semibold"
+          >
+            <Plus className="w-4 h-4" />
+            Tambah Produk
+          </button>
+        </div>
       </div>
 
       {editingProd && (

@@ -13,6 +13,7 @@ import {
 import { Download, RefreshCw } from 'lucide-react';
 import { apiRequest, formatRupiah } from '../../services/api';
 import { useToast } from '../../contexts/ToastContext';
+import { downloadExcelWorkbook, getWibFileDate, getWibStampLabel } from '../../utils/excelExport';
 
 interface AdminStatsResponse {
   kpis: {
@@ -67,32 +68,126 @@ export function AdminOverviewSection({ mode }: { mode: 'overview' | 'reports' })
     loadStats();
   }, [loadStats]);
 
-  const exportCsv = () => {
-    if (!data) return;
-    const rows = [
-      ['Metrik', 'Nilai'],
-      ['Total Pendapatan', String(data.kpis.totalPendapatan)],
-      ['Pendapatan Hari Ini', String(data.kpis.pendapatanHariIni)],
-      ['Pendapatan Bulan Ini', String(data.kpis.pendapatanBulanIni)],
-      ['Total Transaksi', String(data.kpis.totalTransaksi)],
-      ['Transaksi Berhasil', String(data.kpis.transaksiBerhasil)],
-      ['Transaksi Pending', String(data.kpis.transaksiPending)],
-      ['Total Pelanggan', String(data.kpis.totalPelanggan)],
-      ['Langganan Aktif', String(data.kpis.langgananAktif)],
-      ['Tagihan Belum Dibayar', String(data.kpis.tagihanBelumDibayar)],
-      ['Tagihan Terlambat', String(data.kpis.tagihanTerlambat)],
-      ['Tagihan Lunas', String(data.kpis.totalTagihanLunas)],
-      ['Email Terkirim', String(data.kpis.emailTerkirim)],
-      ['Email Gagal', String(data.kpis.emailGagal)],
-    ];
-    const csv = rows.map((r) => r.join(',')).join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `laporan-jalenku-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const [exporting, setExporting] = useState(false);
+
+  const exportExcel = async () => {
+    if (!data || exporting) return;
+    setExporting(true);
+    try {
+      const periodLabel =
+        startDate || endDate
+          ? `${startDate || 'Awal'} s/d ${endDate || 'Sekarang'}`
+          : 'Semua Waktu';
+      const subtitle = `Periode: ${periodLabel} · Dicetak: ${getWibStampLabel()}`;
+
+      const kpiRows = [
+        { metrik: 'Total Pendapatan', nilai: data.kpis.totalPendapatan },
+        { metrik: 'Pendapatan Hari Ini', nilai: data.kpis.pendapatanHariIni },
+        { metrik: 'Pendapatan Bulan Ini', nilai: data.kpis.pendapatanBulanIni },
+        { metrik: 'Total Transaksi', nilai: data.kpis.totalTransaksi },
+        { metrik: 'Transaksi Berhasil', nilai: data.kpis.transaksiBerhasil },
+        { metrik: 'Transaksi Pending', nilai: data.kpis.transaksiPending },
+        { metrik: 'Total Pelanggan', nilai: data.kpis.totalPelanggan },
+        { metrik: 'Produk Aktif', nilai: data.kpis.produkAktif },
+        { metrik: 'Langganan Aktif', nilai: data.kpis.langgananAktif },
+        { metrik: 'Langganan Akan Berakhir', nilai: data.kpis.langgananAkanBerakhir },
+        { metrik: 'Tagihan Belum Dibayar', nilai: data.kpis.tagihanBelumDibayar },
+        { metrik: 'Tagihan Terlambat', nilai: data.kpis.tagihanTerlambat },
+        { metrik: 'Total Tagihan Lunas', nilai: data.kpis.totalTagihanLunas },
+        { metrik: 'Email Terkirim', nilai: data.kpis.emailTerkirim },
+        { metrik: 'Email Gagal', nilai: data.kpis.emailGagal },
+      ];
+
+      const totalDailyRevenue = data.charts.dailyRevenue.reduce((s, r) => s + Number(r.revenue || 0), 0);
+      const totalDailyOrders = data.charts.dailyRevenue.reduce((s, r) => s + Number(r.orders || 0), 0);
+      const totalProdQty = data.charts.topProducts.reduce((s, r) => s + Number(r.qty || 0), 0);
+      const totalProdRev = data.charts.topProducts.reduce((s, r) => s + Number(r.revenue || 0), 0);
+      const totalCatQty = data.charts.topCategories.reduce((s, r) => s + Number(r.qty || 0), 0);
+      const totalCatRev = data.charts.topCategories.reduce((s, r) => s + Number(r.revenue || 0), 0);
+
+      await downloadExcelWorkbook({
+        fileName: `laporan-jalenku-${getWibFileDate()}.xlsx`,
+        sheets: [
+          {
+            sheetName: 'Ringkasan KPI',
+            title: 'LAPORAN KINERJA TOKO — JALENKU INDONESIA',
+            subtitle,
+            columns: [
+              { header: 'Indikator / Metrik Kinerja', key: 'metrik', width: 34, type: 'text' },
+              { header: 'Nilai', key: 'nilai', width: 22, type: 'number', align: 'right' },
+            ],
+            rows: kpiRows,
+            rowValueTypes: ['currency', 'currency', 'currency'],
+          },
+          {
+            sheetName: 'Pendapatan Harian',
+            title: 'REKAP PENDAPATAN & ORDER HARIAN — JALENKU INDONESIA',
+            subtitle,
+            columns: [
+              { header: 'Tanggal', key: 'date', width: 18, type: 'text' },
+              { header: 'Jumlah Order', key: 'orders', width: 18, type: 'number' },
+              { header: 'Pendapatan (Rp)', key: 'revenue', width: 24, type: 'currency' },
+            ],
+            rows: data.charts.dailyRevenue,
+            totalsRow:
+              data.charts.dailyRevenue.length > 0
+                ? { date: 'TOTAL', orders: totalDailyOrders, revenue: totalDailyRevenue }
+                : undefined,
+          },
+          {
+            sheetName: 'Produk Terlaris',
+            title: 'LAPORAN PRODUK TERLARIS — JALENKU INDONESIA',
+            subtitle,
+            columns: [
+              { header: 'Peringkat', key: 'no', width: 12, type: 'number', align: 'center' },
+              { header: 'Nama Produk', key: 'name', width: 40, type: 'text' },
+              { header: 'Jumlah Terjual', key: 'qty', width: 18, type: 'number' },
+              { header: 'Total Pendapatan (Rp)', key: 'revenue', width: 24, type: 'currency' },
+            ],
+            rows: data.charts.topProducts.map((p, idx) => ({ no: idx + 1, ...p })),
+            totalsRow:
+              data.charts.topProducts.length > 0
+                ? { no: '', name: 'TOTAL', qty: totalProdQty, revenue: totalProdRev }
+                : undefined,
+          },
+          {
+            sheetName: 'Kategori Terlaris',
+            title: 'LAPORAN KATEGORI TERLARIS — JALENKU INDONESIA',
+            subtitle,
+            columns: [
+              { header: 'Peringkat', key: 'no', width: 12, type: 'number', align: 'center' },
+              { header: 'Nama Kategori', key: 'name', width: 32, type: 'text' },
+              { header: 'Jumlah Terjual', key: 'qty', width: 18, type: 'number' },
+              { header: 'Total Pendapatan (Rp)', key: 'revenue', width: 24, type: 'currency' },
+            ],
+            rows: data.charts.topCategories.map((c, idx) => ({ no: idx + 1, ...c })),
+            totalsRow:
+              data.charts.topCategories.length > 0
+                ? { no: '', name: 'TOTAL', qty: totalCatQty, revenue: totalCatRev }
+                : undefined,
+          },
+          {
+            sheetName: 'Tagihan & Email',
+            title: 'STATISTIK STATUS TAGIHAN & EMAIL — JALENKU INDONESIA',
+            subtitle,
+            columns: [
+              { header: 'Jenis Statistik', key: 'group', width: 22, type: 'text' },
+              { header: 'Status', key: 'status', width: 24, type: 'text' },
+              { header: 'Jumlah', key: 'count', width: 16, type: 'number' },
+            ],
+            rows: [
+              ...data.charts.billingStats.map((b) => ({ group: 'Tagihan', ...b })),
+              ...data.charts.emailStats.map((e) => ({ group: 'Pengiriman Email', ...e })),
+            ],
+          },
+        ],
+      });
+      showToast('Laporan Excel (.xlsx) berhasil diunduh.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal membuat file Excel', 'error');
+    } finally {
+      setExporting(false);
+    }
   };
 
   if (loading || !data) {
@@ -158,11 +253,12 @@ export function AdminOverviewSection({ mode }: { mode: 'overview' | 'reports' })
             Muat Ulang
           </button>
           <button
-            onClick={exportCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800"
+            onClick={() => void exportExcel()}
+            disabled={exporting}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-60"
           >
             <Download className="w-3.5 h-3.5" />
-            Unduh CSV
+            {exporting ? 'Menyiapkan...' : 'Unduh Excel (.xlsx)'}
           </button>
         </div>
       </div>

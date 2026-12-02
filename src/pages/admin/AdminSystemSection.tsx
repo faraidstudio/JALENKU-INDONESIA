@@ -36,6 +36,11 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { StoreLogo } from '../../components/StoreLogo';
 import { GoogleWorkspaceButton } from '../../components/GoogleWorkspaceButton';
+import {
+  downloadExcelWorkbook,
+  getWibFileDate,
+  getWibStampLabel,
+} from '../../utils/excelExport';
 import type { AdminLogRecord, PointRecord, VoucherRecord } from '../../types';
 
 interface DriveFileItem {
@@ -639,9 +644,60 @@ export function AdminSystemSection({
   ) : null;
 
   if (tab === 'points') {
+    const exportPointsExcel = async () => {
+      await downloadExcelWorkbook({
+        fileName: `riwayat-poin-jalenku-${getWibFileDate()}.xlsx`,
+        sheets: [
+          {
+            sheetName: 'Riwayat Poin',
+            title: 'JALENKU INDONESIA — RIWAYAT MUTASI POIN LOYALITAS',
+            subtitle: `Diekspor pada ${getWibStampLabel()} · Total Catatan: ${points.length}`,
+            columns: [
+              { header: 'ID Poin', key: 'id', width: 18 },
+              { header: 'Tanggal', key: 'tanggal', width: 22 },
+              { header: 'User ID', key: 'userId', width: 24 },
+              { header: 'Tipe', key: 'tipe', width: 16, align: 'center' },
+              { header: 'Keterangan', key: 'keterangan', width: 38 },
+              { header: 'Order Terkait', key: 'orderId', width: 22 },
+              { header: 'Jumlah Poin', key: 'jumlah', type: 'number', width: 15 },
+            ],
+            rows: points.map((p) => ({
+              id: p.point_id,
+              tanggal: formatDateId(p.tanggal),
+              userId: p.user_id,
+              tipe: p.tipe,
+              keterangan: p.keterangan,
+              orderId: p.order_id || '-',
+              jumlah: p.jumlah_poin,
+            })),
+            totalsRow: {
+              id: 'TOTAL',
+              tanggal: `${points.length} mutasi`,
+              userId: '',
+              tipe: '',
+              keterangan: '',
+              orderId: '',
+              jumlah: points.reduce((sum, p) => sum + Number(p.jumlah_poin || 0), 0),
+            },
+          },
+        ],
+      });
+      showToast('File Excel Riwayat Poin (.xlsx) berhasil diunduh.', 'success');
+    };
+
     return (
       <div className="space-y-6">
-        <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">Aturan & Riwayat Poin Loyalitas</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">Aturan & Riwayat Poin Loyalitas</h2>
+          <button
+            type="button"
+            onClick={() => void exportPointsExcel()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm"
+          >
+            <Download className="w-4 h-4" />
+            Unduh Excel (.xlsx)
+          </button>
+        </div>
 
         <form onSubmit={handleSaveSettings} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -734,9 +790,61 @@ export function AdminSystemSection({
   }
 
   if (tab === 'vouchers') {
+    const exportVouchersExcel = async () => {
+      await downloadExcelWorkbook({
+        fileName: `daftar-voucher-jalenku-${getWibFileDate()}.xlsx`,
+        sheets: [
+          {
+            sheetName: 'Voucher',
+            title: 'JALENKU INDONESIA — DAFTAR VOUCHER & PENUKARAN POIN',
+            subtitle: `Diekspor pada ${getWibStampLabel()} · Total Voucher: ${vouchers.length}`,
+            columns: [
+              { header: 'ID Voucher', key: 'id', width: 18 },
+              { header: 'Kode Voucher', key: 'kode', width: 18 },
+              { header: 'Nama Voucher', key: 'nama', width: 28 },
+              { header: 'Jenis Diskon', key: 'jenis', width: 16, align: 'center' },
+              { header: 'Nilai Diskon', key: 'nilai', type: 'number', width: 16 },
+              { header: 'Min. Belanja', key: 'minBelanja', type: 'currency', width: 18 },
+              { header: 'Maks. Diskon', key: 'maksDiskon', type: 'currency', width: 18 },
+              { header: 'Biaya Poin', key: 'biayaPoin', type: 'number', width: 14 },
+              { header: 'Kuota Terpakai', key: 'terpakai', type: 'number', width: 15 },
+              { header: 'Total Kuota', key: 'kuota', type: 'number', width: 14 },
+              { header: 'Masa Berlaku', key: 'berlaku', width: 16, align: 'center' },
+              { header: 'Status', key: 'status', width: 14, align: 'center' },
+            ],
+            rows: vouchers.map((v) => ({
+              id: v.voucher_id,
+              kode: v.kode_voucher,
+              nama: v.nama_voucher,
+              jenis: v.jenis_diskon,
+              nilai: v.nilai_diskon,
+              minBelanja: v.minimal_pembelian,
+              maksDiskon: v.maksimal_diskon,
+              biayaPoin: v.biaya_poin,
+              terpakai: v.kuota_terpakai,
+              kuota: v.kuota,
+              berlaku: v.masa_berlaku,
+              status: v.status,
+            })),
+          },
+        ],
+      });
+      showToast('File Excel Daftar Voucher (.xlsx) berhasil diunduh.', 'success');
+    };
+
     return (
       <div className="space-y-6">
-        <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">Manajemen Voucher & Penukaran Poin</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">Manajemen Voucher & Penukaran Poin</h2>
+          <button
+            type="button"
+            onClick={() => void exportVouchersExcel()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm"
+          >
+            <Download className="w-4 h-4" />
+            Unduh Excel (.xlsx)
+          </button>
+        </div>
         <form
           onSubmit={async (e) => {
             e.preventDefault();
@@ -1135,7 +1243,7 @@ export function AdminSystemSection({
           ? integ?.midtransIsProduction
             ? 'Mode Production (Live) Aktif'
             : 'Mode Sandbox (Uji Coba) Aktif'
-          : 'Mode Sandbox Preview — atur key di menu 22. Pengaturan Aplikasi',
+          : 'Mode Sandbox Preview — atur key di menu Pengaturan Aplikasi',
       },
       {
         name: 'Google Apps Script Email & Scheduler (WIB)',
@@ -1726,9 +1834,47 @@ export function AdminSystemSection({
   }
 
   if (tab === 'logs') {
+    const exportLogsExcel = async () => {
+      await downloadExcelWorkbook({
+        fileName: `log-aktivitas-admin-${getWibFileDate()}.xlsx`,
+        sheets: [
+          {
+            sheetName: 'Log Aktivitas',
+            title: 'JALENKU INDONESIA — LOG AKTIVITAS ADMIN (AUDIT TRAIL)',
+            subtitle: `Diekspor pada ${getWibStampLabel()} · Total Log: ${logs.length}`,
+            columns: [
+              { header: 'ID Log', key: 'id', width: 18 },
+              { header: 'Waktu', key: 'waktu', width: 22 },
+              { header: 'Admin UID', key: 'uid', width: 24 },
+              { header: 'Aktivitas', key: 'aktivitas', width: 28 },
+              { header: 'Detail', key: 'detail', width: 46 },
+            ],
+            rows: logs.map((l) => ({
+              id: l.log_id,
+              waktu: formatDateId(l.waktu),
+              uid: l.admin_uid,
+              aktivitas: l.aktivitas,
+              detail: l.detail,
+            })),
+          },
+        ],
+      });
+      showToast('File Excel Log Aktivitas (.xlsx) berhasil diunduh.', 'success');
+    };
+
     return (
       <div className="space-y-6">
-        <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">Log Aktivitas Admin (Audit Trail)</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">Log Aktivitas Admin (Audit Trail)</h2>
+          <button
+            type="button"
+            onClick={() => void exportLogsExcel()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm"
+          >
+            <Download className="w-4 h-4" />
+            Unduh Excel (.xlsx)
+          </button>
+        </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>

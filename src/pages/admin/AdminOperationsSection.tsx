@@ -10,9 +10,15 @@ import {
   AlertTriangle,
   ShieldCheck,
   FileText,
+  Download,
 } from 'lucide-react';
 import { apiRequest, formatDateId, formatRupiah } from '../../services/api';
 import { useToast } from '../../contexts/ToastContext';
+import {
+  downloadExcelWorkbook,
+  getWibFileDate,
+  getWibStampLabel,
+} from '../../utils/excelExport';
 import type { OrderItemRecord, OrderRecord, SubscriptionRecord, UserRecord } from '../../types';
 
 interface AdminOrder extends OrderRecord {
@@ -154,19 +160,82 @@ export function AdminOperationsSection({
         c.nama.toLowerCase().includes(search.toLowerCase()) ||
         c.email.toLowerCase().includes(search.toLowerCase())
     );
+    const exportCustomersExcel = async () => {
+      await downloadExcelWorkbook({
+        fileName: `pelanggan-jalenku-${getWibFileDate()}.xlsx`,
+        sheets: [
+          {
+            sheetName: 'Pelanggan',
+            title: 'JALENKU INDONESIA — DATA PELANGGAN',
+            subtitle: `Diekspor pada ${getWibStampLabel()} · Total Ditampilkan: ${filtered.length} pelanggan`,
+            columns: [
+              { header: 'User ID', key: 'id', width: 22 },
+              { header: 'Nama Pelanggan', key: 'nama', width: 26 },
+              { header: 'Email', key: 'email', width: 30 },
+              { header: 'WhatsApp', key: 'whatsapp', width: 18 },
+              { header: 'Role', key: 'role', width: 12, align: 'center' },
+              { header: 'Total Order', key: 'orders', type: 'number', width: 14 },
+              { header: 'Langganan', key: 'subs', type: 'number', width: 14 },
+              { header: 'Tagihan', key: 'bills', type: 'number', width: 14 },
+              { header: 'Total Poin', key: 'poin', type: 'number', width: 14 },
+              { header: 'Status', key: 'status', width: 14, align: 'center' },
+              { header: 'Tanggal Daftar', key: 'daftar', width: 20 },
+            ],
+            rows: filtered.map((c) => ({
+              id: c.user_id,
+              nama: c.nama,
+              email: c.email,
+              whatsapp: c.whatsapp || '-',
+              role: c.role,
+              orders: c.ordersCount,
+              subs: c.subscriptionsCount,
+              bills: c.billsCount,
+              poin: c.total_poin,
+              status: c.status,
+              daftar: formatDateId(c.tanggal_daftar),
+            })),
+            totalsRow: {
+              id: 'TOTAL',
+              nama: `${filtered.length} pelanggan`,
+              email: '',
+              whatsapp: '',
+              role: '',
+              orders: filtered.reduce((s, c) => s + Number(c.ordersCount || 0), 0),
+              subs: filtered.reduce((s, c) => s + Number(c.subscriptionsCount || 0), 0),
+              bills: filtered.reduce((s, c) => s + Number(c.billsCount || 0), 0),
+              poin: filtered.reduce((s, c) => s + Number(c.total_poin || 0), 0),
+              status: '',
+              daftar: '',
+            },
+          },
+        ],
+      });
+      showToast('File Excel Pelanggan (.xlsx) berhasil diunduh.', 'success');
+    };
+
     return (
       <div className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h2 className="text-lg font-bold text-[#041954] dark:text-white font-display">Manajemen Pelanggan</h2>
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Cari nama atau email..."
-              className="pl-9 pr-4 py-2 text-xs rounded-xl border border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#091536]"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Cari nama atau email..."
+                className="pl-9 pr-4 py-2 text-xs rounded-xl border border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#091536]"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => void exportCustomersExcel()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm"
+            >
+              <Download className="w-4 h-4" />
+              Unduh Excel (.xlsx)
+            </button>
           </div>
         </div>
 
@@ -341,11 +410,70 @@ export function AdminOperationsSection({
   }
 
   if (tab === 'subscriptions' || tab === 'renewals') {
+    const exportSubscriptionsExcel = async () => {
+      const titleText =
+        tab === 'renewals' ? 'RIWAYAT PERPANJANGAN LANGGANAN' : 'DATA LANGGANAN PELANGGAN';
+      await downloadExcelWorkbook({
+        fileName: `${tab === 'renewals' ? 'perpanjangan-langganan' : 'langganan'}-jalenku-${getWibFileDate()}.xlsx`,
+        sheets: [
+          {
+            sheetName: tab === 'renewals' ? 'Perpanjangan' : 'Langganan',
+            title: `JALENKU INDONESIA — ${titleText}`,
+            subtitle: `Diekspor pada ${getWibStampLabel()} · Total Data: ${subscriptions.length}`,
+            columns: [
+              { header: 'ID Langganan', key: 'id', width: 20 },
+              { header: 'User ID', key: 'userId', width: 22 },
+              { header: 'Produk', key: 'produk', width: 28 },
+              { header: 'Periode (Hari)', key: 'periode', type: 'number', width: 15 },
+              { header: 'Tanggal Mulai', key: 'mulai', width: 16, align: 'center' },
+              { header: 'Tanggal Berakhir', key: 'berakhir', width: 16, align: 'center' },
+              { header: 'Order Terkait', key: 'orderId', width: 20 },
+              { header: 'Harga Perpanjangan', key: 'harga', type: 'currency', width: 20 },
+              { header: 'Status', key: 'status', width: 16, align: 'center' },
+            ],
+            rows: subscriptions.map((s) => ({
+              id: s.subscription_id,
+              userId: s.user_id,
+              produk: s.nama_produk,
+              periode: s.periode,
+              mulai: s.tanggal_mulai,
+              berakhir: s.tanggal_berakhir,
+              orderId: s.order_id || '-',
+              harga: s.harga_perpanjangan,
+              status: s.status_langganan,
+            })),
+            totalsRow: {
+              id: 'TOTAL',
+              userId: '',
+              produk: `${subscriptions.length} langganan`,
+              periode: '',
+              mulai: '',
+              berakhir: '',
+              orderId: '',
+              harga: subscriptions.reduce((s, item) => s + Number(item.harga_perpanjangan || 0), 0),
+              status: '',
+            },
+          },
+        ],
+      });
+      showToast('File Excel Langganan (.xlsx) berhasil diunduh.', 'success');
+    };
+
     return (
       <div className="space-y-6">
-        <h2 className="text-lg font-bold text-[#041954] dark:text-white font-display">
-          {tab === 'renewals' ? 'Riwayat Perpanjangan Langganan' : 'Manajemen Langganan Pelanggan'}
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-bold text-[#041954] dark:text-white font-display">
+            {tab === 'renewals' ? 'Riwayat Perpanjangan Langganan' : 'Manajemen Langganan Pelanggan'}
+          </h2>
+          <button
+            type="button"
+            onClick={() => void exportSubscriptionsExcel()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm"
+          >
+            <Download className="w-4 h-4" />
+            Unduh Excel (.xlsx)
+          </button>
+        </div>
         <div className="bg-white dark:bg-[#091536] border border-slate-200 dark:border-blue-900/60 rounded-xl overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
@@ -403,27 +531,102 @@ export function AdminOperationsSection({
     return true;
   });
 
+  const orderTabTitle =
+    tab === 'orders-pending'
+      ? 'Transaksi Pending'
+      : tab === 'orders-success'
+      ? 'Transaksi Berhasil'
+      : tab === 'orders-processing'
+      ? 'Pesanan Membutuhkan Proses Manual'
+      : 'Semua Transaksi';
+
+  const exportOrdersExcel = async () => {
+    await downloadExcelWorkbook({
+      fileName: `${tab}-jalenku-${getWibFileDate()}.xlsx`,
+      sheets: [
+        {
+          sheetName: 'Data Transaksi',
+          title: `JALENKU INDONESIA — ${orderTabTitle.toUpperCase()}`,
+          subtitle: `Diekspor pada ${getWibStampLabel()} · Jumlah Transaksi: ${filteredOrders.length}`,
+          columns: [
+            { header: 'Order ID', key: 'orderId', width: 22 },
+            { header: 'Tanggal Order', key: 'tanggal', width: 20 },
+            { header: 'Nama Pelanggan', key: 'pelanggan', width: 24 },
+            { header: 'Email', key: 'email', width: 28 },
+            { header: 'WhatsApp', key: 'whatsapp', width: 17 },
+            { header: 'Produk Dibeli', key: 'produk', width: 34 },
+            { header: 'Subtotal', key: 'subtotal', type: 'currency', width: 17 },
+            { header: 'Diskon', key: 'diskon', type: 'currency', width: 16 },
+            { header: 'Poin Dipakai', key: 'poin', type: 'number', width: 14 },
+            { header: 'Total Bayar', key: 'total', type: 'currency', width: 18 },
+            { header: 'Metode Bayar', key: 'metode', width: 16 },
+            { header: 'Status Pembayaran', key: 'payStatus', width: 18, align: 'center' },
+            { header: 'Status Proses', key: 'fulfillStatus', width: 18, align: 'center' },
+            { header: 'Catatan', key: 'catatan', width: 30 },
+          ],
+          rows: filteredOrders.map((o) => ({
+            orderId: o.order_id,
+            tanggal: formatDateId(o.tanggal_order),
+            pelanggan: o.nama_pelanggan,
+            email: o.email,
+            whatsapp: o.whatsapp || '-',
+            produk: o.items.map((i) => `${i.nama_produk}${i.variasi ? ` (${i.variasi})` : ''} x${i.jumlah}`).join(', ') || '-',
+            subtotal: o.subtotal,
+            diskon: Number(o.diskon || 0),
+            poin: Number(o.poin_digunakan || 0),
+            total: o.total_bayar,
+            metode: o.payment_method || '-',
+            payStatus: o.payment_status,
+            fulfillStatus: o.fulfillment_status,
+            catatan: o.catatan || '-',
+          })),
+          totalsRow: {
+            orderId: 'TOTAL',
+            tanggal: `${filteredOrders.length} transaksi`,
+            pelanggan: '',
+            email: '',
+            whatsapp: '',
+            produk: '',
+            subtotal: filteredOrders.reduce((s, o) => s + Number(o.subtotal || 0), 0),
+            diskon: filteredOrders.reduce((s, o) => s + Number(o.diskon || 0), 0),
+            poin: filteredOrders.reduce((s, o) => s + Number(o.poin_digunakan || 0), 0),
+            total: filteredOrders.reduce((s, o) => s + Number(o.total_bayar || 0), 0),
+            metode: '',
+            payStatus: '',
+            fulfillStatus: '',
+            catatan: '',
+          },
+        },
+      ],
+    });
+    showToast(`File Excel ${orderTabTitle} (.xlsx) berhasil diunduh.`, 'success');
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <h2 className="text-lg font-bold text-[#041954] dark:text-white font-display">
-          {tab === 'orders-pending'
-            ? 'Transaksi Pending'
-            : tab === 'orders-success'
-            ? 'Transaksi Berhasil'
-            : tab === 'orders-processing'
-            ? 'Pesanan Membutuhkan Proses Manual'
-            : 'Semua Transaksi'}
+          {orderTabTitle}
         </h2>
-        <div className="relative">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari order ID atau pelanggan..."
-            className="pl-9 pr-4 py-2 text-xs rounded-xl border border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#091536]"
-          />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Cari order ID atau pelanggan..."
+              className="pl-9 pr-4 py-2 text-xs rounded-xl border border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#091536]"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => void exportOrdersExcel()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm"
+          >
+            <Download className="w-4 h-4" />
+            Unduh Excel (.xlsx)
+          </button>
         </div>
       </div>
 
