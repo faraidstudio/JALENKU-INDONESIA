@@ -10,19 +10,12 @@ import {
 } from 'firebase/auth';
 import {
   apiRequest,
-  getWorkspaceAccessToken,
   setAuthToken,
   setTokenRefresher,
-  setWorkspaceAccessToken,
   setWorkspaceResourceHints,
 } from '../services/api';
 import { useToast } from './ToastContext';
 import type { PublicAppConfig, UserRecord } from '../types';
-
-export const SCOPES = [
-  'https://www.googleapis.com/auth/spreadsheets',
-  'https://www.googleapis.com/auth/drive',
-];
 
 interface AuthContextValue {
   user: UserRecord | null;
@@ -30,14 +23,10 @@ interface AuthContextValue {
   loading: boolean;
   authBusy: boolean;
   authModalOpen: boolean;
-  workspaceConnected: boolean;
-  workspaceUserEmail: string | null;
   openAuthModal: () => void;
   closeAuthModal: () => void;
   quickLogin: () => Promise<void>;
   signInWithGoogle: () => Promise<void>;
-  connectGoogleWorkspace: () => Promise<string>;
-  disconnectGoogleWorkspace: () => void;
   previewCustomerLogin: (payload: { nama: string; email: string; whatsapp: string }) => Promise<void>;
   previewAdminLogin: (password: string) => Promise<void>;
   claimFirstAdmin: (payload: { nama: string; email: string; password: string }) => Promise<void>;
@@ -52,14 +41,10 @@ const AuthContext = createContext<AuthContextValue>({
   loading: true,
   authBusy: false,
   authModalOpen: false,
-  workspaceConnected: false,
-  workspaceUserEmail: null,
   openAuthModal: () => {},
   closeAuthModal: () => {},
   quickLogin: async () => {},
   signInWithGoogle: async () => {},
-  connectGoogleWorkspace: async () => '',
-  disconnectGoogleWorkspace: () => {},
   previewCustomerLogin: async () => {},
   previewAdminLogin: async () => {},
   claimFirstAdmin: async () => {},
@@ -70,8 +55,6 @@ const AuthContext = createContext<AuthContextValue>({
 
 let firebaseAppInstance: FirebaseApp | null = null;
 let firebaseAuthInstance: Auth | null = null;
-let workspaceAppInstance: FirebaseApp | null = null;
-let workspaceAuthInstance: Auth | null = null;
 let explicitAuthInFlight = false;
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -81,8 +64,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [workspaceConnected, setWorkspaceConnected] = useState(() => Boolean(getWorkspaceAccessToken()));
-  const [workspaceUserEmail, setWorkspaceUserEmail] = useState<string | null>(null);
 
   const loadConfig = useCallback(async () => {
     try {
@@ -144,10 +125,6 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
         firebaseAppInstance = primaryApp || initializeApp(resolvedFirebaseCfg);
         firebaseAuthInstance = getAuth(firebaseAppInstance);
 
-        const secondaryApp = getApps().find((a) => a.name === 'workspace-oauth');
-        workspaceAppInstance = secondaryApp || initializeApp(resolvedFirebaseCfg, 'workspace-oauth');
-        workspaceAuthInstance = getAuth(workspaceAppInstance);
-
         setTokenRefresher(async () => {
           const cur = firebaseAuthInstance?.currentUser;
           if (!cur) return null;
@@ -162,19 +139,11 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
               await syncWithBackend();
             } catch {
               setAuthToken(null);
-              setWorkspaceAccessToken(null);
-              setWorkspaceResourceHints(null, null);
-              setWorkspaceConnected(false);
-              setWorkspaceUserEmail(null);
               setUser(null);
             }
           } else {
             if (explicitAuthInFlight) return;
             setAuthToken(null);
-            setWorkspaceAccessToken(null);
-            setWorkspaceResourceHints(null, null);
-            setWorkspaceConnected(false);
-            setWorkspaceUserEmail(null);
             setUser(null);
           }
           setLoading(false);
@@ -233,66 +202,6 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
       explicitAuthInFlight = false;
       setAuthBusy(false);
     }
-  };
-
-  const connectGoogleWorkspace = async (): Promise<string> => {
-    const targetAuth = workspaceAuthInstance || firebaseAuthInstance;
-    if (!targetAuth) {
-      throw new Error('Firebase Authentication Web SDK belum dikonfigurasi.');
-    }
-    const provider = new GoogleAuthProvider();
-    for (const scope of SCOPES) {
-      provider.addScope(scope);
-    }
-    provider.setCustomParameters({
-      prompt: 'consent select_account',
-      include_granted_scopes: 'true',
-    });
-    setAuthBusy(true);
-    try {
-      const cred = await signInWithPopup(targetAuth, provider);
-      const credential = GoogleAuthProvider.credentialFromResult(cred);
-      if (!credential?.accessToken) {
-        throw new Error('Gagal memperoleh token akses Google Workspace. Pastikan popup izin disetujui.');
-      }
-
-      // Verify granular consent actually granted both Google Sheets & Google Drive scopes
-      try {
-        const infoRes = await fetch(
-          `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(credential.accessToken)}`
-        );
-        if (infoRes.ok) {
-          const info = (await infoRes.json()) as { scope?: string };
-          const granted = (info.scope || '').split(/\s+/);
-          const hasSheets = granted.some((s) => s === 'https://www.googleapis.com/auth/spreadsheets');
-          const hasDrive = granted.some((s) => s === 'https://www.googleapis.com/auth/drive');
-          if (!hasSheets || !hasDrive) {
-            throw new Error(
-              'Izin Google Sheets & Google Drive belum dicentang semua pada layar persetujuan Google. Silakan klik "Sign in with Google" lagi dan centang seluruh kotak izin.'
-            );
-          }
-        }
-      } catch (scopeErr) {
-        if (scopeErr instanceof Error && scopeErr.message.includes('belum dicentang')) {
-          throw scopeErr;
-        }
-      }
-
-      setWorkspaceAccessToken(credential.accessToken);
-      setWorkspaceConnected(true);
-      setWorkspaceUserEmail(cred.user.email || null);
-      return credential.accessToken;
-    } catch (err) {
-      throw buildAuthError(err);
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const disconnectGoogleWorkspace = () => {
-    setWorkspaceAccessToken(null);
-    setWorkspaceConnected(false);
-    setWorkspaceUserEmail(null);
   };
 
   const quickLogin = async () => {
@@ -366,10 +275,7 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
       // Ignore Firebase signOut errors and always clear local session state
     } finally {
       setAuthToken(null);
-      setWorkspaceAccessToken(null);
       setWorkspaceResourceHints(null, null);
-      setWorkspaceConnected(false);
-      setWorkspaceUserEmail(null);
       setUser(null);
       showToast('Anda telah keluar dari akun dengan aman.', 'info', {
         title: 'Sesi Akun Berakhir',
@@ -390,14 +296,10 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
         loading,
         authBusy,
         authModalOpen,
-        workspaceConnected,
-        workspaceUserEmail,
         openAuthModal: () => setAuthModalOpen(true),
         closeAuthModal: () => setAuthModalOpen(false),
         quickLogin,
         signInWithGoogle,
-        connectGoogleWorkspace,
-        disconnectGoogleWorkspace,
         previewCustomerLogin,
         previewAdminLogin,
         claimFirstAdmin,

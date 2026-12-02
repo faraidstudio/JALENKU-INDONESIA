@@ -673,7 +673,12 @@ export function AdminBillingEmailSection({
 
   return (
     <div className="space-y-6">
-      <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">Pengaturan Email & Template GAS</h2>
+      <div>
+        <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">Pengaturan Email & Template GAS</h2>
+        <p className="text-xs text-slate-500 mt-0.5">
+          URL Web App GAS &amp; Shared Secret diatur langsung pada menu Integrasi Google, Midtrans &amp; GAS tanpa perlu Env Vercel.
+        </p>
+      </div>
 
       <form
         onSubmit={(e) => {

@@ -3,8 +3,10 @@ import {
   createOAuthClientFromToken,
   getRequestGoogleAccessToken,
   getWorkspaceResourceConfig,
+  isGasBridgeConfigured,
   saveWorkspaceResourceConfig,
 } from './workspaceContext.js';
+import { callGasWebApp } from './gasBridge.js';
 import type {
   AdminLogRecord,
   BillingRecord,
@@ -562,11 +564,18 @@ export function hasServiceAccountSheets(): boolean {
   );
 }
 
+function shouldUseGasSheetsBridge(): boolean {
+  if (getRequestGoogleAccessToken()) return false;
+  if (process.env.GOOGLE_CLIENT_EMAIL && process.env.GOOGLE_PRIVATE_KEY) return false;
+  return isGasBridgeConfigured();
+}
+
 export function isSheetsConfigured(): boolean {
   const spreadsheetId = getActiveSpreadsheetId();
   if (!spreadsheetId) return false;
   if (getRequestGoogleAccessToken()) return true;
-  return Boolean(process.env.GOOGLE_CLIENT_EMAIL && process.env.GOOGLE_PRIVATE_KEY);
+  if (process.env.GOOGLE_CLIENT_EMAIL && process.env.GOOGLE_PRIVATE_KEY) return true;
+  return isGasBridgeConfigured();
 }
 
 let cachedServiceAccountSheetsClient: sheets_v4.Sheets | null = null;
@@ -648,6 +657,38 @@ function isMissingSheetRangeError(err: unknown): boolean {
   return msg.toLowerCase().includes('unable to parse range');
 }
 
+function buildSeedSourcesMap(): Record<string, string[][]> {
+  const sources: Partial<Record<keyof MemoryDatabase & string, Record<string, unknown>[]>> = {
+    Categories: (memoryDb.Categories.length > 0 ? memoryDb.Categories : INITIAL_CATEGORIES) as unknown as Record<string, unknown>[],
+    Products: (memoryDb.Products.length > 0 ? memoryDb.Products : INITIAL_PRODUCTS) as unknown as Record<string, unknown>[],
+    Digital_Stock: (memoryDb.Digital_Stock.length > 0 ? memoryDb.Digital_Stock : INITIAL_DIGITAL_STOCK) as unknown as Record<string, unknown>[],
+    Vouchers: (memoryDb.Vouchers.length > 0 ? memoryDb.Vouchers : INITIAL_VOUCHERS) as unknown as Record<string, unknown>[],
+    Settings: memoryDb.Settings as unknown as Record<string, unknown>[],
+    Email_Settings: memoryDb.Email_Settings as unknown as Record<string, unknown>[],
+  };
+  const out: Record<string, string[][]> = {};
+  for (const [sheetName, records] of Object.entries(sources)) {
+    const headers = SHEETS_SCHEMA[sheetName];
+    if (!headers || !records) continue;
+    out[sheetName] = records.map((rec) => serializeRow(headers, rec));
+  }
+  return out;
+}
+
+function mapRawRowsToObjects<T extends object>(headers: string[], rows: unknown[][]): T[] {
+  if (rows.length <= 1) return [];
+  const fileHeaders = rows[0].map((h) => String(h).trim());
+  return rows.slice(1).map((row) => {
+    const obj: Record<string, unknown> = {};
+    headers.forEach((h, idx) => {
+      const colIdx = fileHeaders.indexOf(h);
+      const cellVal = colIdx >= 0 ? row[colIdx] : row[idx];
+      obj[h] = castField(h, cellVal !== undefined ? String(cellVal) : '');
+    });
+    return obj as T;
+  });
+}
+
 export async function readSheet<T extends object>(
   sheetName: keyof MemoryDatabase & string,
   allowAutoInit = true
@@ -656,7 +697,6 @@ export async function readSheet<T extends object>(
     return structuredClone(memoryDb[sheetName] as unknown as T[]);
   }
 
-  const client = getSheetsClient();
   const spreadsheetId = getActiveSpreadsheetId();
   const cacheKey = getSheetCacheKey(spreadsheetId, sheetName);
   const cached = sheetCache.get(cacheKey);
@@ -667,6 +707,21 @@ export async function readSheet<T extends object>(
   const headers = SHEETS_SCHEMA[sheetName];
   if (!headers) throw new Error(`Unknown sheet schema: ${sheetName}`);
 
+  if (shouldUseGasSheetsBridge()) {
+    const gasRes = await callGasWebApp<{ ok?: boolean; values?: unknown[][] }>('readSheet', {
+      spreadsheetId,
+      sheetName,
+      headers,
+      ...(allowAutoInit ? { schema: SHEETS_SCHEMA, seedSources: buildSeedSourcesMap() } : {}),
+    });
+    const rows = gasRes.values || [];
+    const result = mapRawRowsToObjects<T>(headers, rows);
+    sheetCache.set(cacheKey, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
+    (memoryDb[sheetName] as unknown as T[]) = structuredClone(result);
+    return structuredClone(result);
+  }
+
+  const client = getSheetsClient();
   let res;
   try {
     res = await client.spreadsheets.values.get({
@@ -692,17 +747,7 @@ export async function readSheet<T extends object>(
     return [];
   }
 
-  const fileHeaders = rows[0].map((h) => String(h).trim());
-  const result = rows.slice(1).map((row) => {
-    const obj: Record<string, unknown> = {};
-    headers.forEach((h, idx) => {
-      const colIdx = fileHeaders.indexOf(h);
-      const cellVal = colIdx >= 0 ? row[colIdx] : row[idx];
-      obj[h] = castField(h, cellVal !== undefined ? String(cellVal) : '');
-    });
-    return obj as T;
-  });
-
+  const result = mapRawRowsToObjects<T>(headers, rows);
   sheetCache.set(cacheKey, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
   (memoryDb[sheetName] as unknown as T[]) = structuredClone(result);
   return structuredClone(result);
@@ -717,11 +762,23 @@ export async function appendSheetRow<T extends object>(
     return record;
   }
 
-  const client = getSheetsClient();
   const spreadsheetId = getActiveSpreadsheetId();
   const headers = SHEETS_SCHEMA[sheetName];
   const row = serializeRow(headers, record as Record<string, unknown>);
 
+  if (shouldUseGasSheetsBridge()) {
+    await callGasWebApp('appendRow', {
+      spreadsheetId,
+      sheetName,
+      headers,
+      row,
+    });
+    (memoryDb[sheetName] as unknown as T[]).push(structuredClone(record));
+    invalidateSheetCache(sheetName);
+    return record;
+  }
+
+  const client = getSheetsClient();
   try {
     await client.spreadsheets.values.append({
       spreadsheetId,
@@ -757,7 +814,6 @@ export async function writeAllSheetRows<T extends object>(
     return;
   }
 
-  const client = getSheetsClient();
   const spreadsheetId = getActiveSpreadsheetId();
   const headers = SHEETS_SCHEMA[sheetName];
   const values: string[][] = [
@@ -765,6 +821,18 @@ export async function writeAllSheetRows<T extends object>(
     ...records.map((rec) => serializeRow(headers, rec as Record<string, unknown>)),
   ];
 
+  if (shouldUseGasSheetsBridge()) {
+    await callGasWebApp('writeAllRows', {
+      spreadsheetId,
+      sheetName,
+      values,
+    });
+    (memoryDb[sheetName] as unknown as T[]) = structuredClone(records);
+    invalidateSheetCache(sheetName);
+    return;
+  }
+
+  const client = getSheetsClient();
   const performWrite = async () => {
     await client.spreadsheets.values.clear({
       spreadsheetId,
@@ -843,6 +911,26 @@ export async function initializeDatabase(): Promise<{
 
   const spreadsheetId = getActiveSpreadsheetId();
   return withLock(`init-db:${spreadsheetId}`, async () => {
+    if (shouldUseGasSheetsBridge()) {
+      const gasInit = await callGasWebApp<{
+        ok?: boolean;
+        createdSheets?: string[];
+        existingSheets?: string[];
+        seededDefaults?: string[];
+      }>('initDatabase', {
+        spreadsheetId,
+        schema: SHEETS_SCHEMA,
+        seedSources: buildSeedSourcesMap(),
+      });
+      invalidateSheetCache();
+      return {
+        mode: 'google_sheets',
+        createdSheets: gasInit.createdSheets || [],
+        existingSheets: gasInit.existingSheets || [],
+        seededDefaults: gasInit.seededDefaults || [],
+      };
+    }
+
     const client = getSheetsClient();
     const meta = await client.spreadsheets.get({ spreadsheetId });
     const existingTitles = new Set(
@@ -1049,6 +1137,42 @@ export async function syncSheetsBidirectional(direction: 'push' | 'pull'): Promi
   const sheetNames = Object.keys(SHEETS_SCHEMA) as Array<keyof MemoryDatabase & string>;
   invalidateSheetCache();
 
+  if (shouldUseGasSheetsBridge()) {
+    if (direction === 'pull') {
+      const gasPull = await callGasWebApp<{
+        ok?: boolean;
+        sheetsData?: Record<string, unknown[][]>;
+      }>('syncSheets', {
+        spreadsheetId,
+        direction: 'pull',
+        schema: SHEETS_SCHEMA,
+      });
+      sheetNames.forEach((sheetName) => {
+        const headers = SHEETS_SCHEMA[sheetName];
+        const rows = gasPull.sheetsData?.[sheetName] || [];
+        const cacheKey = getSheetCacheKey(spreadsheetId, sheetName);
+        const result = mapRawRowsToObjects<Record<string, unknown>>(headers, rows);
+        sheetCache.set(cacheKey, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
+        (memoryDb[sheetName] as unknown[]) = structuredClone(result);
+      });
+      return { direction, spreadsheetId, syncedSheets: sheetNames.length };
+    }
+
+    const pushMap: Record<string, string[][]> = {};
+    for (const name of sheetNames) {
+      const headers = SHEETS_SCHEMA[name];
+      const records = (memoryDb[name] as unknown as Record<string, unknown>[]) || [];
+      pushMap[name] = [headers, ...records.map((rec) => serializeRow(headers, rec))];
+    }
+    await callGasWebApp('syncSheets', {
+      spreadsheetId,
+      direction: 'push',
+      schema: SHEETS_SCHEMA,
+      sheetsData: pushMap,
+    });
+    return { direction, spreadsheetId, syncedSheets: sheetNames.length };
+  }
+
   if (direction === 'pull') {
     const client = getSheetsClient();
     let batchGet;
@@ -1139,7 +1263,7 @@ export async function syncSheetsBidirectional(direction: 'push' | 'pull'): Promi
 export async function testSheetsConnection(): Promise<{
   connected: boolean;
   mode: 'google_sheets' | 'memory_preview';
-  authSource?: 'workspace_oauth' | 'service_account' | 'none';
+  authSource?: 'workspace_oauth' | 'service_account' | 'gas_bridge' | 'none';
   spreadsheetId?: string;
   spreadsheetUrl?: string;
   spreadsheetTitle?: string;
@@ -1151,18 +1275,56 @@ export async function testSheetsConnection(): Promise<{
   const spreadsheetId = getActiveSpreadsheetId();
   const hasOAuth = Boolean(getRequestGoogleAccessToken());
   const hasSA = Boolean(process.env.GOOGLE_CLIENT_EMAIL && process.env.GOOGLE_PRIVATE_KEY);
+  const hasGas = isGasBridgeConfigured();
 
   if (!isSheetsConfigured()) {
     return {
       connected: false,
       mode: 'memory_preview',
-      authSource: hasOAuth ? 'workspace_oauth' : hasSA ? 'service_account' : 'none',
+      authSource: hasOAuth ? 'workspace_oauth' : hasSA ? 'service_account' : hasGas ? 'gas_bridge' : 'none',
       spreadsheetId: spreadsheetId || undefined,
       error: !spreadsheetId
-        ? 'ID Spreadsheet belum diisi. Masukkan ID/URL Spreadsheet di form atau hubungkan Google untuk membuat otomatis.'
-        : 'ID Spreadsheet sudah tersimpan, tetapi belum ada izin akses Google. Klik "Sign in with Google" pada panel Integrasi (atau atur Service Account di Vercel).',
+        ? 'ID Spreadsheet belum diisi. Masukkan ID atau URL Spreadsheet pada form di panel Admin.'
+        : 'ID Spreadsheet sudah tersimpan. Lengkapi konfigurasi Google Apps Script (GAS Web App URL & Shared Secret) di bawah agar koneksi Google Sheets aktif.',
     };
   }
+
+  if (shouldUseGasSheetsBridge()) {
+    try {
+      const res = await callGasWebApp<{
+        ok?: boolean;
+        connected?: boolean;
+        spreadsheetId?: string;
+        spreadsheetUrl?: string;
+        spreadsheetTitle?: string;
+        sheetCount?: number;
+        sheets?: string[];
+        error?: string;
+      }>('testSheets', { spreadsheetId });
+
+      return {
+        connected: Boolean(res.connected),
+        mode: 'google_sheets',
+        authSource: 'gas_bridge',
+        spreadsheetId: res.spreadsheetId || spreadsheetId,
+        spreadsheetUrl: res.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+        spreadsheetTitle: res.spreadsheetTitle || 'JALENKU INDONESIA DATABASE',
+        sheetCount: res.sheetCount || 0,
+        sheets: res.sheets || [],
+        error: res.error,
+      };
+    } catch (err) {
+      return {
+        connected: false,
+        mode: 'google_sheets',
+        authSource: 'gas_bridge',
+        spreadsheetId,
+        rawError: err,
+        error: err instanceof Error ? err.message : 'Gagal terhubung ke Google Sheets via GAS Web App',
+      };
+    }
+  }
+
   try {
     const client = getSheetsClient();
     const res = await client.spreadsheets.get({

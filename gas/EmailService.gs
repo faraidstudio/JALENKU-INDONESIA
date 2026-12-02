@@ -1,99 +1,192 @@
 /**
- * EmailService.gs — Pengiriman Email, Pencegahan Duplikasi, Log, & Retry Queue
+ * EmailService.gs — Mesin Pengiriman Email Maksimal, Anti-Duplikasi, Log, & Retry Queue
  */
 
-function preventDuplicateEmail(uniqueKey) {
+function preventDuplicateEmail(uniqueKey, overrideSpreadsheetId) {
   if (!uniqueKey) return false;
-  var ss = getDatabaseSpreadsheet();
-  var sheet = ss.getSheetByName('Email_Logs');
-  if (!sheet) return false;
-  var rows = sheet.getDataRange().getValues();
-  for (var i = 1; i < rows.length; i++) {
-    var rowStatus = String(rows[i][8] || '');
-    var rowKey = String(rows[i][10] || '');
-    if (rowKey === uniqueKey && rowStatus === 'SENT') {
-      return true;
+  try {
+    var ss = getDatabaseSpreadsheet(overrideSpreadsheetId);
+    var sheet = ss.getSheetByName('Email_Logs');
+    if (!sheet) return false;
+    var rows = sheet.getDataRange().getValues();
+    for (var i = 1; i < rows.length; i++) {
+      var rowStatus = String(rows[i][8] || '');
+      var rowKey = String(rows[i][10] || '');
+      if (rowKey === uniqueKey && rowStatus === 'SENT') {
+        return true;
+      }
     }
-  }
+  } catch (e) {}
   return false;
 }
 
-function recordEmailLog(entry) {
-  var ss = getDatabaseSpreadsheet();
-  var sheet = ss.getSheetByName('Email_Logs');
-  if (!sheet) {
-    sheet = ss.insertSheet('Email_Logs');
+function recordEmailLog(entry, overrideSpreadsheetId) {
+  try {
+    var ss = getDatabaseSpreadsheet(overrideSpreadsheetId);
+    var sheet = ss.getSheetByName('Email_Logs');
+    if (!sheet) {
+      sheet = ss.insertSheet('Email_Logs');
+      sheet.appendRow([
+        'email_id', 'recipient', 'recipient_type', 'email_type', 'related_id',
+        'subject', 'scheduled_date', 'sent_at', 'status', 'error_message', 'unique_key'
+      ]);
+    }
+    var emailId = 'EML-' + new Date().getTime().toString(36).toUpperCase();
     sheet.appendRow([
-      'email_id', 'recipient', 'recipient_type', 'email_type', 'related_id',
-      'subject', 'scheduled_date', 'sent_at', 'status', 'error_message', 'unique_key'
+      emailId,
+      entry.recipient || '',
+      entry.recipientType || 'CUSTOMER',
+      entry.emailType || '',
+      entry.relatedId || '',
+      entry.subject || '',
+      entry.scheduledDate || formatWibDateOnly(new Date()),
+      formatWibIso(new Date()),
+      entry.status || 'SENT',
+      entry.errorMessage || '',
+      entry.uniqueKey || ''
     ]);
+    return emailId;
+  } catch (e) {
+    return 'EML-' + new Date().getTime().toString(36).toUpperCase();
   }
-  var emailId = 'EML-' + new Date().getTime().toString(36).toUpperCase();
-  sheet.appendRow([
-    emailId,
-    entry.recipient || '',
-    entry.recipientType || 'CUSTOMER',
-    entry.emailType || '',
-    entry.relatedId || '',
-    entry.subject || '',
-    entry.scheduledDate || formatWibDateOnly(new Date()),
-    formatWibIso(new Date()),
-    entry.status || 'SENT',
-    entry.errorMessage || '',
-    entry.uniqueKey || ''
-  ]);
-  return emailId;
+}
+
+function enqueueFailedEmail(entry, htmlBody, overrideSpreadsheetId) {
+  try {
+    var ss = getDatabaseSpreadsheet(overrideSpreadsheetId);
+    var sheet = ss.getSheetByName('Email_Queue');
+    if (!sheet) {
+      sheet = ss.insertSheet('Email_Queue');
+      sheet.appendRow([
+        'queue_id', 'recipient', 'recipient_type', 'email_type', 'related_id',
+        'subject', 'email_data', 'scheduled_at', 'status', 'attempt_count', 'sent_at', 'unique_key'
+      ]);
+    }
+    sheet.appendRow([
+      'QUE-' + new Date().getTime().toString(36).toUpperCase(),
+      entry.recipient || '',
+      entry.recipientType || 'CUSTOMER',
+      entry.emailType || '',
+      entry.relatedId || '',
+      entry.subject || '',
+      JSON.stringify({ htmlBody: htmlBody || '' }),
+      formatWibIso(new Date()),
+      'RETRY',
+      1,
+      '',
+      entry.uniqueKey || ''
+    ]);
+  } catch (e) {}
 }
 
 function sendTransactionalEmail(payload) {
-  if (preventDuplicateEmail(payload.uniqueKey)) {
+  var ssId = payload.spreadsheetId || '';
+  var forceResend = Boolean(payload.forceResend);
+
+  if (!forceResend && preventDuplicateEmail(payload.uniqueKey, ssId)) {
     return { ok: true, skipped: true, reason: 'DUPLICATE_UNIQUE_KEY' };
   }
 
-  var cfg = getEmailSettingsConfig();
+  var cfg = getEmailSettingsConfig(ssId);
+  var recipientType = String(payload.recipientType || 'CUSTOMER').toUpperCase();
+  var recipient = String(payload.recipient || '').trim();
+  if (!recipient && recipientType === 'ADMIN') {
+    recipient = String(cfg.adminEmail || '').trim();
+  }
+  if (!recipient || recipient.indexOf('@') === -1) {
+    return { ok: false, error: 'Alamat email penerima tidak valid.' };
+  }
+
+  if (!forceResend) {
+    if (cfg.autoEmailEnabled === false) {
+      return { ok: false, skipped: true, error: 'Email otomatis dinonaktifkan di pengaturan.' };
+    }
+    if (recipientType === 'CUSTOMER' && cfg.customerEmailEnabled === false) {
+      return { ok: false, skipped: true, error: 'Email pelanggan dinonaktifkan di pengaturan.' };
+    }
+    if (recipientType === 'ADMIN' && cfg.adminEmailEnabled === false) {
+      return { ok: false, skipped: true, error: 'Email admin dinonaktifkan di pengaturan.' };
+    }
+  }
+
+  var resolved = resolveEmailContentByType(payload, cfg);
+  var subject = resolved.subject;
+  var htmlBody = resolved.htmlBody;
+
   try {
-    MailApp.sendEmail({
-      to: payload.recipient,
-      subject: payload.subject,
-      htmlBody: payload.htmlBody,
-      name: payload.senderName || cfg.senderName || 'JALENKU INDONESIA',
-      replyTo: payload.replyTo || cfg.replyToEmail || ''
-    });
+    var mailOptions = {
+      to: recipient,
+      subject: subject,
+      htmlBody: htmlBody,
+      name: payload.senderName || cfg.senderName || 'JALENKU INDONESIA'
+    };
+    var replyTo = payload.replyTo || cfg.replyToEmail || '';
+    if (replyTo && replyTo.indexOf('@') !== -1) {
+      mailOptions.replyTo = replyTo;
+    }
+
+    MailApp.sendEmail(mailOptions);
 
     var emailId = recordEmailLog({
-      recipient: payload.recipient,
-      recipientType: payload.recipientType,
-      emailType: payload.emailType,
-      relatedId: payload.relatedId,
-      subject: payload.subject,
+      recipient: recipient,
+      recipientType: recipientType,
+      emailType: payload.emailType || '',
+      relatedId: payload.relatedId || '',
+      subject: subject,
       scheduledDate: payload.scheduledDate,
       status: 'SENT',
       errorMessage: '',
-      uniqueKey: payload.uniqueKey
-    });
-    return { ok: true, emailId: emailId };
+      uniqueKey: payload.uniqueKey || ''
+    }, ssId);
+
+    return { ok: true, emailId: emailId, remainingQuota: MailApp.getRemainingDailyQuota() };
   } catch (err) {
     var msg = err && err.message ? err.message : String(err);
     recordEmailLog({
-      recipient: payload.recipient,
-      recipientType: payload.recipientType,
-      emailType: payload.emailType,
-      relatedId: payload.relatedId,
-      subject: payload.subject,
+      recipient: recipient,
+      recipientType: recipientType,
+      emailType: payload.emailType || '',
+      relatedId: payload.relatedId || '',
+      subject: subject,
       scheduledDate: payload.scheduledDate,
       status: 'FAILED',
       errorMessage: msg,
-      uniqueKey: payload.uniqueKey
-    });
+      uniqueKey: payload.uniqueKey || ''
+    }, ssId);
+
+    if (payload.enqueueOnFailure) {
+      enqueueFailedEmail({
+        recipient: recipient,
+        recipientType: recipientType,
+        emailType: payload.emailType || '',
+        relatedId: payload.relatedId || '',
+        subject: subject,
+        uniqueKey: payload.uniqueKey || ''
+      }, htmlBody, ssId);
+    }
+
     return { ok: false, error: msg };
   }
 }
 
-function processEmailQueue() {
-  var ss = getDatabaseSpreadsheet();
+function sendBatchEmails(payload) {
+  var items = Array.isArray(payload.emails) ? payload.emails : [];
+  var results = [];
+  for (var i = 0; i < items.length; i++) {
+    var item = items[i];
+    if (payload.spreadsheetId && !item.spreadsheetId) {
+      item.spreadsheetId = payload.spreadsheetId;
+    }
+    results.push(sendTransactionalEmail(item));
+  }
+  return { ok: true, results: results };
+}
+
+function processEmailQueue(overrideSpreadsheetId) {
+  var ss = getDatabaseSpreadsheet(overrideSpreadsheetId);
   var sheet = ss.getSheetByName('Email_Queue');
   if (!sheet) return { processed: 0 };
-  var cfg = getEmailSettingsConfig();
+  var cfg = getEmailSettingsConfig(overrideSpreadsheetId);
   var maxRetries = Number(cfg.maxRetries || 3);
   var rows = sheet.getDataRange().getValues();
   var processed = 0;
@@ -107,13 +200,15 @@ function processEmailQueue() {
       sheet.getRange(i + 1, 9).setValue('PROCESSING');
 
       var res = sendTransactionalEmail({
+        spreadsheetId: overrideSpreadsheetId || '',
         recipient: String(rows[i][1]),
         recipientType: String(rows[i][2]),
         emailType: String(rows[i][3]),
         relatedId: String(rows[i][4]),
         subject: String(rows[i][5]),
         htmlBody: dataObj.htmlBody || '',
-        uniqueKey: String(rows[i][11])
+        uniqueKey: String(rows[i][11]),
+        forceResend: true
       });
 
       sheet.getRange(i + 1, 10).setValue(attempts + 1);

@@ -6,6 +6,8 @@ import { orderRouter } from './routes/orderRoutes.js';
 import { customerRouter } from './routes/customerRoutes.js';
 import { adminRouter } from './routes/adminRoutes.js';
 import { runWithGoogleAccessToken } from './services/workspaceContext.js';
+import { ensureWorkspaceHydratedFromCloud } from './services/cloudWorkspaceSync.js';
+import { isSafeHttpUrl } from './utils/crypto.js';
 
 export function createApp(): express.Express {
   const app = express();
@@ -19,9 +21,10 @@ export function createApp(): express.Express {
       allowedHeaders: [
         'Content-Type',
         'Authorization',
-        'X-Google-Access-Token',
         'X-Workspace-Spreadsheet-Id',
         'X-Workspace-Root-Folder-Id',
+        'X-Workspace-Gas-Url',
+        'X-Workspace-Gas-Secret',
       ],
     })
   );
@@ -48,14 +51,18 @@ export function createApp(): express.Express {
     res.json({ ok: true, service: 'jalenku-indonesia', timezone: 'Asia/Jakarta' });
   });
 
-  app.use('/api', (req, _res, next) => {
-    const rawToken = req.headers['x-google-access-token'];
-    const token = typeof rawToken === 'string' && rawToken.trim() ? rawToken.trim() : undefined;
+  app.use('/api', async (req, _res, next) => {
     const isAdminRoute = req.path.startsWith('/admin');
     const rawSheetId = isAdminRoute ? req.headers['x-workspace-spreadsheet-id'] : undefined;
     const rawFolderId = isAdminRoute ? req.headers['x-workspace-root-folder-id'] : undefined;
+    const rawGasUrl = isAdminRoute ? req.headers['x-workspace-gas-url'] : undefined;
+    const rawGasSecret = isAdminRoute ? req.headers['x-workspace-gas-secret'] : undefined;
+
     const rawSheetStr = typeof rawSheetId === 'string' ? rawSheetId.trim() : '';
     const rawFolderStr = typeof rawFolderId === 'string' ? rawFolderId.trim() : '';
+    const rawGasUrlStr = typeof rawGasUrl === 'string' ? rawGasUrl.trim() : '';
+    const rawGasSecretStr = typeof rawGasSecret === 'string' ? rawGasSecret.trim() : '';
+
     const spreadsheetId =
       rawSheetStr === '__CLEARED__'
         ? ''
@@ -68,7 +75,33 @@ export function createApp(): express.Express {
         : /^[a-zA-Z0-9-_]{10,120}$/.test(rawFolderStr)
           ? rawFolderStr
           : undefined;
-    runWithGoogleAccessToken(token, () => next(), { spreadsheetId, rootFolderId });
+    const gasWebAppUrl =
+      rawGasUrlStr === '__CLEARED__'
+        ? ''
+        : rawGasUrlStr && isSafeHttpUrl(rawGasUrlStr) && rawGasUrlStr.length <= 500
+          ? rawGasUrlStr
+          : undefined;
+    const gasSharedSecret =
+      rawGasSecretStr === '__CLEARED__'
+        ? ''
+        : rawGasSecretStr && rawGasSecretStr.length <= 200
+          ? rawGasSecretStr
+          : undefined;
+
+    runWithGoogleAccessToken(
+      undefined,
+      async () => {
+        try {
+          if (req.path !== '/health') {
+            await ensureWorkspaceHydratedFromCloud();
+          }
+        } catch {
+          // Never block requests if cloud hydration fails transiently
+        }
+        next();
+      },
+      { spreadsheetId, rootFolderId, gasWebAppUrl, gasSharedSecret }
+    );
   });
 
   app.use('/api', rateLimit(180, 60_000));

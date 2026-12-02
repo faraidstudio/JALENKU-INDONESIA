@@ -8,6 +8,8 @@ interface WorkspaceRequestStore {
   googleAccessToken?: string;
   spreadsheetIdOverride?: string;
   rootFolderIdOverride?: string;
+  gasWebAppUrlOverride?: string;
+  gasSharedSecretOverride?: string;
 }
 
 const workspaceAls = new AsyncLocalStorage<WorkspaceRequestStore>();
@@ -15,13 +17,20 @@ const workspaceAls = new AsyncLocalStorage<WorkspaceRequestStore>();
 export function runWithGoogleAccessToken<T>(
   token: string | undefined,
   fn: () => T,
-  overrides?: { spreadsheetId?: string; rootFolderId?: string }
+  overrides?: {
+    spreadsheetId?: string;
+    rootFolderId?: string;
+    gasWebAppUrl?: string;
+    gasSharedSecret?: string;
+  }
 ): T {
   return workspaceAls.run(
     {
       googleAccessToken: token,
       spreadsheetIdOverride: overrides?.spreadsheetId,
       rootFolderIdOverride: overrides?.rootFolderId,
+      gasWebAppUrlOverride: overrides?.gasWebAppUrl,
+      gasSharedSecretOverride: overrides?.gasSharedSecret,
     },
     fn
   );
@@ -40,6 +49,8 @@ export function createOAuthClientFromToken(accessToken: string) {
 export interface WorkspaceResourceConfig {
   spreadsheetId: string;
   rootFolderId: string;
+  gasWebAppUrl?: string;
+  gasSharedSecret?: string;
   updatedAt?: string;
 }
 
@@ -50,19 +61,30 @@ const CONFIG_FILE_PATH = process.env.VERCEL
 let memoryResourceConfig: WorkspaceResourceConfig | null = null;
 let explicitSpreadsheetOverride = false;
 let explicitRootFolderOverride = false;
+let explicitGasUrlOverride = false;
+let explicitGasSecretOverride = false;
 
 interface DiskConfigResult {
   spreadsheetId?: string;
   rootFolderId?: string;
+  gasWebAppUrl?: string;
+  gasSharedSecret?: string;
   hasSpreadsheetKey: boolean;
   hasRootFolderKey: boolean;
+  hasGasUrlKey: boolean;
+  hasGasSecretKey: boolean;
   updatedAt?: string;
 }
 
 function readDiskConfig(): DiskConfigResult {
   try {
     if (!fs.existsSync(CONFIG_FILE_PATH)) {
-      return { hasSpreadsheetKey: false, hasRootFolderKey: false };
+      return {
+        hasSpreadsheetKey: false,
+        hasRootFolderKey: false,
+        hasGasUrlKey: false,
+        hasGasSecretKey: false,
+      };
     }
     const raw = fs.readFileSync(CONFIG_FILE_PATH, 'utf8');
     const parsed = JSON.parse(raw) as Record<string, unknown>;
@@ -72,15 +94,54 @@ function readDiskConfig(): DiskConfigResult {
     const hasRootFolderKey =
       Object.prototype.hasOwnProperty.call(parsed, 'rootFolderId') &&
       typeof parsed.rootFolderId === 'string';
+    const hasGasUrlKey =
+      Object.prototype.hasOwnProperty.call(parsed, 'gasWebAppUrl') &&
+      typeof parsed.gasWebAppUrl === 'string';
+    const hasGasSecretKey =
+      Object.prototype.hasOwnProperty.call(parsed, 'gasSharedSecret') &&
+      typeof parsed.gasSharedSecret === 'string';
     return {
       spreadsheetId: hasSpreadsheetKey ? (parsed.spreadsheetId as string).trim() : undefined,
       rootFolderId: hasRootFolderKey ? (parsed.rootFolderId as string).trim() : undefined,
+      gasWebAppUrl: hasGasUrlKey ? (parsed.gasWebAppUrl as string).trim() : undefined,
+      gasSharedSecret: hasGasSecretKey ? (parsed.gasSharedSecret as string).trim() : undefined,
       hasSpreadsheetKey,
       hasRootFolderKey,
+      hasGasUrlKey,
+      hasGasSecretKey,
       updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : undefined,
     };
   } catch {
-    return { hasSpreadsheetKey: false, hasRootFolderKey: false };
+    return {
+      hasSpreadsheetKey: false,
+      hasRootFolderKey: false,
+      hasGasUrlKey: false,
+      hasGasSecretKey: false,
+    };
+  }
+}
+
+function writeDiskConfig(cfg: WorkspaceResourceConfig): void {
+  try {
+    const toPersist: Record<string, string> = {};
+    if (explicitSpreadsheetOverride || cfg.spreadsheetId) {
+      toPersist.spreadsheetId = cfg.spreadsheetId;
+    }
+    if (explicitRootFolderOverride || cfg.rootFolderId) {
+      toPersist.rootFolderId = cfg.rootFolderId;
+    }
+    if (explicitGasUrlOverride || cfg.gasWebAppUrl) {
+      toPersist.gasWebAppUrl = cfg.gasWebAppUrl || '';
+    }
+    if (explicitGasSecretOverride || cfg.gasSharedSecret) {
+      toPersist.gasSharedSecret = cfg.gasSharedSecret || '';
+    }
+    if (cfg.updatedAt) {
+      toPersist.updatedAt = cfg.updatedAt;
+    }
+    fs.writeFileSync(CONFIG_FILE_PATH, JSON.stringify(toPersist, null, 2), 'utf8');
+  } catch {
+    // Ignore read-only filesystem errors (e.g. serverless /tmp only environments)
   }
 }
 
@@ -99,49 +160,163 @@ export function extractGoogleResourceId(input: string, kind: 'spreadsheet' | 'fo
   return trimmed;
 }
 
-export function getWorkspaceResourceConfig(): WorkspaceResourceConfig {
+function ensureMemoryLoaded(): WorkspaceResourceConfig {
   const envSpreadsheetId = (process.env.GOOGLE_SPREADSHEET_ID || '').trim();
   const envRootFolderId = (process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || '').trim();
+  const envGasUrl = (process.env.GAS_WEB_APP_URL || '').trim();
+  const envGasSecret = (process.env.GAS_SHARED_SECRET || '').trim();
 
   if (!memoryResourceConfig) {
     const disk = readDiskConfig();
     if (disk.hasSpreadsheetKey) explicitSpreadsheetOverride = true;
     if (disk.hasRootFolderKey) explicitRootFolderOverride = true;
+    if (disk.hasGasUrlKey) explicitGasUrlOverride = true;
+    if (disk.hasGasSecretKey) explicitGasSecretOverride = true;
     memoryResourceConfig = {
       spreadsheetId: disk.hasSpreadsheetKey ? disk.spreadsheetId || '' : envSpreadsheetId,
       rootFolderId: disk.hasRootFolderKey ? disk.rootFolderId || '' : envRootFolderId,
+      gasWebAppUrl: disk.hasGasUrlKey ? disk.gasWebAppUrl || '' : envGasUrl,
+      gasSharedSecret: disk.hasGasSecretKey ? disk.gasSharedSecret || '' : envGasSecret,
       updatedAt: disk.updatedAt,
     };
   }
+  return memoryResourceConfig;
+}
 
+export function getWorkspaceResourceConfig(): WorkspaceResourceConfig {
+  const mem = ensureMemoryLoaded();
+  const envSpreadsheetId = (process.env.GOOGLE_SPREADSHEET_ID || '').trim();
+  const envRootFolderId = (process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || '').trim();
   const store = workspaceAls.getStore();
 
   const spreadsheetId =
     store?.spreadsheetIdOverride !== undefined
       ? store.spreadsheetIdOverride
       : explicitSpreadsheetOverride
-        ? memoryResourceConfig.spreadsheetId
-        : envSpreadsheetId || memoryResourceConfig.spreadsheetId || '';
+        ? mem.spreadsheetId
+        : envSpreadsheetId || mem.spreadsheetId || '';
 
   const rootFolderId =
     store?.rootFolderIdOverride !== undefined
       ? store.rootFolderIdOverride
       : explicitRootFolderOverride
-        ? memoryResourceConfig.rootFolderId
-        : envRootFolderId || memoryResourceConfig.rootFolderId || '';
+        ? mem.rootFolderId
+        : envRootFolderId || mem.rootFolderId || '';
 
   return {
     spreadsheetId,
     rootFolderId,
-    updatedAt: memoryResourceConfig.updatedAt,
+    gasWebAppUrl: mem.gasWebAppUrl,
+    gasSharedSecret: mem.gasSharedSecret,
+    updatedAt: mem.updatedAt,
   };
+}
+
+export function getRuntimeGasCredentials(): {
+  webAppUrl: string;
+  sharedSecret: string;
+  configured: boolean;
+  source: 'app_settings' | 'env' | 'none';
+} {
+  const mem = ensureMemoryLoaded();
+  const envUrl = (process.env.GAS_WEB_APP_URL || '').trim();
+  const envSecret = (process.env.GAS_SHARED_SECRET || '').trim();
+  const store = workspaceAls.getStore();
+
+  const webAppUrl =
+    store?.gasWebAppUrlOverride !== undefined
+      ? store.gasWebAppUrlOverride
+      : explicitGasUrlOverride
+        ? (mem.gasWebAppUrl || '').trim()
+        : (mem.gasWebAppUrl || envUrl || '').trim();
+
+  const sharedSecret =
+    store?.gasSharedSecretOverride !== undefined
+      ? store.gasSharedSecretOverride
+      : explicitGasSecretOverride
+        ? (mem.gasSharedSecret || '').trim()
+        : (mem.gasSharedSecret || envSecret || '').trim();
+
+  const configured = Boolean(webAppUrl && sharedSecret);
+  const fromApp =
+    store?.gasWebAppUrlOverride !== undefined ||
+    store?.gasSharedSecretOverride !== undefined ||
+    (explicitGasUrlOverride && Boolean(mem.gasWebAppUrl)) ||
+    (explicitGasSecretOverride && Boolean(mem.gasSharedSecret));
+
+  const source: 'app_settings' | 'env' | 'none' = fromApp
+    ? 'app_settings'
+    : envUrl || envSecret
+      ? 'env'
+      : 'none';
+
+  return {
+    webAppUrl,
+    sharedSecret,
+    configured,
+    source,
+  };
+}
+
+export function isGasBridgeConfigured(): boolean {
+  return getRuntimeGasCredentials().configured;
+}
+
+export function saveGasCredentialsToWorkspace(partial: {
+  webAppUrl?: string;
+  sharedSecret?: string;
+  clearSharedSecret?: boolean;
+}): {
+  webAppUrl: string;
+  sharedSecret: string;
+  configured: boolean;
+  source: 'app_settings' | 'env' | 'none';
+} {
+  const mem = ensureMemoryLoaded();
+  const currentGas = getRuntimeGasCredentials();
+
+  const nextUrl =
+    partial.webAppUrl !== undefined ? partial.webAppUrl.trim() : currentGas.webAppUrl;
+  const nextSecret = partial.clearSharedSecret
+    ? ''
+    : partial.sharedSecret !== undefined && partial.sharedSecret.trim() !== ''
+      ? partial.sharedSecret.trim()
+      : currentGas.sharedSecret;
+
+  if (partial.webAppUrl !== undefined) {
+    explicitGasUrlOverride = true;
+  }
+  if (partial.clearSharedSecret || (partial.sharedSecret !== undefined && partial.sharedSecret.trim() !== '')) {
+    explicitGasSecretOverride = true;
+  }
+
+  const next: WorkspaceResourceConfig = {
+    spreadsheetId: mem.spreadsheetId,
+    rootFolderId: mem.rootFolderId,
+    gasWebAppUrl: nextUrl,
+    gasSharedSecret: nextSecret,
+    updatedAt: new Date().toISOString(),
+  };
+  memoryResourceConfig = next;
+
+  const store = workspaceAls.getStore();
+  if (store) {
+    if (partial.webAppUrl !== undefined) {
+      store.gasWebAppUrlOverride = nextUrl;
+    }
+    if (partial.clearSharedSecret || (partial.sharedSecret !== undefined && partial.sharedSecret.trim() !== '')) {
+      store.gasSharedSecretOverride = nextSecret;
+    }
+  }
+
+  writeDiskConfig(next);
+  return getRuntimeGasCredentials();
 }
 
 export function getWorkspaceResourceOverrideState(): {
   spreadsheetOverridden: boolean;
   rootFolderOverridden: boolean;
 } {
-  // Ensure disk config has been loaded at least once
   getWorkspaceResourceConfig();
   const store = workspaceAls.getStore();
   return {
@@ -176,6 +351,8 @@ export function saveWorkspaceResourceConfig(partial: {
   const next: WorkspaceResourceConfig = {
     spreadsheetId: nextSheetId,
     rootFolderId: nextFolderId,
+    gasWebAppUrl: current.gasWebAppUrl,
+    gasSharedSecret: current.gasSharedSecret,
     updatedAt: new Date().toISOString(),
   };
   memoryResourceConfig = next;
@@ -188,29 +365,79 @@ export function saveWorkspaceResourceConfig(partial: {
       store.rootFolderIdOverride = nextFolderId;
     }
   }
-  try {
-    fs.writeFileSync(CONFIG_FILE_PATH, JSON.stringify(next, null, 2), 'utf8');
-  } catch {
-    // Ignore read-only filesystem errors (e.g. serverless /tmp only environments)
-  }
+  writeDiskConfig(next);
   return next;
 }
 
 export function clearWorkspaceResourceConfig(): WorkspaceResourceConfig {
   explicitSpreadsheetOverride = false;
   explicitRootFolderOverride = false;
-  memoryResourceConfig = null;
+  const mem = ensureMemoryLoaded();
+  memoryResourceConfig = {
+    spreadsheetId: (process.env.GOOGLE_SPREADSHEET_ID || '').trim(),
+    rootFolderId: (process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || '').trim(),
+    gasWebAppUrl: mem.gasWebAppUrl,
+    gasSharedSecret: mem.gasSharedSecret,
+    updatedAt: new Date().toISOString(),
+  };
   const store = workspaceAls.getStore();
   if (store) {
     store.spreadsheetIdOverride = undefined;
     store.rootFolderIdOverride = undefined;
   }
-  try {
-    if (fs.existsSync(CONFIG_FILE_PATH)) {
-      fs.unlinkSync(CONFIG_FILE_PATH);
-    }
-  } catch {
-    // Ignore filesystem errors
-  }
+  writeDiskConfig(memoryResourceConfig);
   return getWorkspaceResourceConfig();
+}
+
+export function applyCloudHydratedWorkspaceConfig(params: {
+  spreadsheetId?: string;
+  rootFolderId?: string;
+  spreadsheetCleared?: boolean;
+  rootFolderCleared?: boolean;
+  updatedAt?: string;
+}): WorkspaceResourceConfig {
+  const current = getWorkspaceResourceConfig();
+  let changed = false;
+
+  let nextSheet = current.spreadsheetId;
+  let nextFolder = current.rootFolderId;
+
+  if (params.spreadsheetCleared) {
+    explicitSpreadsheetOverride = true;
+    nextSheet = '';
+    changed = true;
+  } else if (params.spreadsheetId && params.spreadsheetId !== current.spreadsheetId) {
+    explicitSpreadsheetOverride = true;
+    nextSheet = params.spreadsheetId;
+    changed = true;
+  } else if (params.spreadsheetId) {
+    explicitSpreadsheetOverride = true;
+  }
+
+  if (params.rootFolderCleared) {
+    explicitRootFolderOverride = true;
+    nextFolder = '';
+    changed = true;
+  } else if (params.rootFolderId && params.rootFolderId !== current.rootFolderId) {
+    explicitRootFolderOverride = true;
+    nextFolder = params.rootFolderId;
+    changed = true;
+  } else if (params.rootFolderId) {
+    explicitRootFolderOverride = true;
+  }
+
+  const next: WorkspaceResourceConfig = {
+    spreadsheetId: nextSheet,
+    rootFolderId: nextFolder,
+    gasWebAppUrl: current.gasWebAppUrl,
+    gasSharedSecret: current.gasSharedSecret,
+    updatedAt: params.updatedAt || current.updatedAt || new Date().toISOString(),
+  };
+  memoryResourceConfig = next;
+
+  if (changed || explicitSpreadsheetOverride || explicitRootFolderOverride) {
+    writeDiskConfig(next);
+  }
+
+  return next;
 }

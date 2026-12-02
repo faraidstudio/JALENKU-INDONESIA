@@ -1,5 +1,7 @@
 const WORKSPACE_SHEET_HINT_KEY = 'jalenku_workspace_spreadsheet_id';
 const WORKSPACE_FOLDER_HINT_KEY = 'jalenku_workspace_root_folder_id';
+const WORKSPACE_GAS_URL_HINT_KEY = 'jalenku_workspace_gas_url';
+const WORKSPACE_GAS_SECRET_HINT_KEY = 'jalenku_workspace_gas_secret';
 export const WORKSPACE_CLEARED_SENTINEL = '__CLEARED__';
 
 function readStoredHint(key: string): string | null {
@@ -30,9 +32,10 @@ function writeStoredHint(key: string, value: string | null): void {
 }
 
 let memoryBearerToken: string | null = null;
-let memoryWorkspaceToken: string | null = null;
 let memoryWorkspaceSpreadsheetId: string | null = readStoredHint(WORKSPACE_SHEET_HINT_KEY);
 let memoryWorkspaceRootFolderId: string | null = readStoredHint(WORKSPACE_FOLDER_HINT_KEY);
+let memoryWorkspaceGasUrl: string | null = readStoredHint(WORKSPACE_GAS_URL_HINT_KEY);
+let memoryWorkspaceGasSecret: string | null = readStoredHint(WORKSPACE_GAS_SECRET_HINT_KEY);
 let tokenRefreshFn: (() => Promise<string | null>) | null = null;
 
 export class ApiError extends Error {
@@ -55,14 +58,6 @@ export function getAuthToken(): string | null {
   return memoryBearerToken;
 }
 
-export function setWorkspaceAccessToken(token: string | null): void {
-  memoryWorkspaceToken = token;
-}
-
-export function getWorkspaceAccessToken(): string | null {
-  return memoryWorkspaceToken;
-}
-
 export function setWorkspaceResourceHints(
   spreadsheetId: string | null,
   rootFolderId: string | null
@@ -80,10 +75,30 @@ export function setWorkspaceResourceHints(
   writeStoredHint(WORKSPACE_FOLDER_HINT_KEY, memoryWorkspaceRootFolderId);
 }
 
+export function setGasResourceHints(
+  webAppUrl: string | null | undefined,
+  sharedSecret?: string | null
+): void {
+  const norm = (val: string | null): string | null => {
+    if (val === null) return null;
+    const trimmed = val.trim();
+    return trimmed === '' || trimmed === WORKSPACE_CLEARED_SENTINEL
+      ? WORKSPACE_CLEARED_SENTINEL
+      : trimmed;
+  };
+  if (webAppUrl !== undefined) {
+    memoryWorkspaceGasUrl = norm(webAppUrl);
+    writeStoredHint(WORKSPACE_GAS_URL_HINT_KEY, memoryWorkspaceGasUrl);
+  }
+  if (sharedSecret !== undefined) {
+    memoryWorkspaceGasSecret = norm(sharedSecret);
+    writeStoredHint(WORKSPACE_GAS_SECRET_HINT_KEY, memoryWorkspaceGasSecret);
+  }
+}
+
 export function getAuthHeaders(): Record<string, string> {
   const headers: Record<string, string> = {};
   if (memoryBearerToken) headers.Authorization = `Bearer ${memoryBearerToken}`;
-  if (memoryWorkspaceToken) headers['X-Google-Access-Token'] = memoryWorkspaceToken;
   return headers;
 }
 
@@ -118,15 +133,18 @@ export async function apiRequest<T>(
   if (memoryBearerToken) {
     headers.set('Authorization', `Bearer ${memoryBearerToken}`);
   }
-  if (memoryWorkspaceToken) {
-    headers.set('X-Google-Access-Token', memoryWorkspaceToken);
-  }
   if (path.startsWith('/api/admin')) {
     if (memoryWorkspaceSpreadsheetId !== null) {
       headers.set('X-Workspace-Spreadsheet-Id', memoryWorkspaceSpreadsheetId);
     }
     if (memoryWorkspaceRootFolderId !== null) {
       headers.set('X-Workspace-Root-Folder-Id', memoryWorkspaceRootFolderId);
+    }
+    if (memoryWorkspaceGasUrl !== null) {
+      headers.set('X-Workspace-Gas-Url', memoryWorkspaceGasUrl);
+    }
+    if (memoryWorkspaceGasSecret !== null) {
+      headers.set('X-Workspace-Gas-Secret', memoryWorkspaceGasSecret);
     }
   }
 

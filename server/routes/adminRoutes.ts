@@ -3,7 +3,6 @@ import multer from 'multer';
 import { requireAdmin, type AuthedRequest } from '../middleware/auth.js';
 import {
   appendSheetRow,
-  createStoreSpreadsheet,
   deleteSheetRow,
   enrichProductsWithMetadata,
   getActiveSpreadsheetId,
@@ -21,10 +20,7 @@ import {
   upsertSheetRow,
 } from '../services/googleSheets.js';
 import {
-  autoDetectWorkspaceResources,
-  browseUserDriveWorkspace,
   createFolderStructure,
-  createRootDriveFolder,
   deleteFile,
   downloadDriveFile,
   getActiveRootFolderId,
@@ -39,11 +35,23 @@ import {
   clearWorkspaceResourceConfig,
   extractGoogleResourceId,
   getRequestGoogleAccessToken,
+  getRuntimeGasCredentials,
   getWorkspaceResourceConfig,
   getWorkspaceResourceOverrideState,
+  isGasBridgeConfigured,
   saveWorkspaceResourceConfig,
 } from '../services/workspaceContext.js';
-import { dispatchEmail, retryEmailQueueItem } from '../services/gasEmail.js';
+import {
+  invalidateCloudHydrationCache,
+  persistWorkspaceConfigToCloud,
+} from '../services/cloudWorkspaceSync.js';
+import {
+  dispatchEmail,
+  getGasAdminView,
+  retryEmailQueueItem,
+  saveGasAdminConfig,
+  testGasConnection,
+} from '../services/gasEmail.js';
 import {
   cancelOrRefundOrderViaMidtrans,
   getMidtransAdminView,
@@ -777,6 +785,7 @@ const PROTECTED_SETTING_KEYS = new Set([
   'preview_admin_password_hash',
   'midtrans_sandbox_server_key',
   'midtrans_production_server_key',
+  'gas_shared_secret',
 ]);
 
 function filterPublicAdminSettings(settings: Record<string, string>): Record<string, string> {
@@ -866,6 +875,72 @@ adminRouter.post('/admin/integrations/midtrans/test', async (req, res) => {
     res.json(result);
   } catch (err) {
     res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Gagal menguji koneksi Midtrans' });
+  }
+});
+
+adminRouter.get('/admin/integrations/gas', async (_req, res) => {
+  try {
+    const gas = await getGasAdminView();
+    res.json({ gas });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memuat konfigurasi GAS Email' });
+  }
+});
+
+adminRouter.put('/admin/integrations/gas', async (req: AuthedRequest, res) => {
+  try {
+    const body = req.body as {
+      webAppUrl?: string;
+      sharedSecret?: string;
+      clearSharedSecret?: boolean;
+    };
+    const gas = await saveGasAdminConfig({
+      webAppUrl: body.webAppUrl,
+      sharedSecret: body.sharedSecret,
+      clearSharedSecret: body.clearSharedSecret,
+    });
+    const wsCfg = getWorkspaceResourceConfig();
+    if (gas.configured && (wsCfg.spreadsheetId || wsCfg.rootFolderId)) {
+      try {
+        await persistWorkspaceConfigToCloud({
+          spreadsheetId: wsCfg.spreadsheetId,
+          rootFolderId: wsCfg.rootFolderId,
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
+    try {
+      await recordAdminLog(
+        req.userRecord!.firebase_uid,
+        'UPDATE_GAS_CONFIG',
+        `Configured=${gas.configured}`
+      );
+    } catch {
+      // Do not fail if Spreadsheet ID not configured yet
+    }
+    res.json({ ok: true, gas });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi GAS' });
+  }
+});
+
+adminRouter.post('/admin/integrations/gas/test', async (_req, res) => {
+  try {
+    const result = await testGasConnection();
+    const quotaText =
+      result.connected && typeof result.remainingDailyEmailQuota === 'number'
+        ? ` Sisa kuota email hari ini: ${result.remainingDailyEmailQuota}.`
+        : '';
+    res.json({
+      ok: result.connected,
+      connected: result.connected,
+      message: result.connected
+        ? `Google Apps Script (GAS) Web App terhubung dan terverifikasi.${quotaText}`
+        : result.error || 'Gagal menghubungi GAS Web App.',
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Gagal menguji koneksi GAS' });
   }
 });
 
@@ -993,6 +1068,7 @@ adminRouter.get('/admin/integrations/status', async (req, res) => {
     rootFolderOverridden: overrideState.rootFolderOverridden,
     updatedAt: cfg.updatedAt || null,
     hasWorkspaceToken: Boolean(getRequestGoogleAccessToken()),
+    gasBridgeConfigured: isGasBridgeConfigured(),
     sheetsConfigured: isSheetsConfigured(),
     driveConfigured: isDriveConfigured(),
     ...(sheetsConnected !== undefined ? { sheetsConnected } : {}),
@@ -1073,11 +1149,15 @@ adminRouter.put('/admin/integrations/workspace-config', async (req: AuthedReques
       return;
     }
 
+    const prevCfg = getWorkspaceResourceConfig();
+    const prevSheetOverride = getWorkspaceResourceOverrideState();
+
     const saved = saveWorkspaceResourceConfig({
       spreadsheetId: extractedSheet,
       rootFolderId: extractedFolder,
     });
     invalidateSheetCache();
+    invalidateCloudHydrationCache();
 
     let sheetsConnected = false;
     let driveConnected = false;
@@ -1111,7 +1191,7 @@ adminRouter.put('/admin/integrations/workspace-config', async (req: AuthedReques
         }
       } else {
         sheetsError =
-          'ID Spreadsheet tersimpan. Hubungkan akun Google (Sign in with Google) agar aplikasi bisa mengakses & menginisialisasi 19 sheet.';
+          'ID Spreadsheet tersimpan. Atur URL Web App GAS & Shared Secret di bawah agar koneksi Google Sheets otomatis aktif.';
       }
     }
 
@@ -1137,8 +1217,42 @@ adminRouter.put('/admin/integrations/workspace-config', async (req: AuthedReques
         }
       } else {
         driveError =
-          'ID Folder Drive tersimpan. Hubungkan akun Google (Sign in with Google) agar aplikasi bisa mengakses & membuat 6 subfolder.';
+          'ID Folder Drive tersimpan. Atur URL Web App GAS & Shared Secret di bawah agar koneksi Google Drive otomatis aktif.';
       }
+    }
+
+    if (sheetsConnected) {
+      const runtimeGas = getRuntimeGasCredentials();
+      if (runtimeGas.configured) {
+        try {
+          await saveGasAdminConfig({
+            webAppUrl: runtimeGas.webAppUrl,
+            sharedSecret: runtimeGas.sharedSecret,
+          });
+        } catch {
+          // Non-fatal if Settings sheet mirror skipped
+        }
+      }
+    }
+
+    const clearedSheet =
+      (rawSheet !== undefined && !saved.spreadsheetId) ||
+      (!saved.spreadsheetId && prevSheetOverride.spreadsheetOverridden);
+    const clearedFolder =
+      (rawFolder !== undefined && !saved.rootFolderId) ||
+      (!saved.rootFolderId && prevSheetOverride.rootFolderOverridden);
+
+    try {
+      await persistWorkspaceConfigToCloud({
+        prevSpreadsheetId: prevCfg.spreadsheetId,
+        prevRootFolderId: prevCfg.rootFolderId,
+        spreadsheetId: saved.spreadsheetId,
+        rootFolderId: saved.rootFolderId,
+        clearedSheet,
+        clearedFolder,
+      });
+    } catch {
+      // Non-fatal if cloud metadata sync is skipped
     }
 
     try {
@@ -1159,6 +1273,7 @@ adminRouter.put('/admin/integrations/workspace-config', async (req: AuthedReques
       spreadsheetOverridden: overrideState.spreadsheetOverridden,
       rootFolderOverridden: overrideState.rootFolderOverridden,
       hasWorkspaceToken: Boolean(getRequestGoogleAccessToken()),
+      gasBridgeConfigured: isGasBridgeConfigured(),
       sheetsConfigured: isSheetsConfigured(),
       driveConfigured: isDriveConfigured(),
       sheetsConnected,
@@ -1215,13 +1330,14 @@ function formatGoogleWorkspaceError(err: unknown): {
     httpStatus === 401 ||
     lower.includes('invalid credentials') ||
     lower.includes('invalid_token') ||
-    lower.includes('unauthenticated')
+    lower.includes('unauthenticated') ||
+    lower.includes('unauthorized')
   ) {
     return {
       status: 401,
-      code: 'WORKSPACE_TOKEN_EXPIRED',
+      code: 'GOOGLE_AUTH_INVALID',
       message:
-        'Sesi izin Google Workspace sudah kedaluwarsa. Klik "Putuskan" lalu klik "Sign in with Google" ulang di menu Integrasi.',
+        'Autentikasi GAS atau Google gagal. Pastikan GAS Shared Secret di Panel Admin sama persis dengan SHARED_SECRET pada Script Properties Google Apps Script Anda.',
     };
   }
 
@@ -1233,9 +1349,9 @@ function formatGoogleWorkspaceError(err: unknown): {
   ) {
     return {
       status: 403,
-      code: 'WORKSPACE_INSUFFICIENT_SCOPE',
+      code: 'GOOGLE_PERMISSION_DENIED',
       message:
-        'Izin akses Google Sheets & Drive belum lengkap. Klik "Putuskan", hubungkan ulang dengan "Sign in with Google", lalu pastikan seluruh kotak centang izin Google Sheets & Google Drive dicentang.',
+        'Izin akses ke Spreadsheet atau Folder Drive ditolak. Jalankan fungsi setupDatabase() di editor Google Apps Script dan pastikan akun pemilik GAS memiliki akses Edit ke file tersebut.',
     };
   }
 
@@ -1291,170 +1407,6 @@ function formatGoogleWorkspaceError(err: unknown): {
   };
 }
 
-adminRouter.post('/admin/integrations/auto-detect', async (_req, res) => {
-  try {
-    const detected = await autoDetectWorkspaceResources();
-    invalidateSheetCache();
-
-    let sheetsConnected = false;
-    let driveConnected = false;
-    let sheetsError: string | undefined;
-    let driveError: string | undefined;
-
-    if (detected.spreadsheetId && isSheetsConfigured()) {
-      try {
-        await initializeDatabase();
-        const st = await testSheetsConnection();
-        sheetsConnected = st.connected;
-        if (!st.connected && st.rawError) {
-          sheetsError = formatGoogleWorkspaceError(st.rawError).message;
-        } else if (!st.connected) {
-          sheetsError = st.error;
-        }
-      } catch (err) {
-        sheetsError = formatGoogleWorkspaceError(err).message;
-      }
-    }
-
-    if (detected.rootFolderId && isDriveConfigured()) {
-      try {
-        const dt = await testDriveConnection();
-        driveConnected = dt.connected;
-        if (dt.connected) {
-          await createFolderStructure();
-        } else if (dt.rawError) {
-          driveError = formatGoogleWorkspaceError(dt.rawError).message;
-        } else {
-          driveError = dt.error;
-        }
-      } catch (err) {
-        driveError = formatGoogleWorkspaceError(err).message;
-      }
-    }
-
-    res.json({
-      ...detected,
-      sheetsConnected,
-      driveConnected,
-      ...(sheetsError ? { sheetsError } : {}),
-      ...(driveError ? { driveError } : {}),
-      needsProvisioning: !detected.sheetsFound || !detected.driveFound,
-    });
-  } catch (err) {
-    const formatted = formatGoogleWorkspaceError(err);
-    res.status(formatted.status >= 400 ? formatted.status : 400).json({
-      error: formatted.message,
-      ...(formatted.code ? { code: formatted.code } : {}),
-    });
-  }
-});
-
-adminRouter.get('/admin/integrations/workspace-browse', async (_req, res) => {
-  try {
-    const data = await browseUserDriveWorkspace();
-    res.json(data);
-  } catch (err) {
-    const formatted = formatGoogleWorkspaceError(err);
-    res.status(formatted.status >= 400 ? formatted.status : 400).json({
-      error: formatted.message,
-      ...(formatted.code ? { code: formatted.code } : {}),
-    });
-  }
-});
-
-adminRouter.post('/admin/integrations/provision-workspace', async (req: AuthedRequest, res) => {
-  try {
-    if (!getRequestGoogleAccessToken()) {
-      res.status(401).json({
-        code: 'WORKSPACE_TOKEN_MISSING',
-        error: 'Hubungkan akun Google terlebih dahulu lewat tombol "Sign in with Google" di menu Integrasi.',
-      });
-      return;
-    }
-
-    const createDrive = req.body.createDrive !== false;
-    const createSheets = req.body.createSheets !== false;
-    const forceNew = Boolean(req.body.forceNew);
-
-    let rootFolderId = getActiveRootFolderId();
-    let rootFolderUrl = rootFolderId ? `https://drive.google.com/drive/folders/${rootFolderId}` : '';
-    let folders: Record<string, string> = {};
-
-    if (createDrive && (!rootFolderId || forceNew)) {
-      const folderName = sanitizeText(req.body.folderName, 100) || 'JALENKU INDONESIA';
-      const driveRes = await createRootDriveFolder(folderName);
-      rootFolderId = driveRes.rootFolderId;
-      rootFolderUrl = driveRes.rootFolderUrl;
-      folders = driveRes.folders;
-    }
-
-    let spreadsheetId = getActiveSpreadsheetId();
-    let spreadsheetUrl = spreadsheetId ? `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit` : '';
-    let createdSheets: string[] = [];
-    let seededDefaults: string[] = [];
-
-    if (createSheets && (!spreadsheetId || forceNew)) {
-      const sheetTitle = sanitizeText(req.body.spreadsheetTitle, 100) || 'JALENKU INDONESIA DATABASE';
-      const sheetRes = await createStoreSpreadsheet({
-        title: sheetTitle,
-        moveToFolderId: rootFolderId || undefined,
-      });
-      spreadsheetId = sheetRes.spreadsheetId;
-      spreadsheetUrl = sheetRes.spreadsheetUrl;
-      createdSheets = sheetRes.createdSheets;
-      seededDefaults = sheetRes.seededDefaults;
-    } else if (spreadsheetId && isSheetsConfigured()) {
-      const initRes = await initializeDatabase();
-      createdSheets = initRes.createdSheets;
-      seededDefaults = initRes.seededDefaults;
-    }
-
-    if (rootFolderId && isDriveConfigured()) {
-      if (Object.keys(folders).length === 0) {
-        const folderRes = await createFolderStructure();
-        folders = folderRes.folders;
-      } else if (spreadsheetId && isSheetsConfigured()) {
-        try {
-          await upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
-            setting_key: 'drive_subfolder_ids_json',
-            setting_value: JSON.stringify(folders),
-            deskripsi: 'Mapping ID subfolder Google Drive JALENKU INDONESIA',
-          });
-        } catch {
-          // ignore if Settings write fails
-        }
-      }
-    }
-
-    try {
-      await recordAdminLog(
-        req.userRecord!.firebase_uid,
-        'PROVISION_WORKSPACE',
-        `Sheets=${spreadsheetId || '-'}, Drive=${rootFolderId || '-'}`
-      );
-    } catch {
-      // ignore non-fatal log error
-    }
-
-    res.json({
-      ok: true,
-      spreadsheetId,
-      spreadsheetUrl,
-      rootFolderId,
-      rootFolderUrl,
-      folders,
-      createdSheets,
-      seededDefaults,
-    });
-  } catch (err) {
-    const formatted = formatGoogleWorkspaceError(err);
-    res.status(formatted.status).json({
-      error: formatted.message,
-      ...(formatted.code ? { code: formatted.code } : {}),
-    });
-  }
-});
-
 adminRouter.post('/admin/integrations/sync-sheets', async (req: AuthedRequest, res) => {
   try {
     const direction = req.body.direction === 'pull' ? 'pull' : 'push';
@@ -1494,23 +1446,7 @@ adminRouter.post('/admin/integrations/test', async (_req, res) => {
     ? { ...driveRest, error: driveFmt.message, ...(driveFmt.code ? { code: driveFmt.code } : {}) }
     : driveRest;
 
-  let gasStatus: { connected: boolean; error?: string } = {
-    connected: false,
-    error: 'GAS_WEB_APP_URL atau GAS_SHARED_SECRET belum dikonfigurasi.',
-  };
-  if (process.env.GAS_WEB_APP_URL && process.env.GAS_SHARED_SECRET) {
-    try {
-      const resp = await fetch(process.env.GAS_WEB_APP_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ secret: process.env.GAS_SHARED_SECRET, action: 'ping' }),
-      });
-      const json = (await resp.json()) as { ok?: boolean; error?: string };
-      gasStatus = { connected: Boolean(resp.ok && json.ok), error: json.error };
-    } catch (err) {
-      gasStatus = { connected: false, error: err instanceof Error ? err.message : 'Gagal menghubungi GAS' };
-    }
-  }
+  const gasStatus = await testGasConnection();
   res.json({ sheets, drive, gas: gasStatus });
 });
 

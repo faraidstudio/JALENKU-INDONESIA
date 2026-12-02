@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Plus,
   Trash2,
@@ -14,9 +14,7 @@ import {
   RefreshCw,
   FolderOpen,
   FileSpreadsheet,
-  Sparkles,
   Download,
-  LogOut,
   X,
   CreditCard,
   ShieldCheck,
@@ -25,17 +23,16 @@ import {
   EyeOff,
 } from 'lucide-react';
 import {
-  ApiError,
   apiRequest,
   formatDateId,
   formatRupiah,
   getAuthHeaders,
+  setGasResourceHints,
   setWorkspaceResourceHints,
 } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { StoreLogo } from '../../components/StoreLogo';
-import { GoogleWorkspaceButton } from '../../components/GoogleWorkspaceButton';
 import {
   downloadExcelWorkbook,
   getWibFileDate,
@@ -60,6 +57,7 @@ interface WorkspaceStatusPayload {
   rootFolderOverridden?: boolean;
   updatedAt: string | null;
   hasWorkspaceToken: boolean;
+  gasBridgeConfigured?: boolean;
   sheetsConfigured: boolean;
   driveConfigured: boolean;
   sheetsConnected?: boolean;
@@ -77,13 +75,6 @@ interface WorkspaceStatusPayload {
   envRootFolderIdSet?: boolean;
   spreadsheetUrl: string | null;
   rootFolderUrl: string | null;
-}
-
-interface WorkspaceBrowsePayload {
-  userEmail?: string;
-  userName?: string;
-  spreadsheets: Array<{ id: string; name: string; modifiedTime?: string; webViewLink?: string }>;
-  folders: Array<{ id: string; name: string; modifiedTime?: string; webViewLink?: string }>;
 }
 
 interface ConfirmDialogState {
@@ -112,20 +103,20 @@ interface MidtransConfigView {
   };
 }
 
+interface GasConfigView {
+  webAppUrl: string;
+  hasSharedSecret: boolean;
+  sharedSecretMask: string;
+  configured: boolean;
+  source: 'app_settings' | 'env' | 'none';
+}
+
 export function AdminSystemSection({
   tab,
 }: {
   tab: 'points' | 'vouchers' | 'drive' | 'integrations' | 'app-settings' | 'logs';
 }) {
-  const {
-    appConfig,
-    refreshConfig,
-    workspaceConnected,
-    workspaceUserEmail,
-    authBusy,
-    connectGoogleWorkspace,
-    disconnectGoogleWorkspace,
-  } = useAuth();
+  const { appConfig, refreshConfig } = useAuth();
   const { showToast } = useToast();
 
   const [vouchers, setVouchers] = useState<VoucherRecord[]>([]);
@@ -137,8 +128,6 @@ export function AdminSystemSection({
   const [workspaceStatus, setWorkspaceStatus] = useState<WorkspaceStatusPayload | null>(null);
   const [spreadsheetIdInput, setSpreadsheetIdInput] = useState('');
   const [rootFolderIdInput, setRootFolderIdInput] = useState('');
-  const [browseData, setBrowseData] = useState<WorkspaceBrowsePayload | null>(null);
-  const [browseOpen, setBrowseOpen] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
 
   const [newVoucher, setNewVoucher] = useState<Partial<VoucherRecord>>({
@@ -158,7 +147,6 @@ export function AdminSystemSection({
   const [diagResult, setDiagResult] = useState<Record<string, unknown> | null>(null);
   const [testEmailTarget, setTestEmailTarget] = useState('');
   const [busy, setBusy] = useState(false);
-  const connectFlowActiveRef = useRef(false);
 
   const [midtransView, setMidtransView] = useState<MidtransConfigView | null>(null);
   const [midtransMode, setMidtransMode] = useState<'sandbox' | 'production'>('sandbox');
@@ -175,6 +163,16 @@ export function AdminSystemSection({
   const [midtransTestRes, setMidtransTestRes] = useState<{
     ok: boolean;
     mode: string;
+    message: string;
+  } | null>(null);
+
+  const [gasView, setGasView] = useState<GasConfigView | null>(null);
+  const [gasWebAppUrlInput, setGasWebAppUrlInput] = useState('');
+  const [gasSharedSecretInput, setGasSharedSecretInput] = useState('');
+  const [clearGasSharedSecret, setClearGasSharedSecret] = useState(false);
+  const [showGasSecret, setShowGasSecret] = useState(false);
+  const [gasTestRes, setGasTestRes] = useState<{
+    ok: boolean;
     message: string;
   } | null>(null);
 
@@ -232,7 +230,19 @@ export function AdminSystemSection({
         ]);
         setDriveFiles(dRes.files);
       } else if (tab === 'integrations') {
-        await loadWorkspaceStatus(true);
+        const [, gRes] = await Promise.all([
+          loadWorkspaceStatus(true),
+          apiRequest<{ gas: GasConfigView }>('/api/admin/integrations/gas').catch(() => null),
+        ]);
+        if (gRes?.gas) {
+          setGasView(gRes.gas);
+          setGasWebAppUrlInput(gRes.gas.webAppUrl || '');
+          setGasSharedSecretInput('');
+          setClearGasSharedSecret(false);
+          if (gRes.gas.webAppUrl) {
+            setGasResourceHints(gRes.gas.webAppUrl, undefined);
+          }
+        }
       } else if (tab === 'app-settings' || tab === 'logs') {
         const [sRes, mRes] = await Promise.all([
           apiRequest<{ settings: Record<string, string>; logs: AdminLogRecord[] }>('/api/admin/settings'),
@@ -261,9 +271,8 @@ export function AdminSystemSection({
   }, [tab, showToast, loadWorkspaceStatus]);
 
   useEffect(() => {
-    if (connectFlowActiveRef.current) return;
     loadData();
-  }, [loadData, workspaceConnected]);
+  }, [loadData]);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -352,172 +361,10 @@ export function AdminSystemSection({
 
   const handleWorkspaceFailure = useCallback(
     (err: unknown, fallback: string) => {
-      const apiErr = err instanceof ApiError ? err : null;
-      const code = apiErr?.code || (err as { code?: string })?.code || '';
-      if (
-        code === 'WORKSPACE_TOKEN_EXPIRED' ||
-        code === 'WORKSPACE_TOKEN_MISSING' ||
-        code === 'WORKSPACE_INSUFFICIENT_SCOPE'
-      ) {
-        disconnectGoogleWorkspace();
-      }
       showToast(err instanceof Error ? err.message : fallback, 'error');
     },
-    [disconnectGoogleWorkspace, showToast]
+    [showToast]
   );
-
-  const handleConnectWorkspace = async () => {
-    connectFlowActiveRef.current = true;
-    try {
-      const currentSheet = spreadsheetIdInput.trim();
-      const currentFolder = rootFolderIdInput.trim();
-      const hasConfiguredIds = Boolean(currentSheet || currentFolder);
-      const wasIntentionallyCleared = Boolean(
-        !hasConfiguredIds &&
-          (workspaceStatus?.spreadsheetOverridden || workspaceStatus?.rootFolderOverridden)
-      );
-
-      await connectGoogleWorkspace();
-
-      if (hasConfiguredIds || wasIntentionallyCleared) {
-        const synced = await apiRequest<WorkspaceStatusPayload>('/api/admin/integrations/workspace-config', {
-          method: 'PUT',
-          body: JSON.stringify({
-            spreadsheetId: currentSheet,
-            rootFolderId: currentFolder,
-          }),
-        });
-        setWorkspaceStatus(synced);
-        setSpreadsheetIdInput(synced.spreadsheetId || '');
-        setRootFolderIdInput(synced.rootFolderId || '');
-        syncHintsFromStatus(synced);
-        await refreshConfig();
-
-        if (!hasConfiguredIds) {
-          showToast(
-            'Akun Google terhubung! Masukkan ID di form, klik "Pilih dari Drive", atau klik "Buat Otomatis Baru" untuk menautkan Spreadsheet & Drive.',
-            'info'
-          );
-          return;
-        }
-
-        const sheetIssue = currentSheet && !synced.sheetsConnected ? synced.sheetsError : '';
-        const driveIssue = currentFolder && !synced.driveConnected ? synced.driveError : '';
-        if (sheetIssue || driveIssue) {
-          showToast(sheetIssue || driveIssue || 'Sebagian koneksi Google perlu diperiksa.', 'error');
-        } else {
-          showToast(
-            'Akun Google terhubung, 19 sheet & folder Drive berhasil diverifikasi dan siap digunakan!',
-            'success'
-          );
-        }
-        return;
-      }
-
-      let detected: {
-        needsProvisioning: boolean;
-        spreadsheetId: string;
-        rootFolderId: string;
-        sheetsFound: boolean;
-        driveFound: boolean;
-        sheetsConnected?: boolean;
-        driveConnected?: boolean;
-        sheetsError?: string;
-        driveError?: string;
-      } | null = null;
-
-      try {
-        detected = await apiRequest<{
-          needsProvisioning: boolean;
-          spreadsheetId: string;
-          rootFolderId: string;
-          sheetsFound: boolean;
-          driveFound: boolean;
-          sheetsConnected?: boolean;
-          driveConnected?: boolean;
-          sheetsError?: string;
-          driveError?: string;
-        }>('/api/admin/integrations/auto-detect', { method: 'POST' });
-        setWorkspaceResourceHints(detected.spreadsheetId || null, detected.rootFolderId || null);
-      } catch (detectErr) {
-        const apiErr = detectErr instanceof ApiError ? detectErr : null;
-        if (
-          apiErr &&
-          (apiErr.code === 'WORKSPACE_TOKEN_EXPIRED' ||
-            apiErr.code === 'WORKSPACE_INSUFFICIENT_SCOPE' ||
-            apiErr.code === 'GOOGLE_API_DISABLED' ||
-            apiErr.status === 401 ||
-            apiErr.status === 403)
-        ) {
-          handleWorkspaceFailure(detectErr, 'Gagal mengakses Google Drive & Sheets.');
-          return;
-        }
-      }
-
-      await refreshConfig();
-      await loadWorkspaceStatus(true);
-      if (tab === 'drive') {
-        await loadData();
-      }
-
-      if (detected && !detected.needsProvisioning) {
-        if (detected.sheetsConnected && detected.driveConnected) {
-          showToast(
-            'Akun Google terhubung! Folder Drive (6 subfolder) & Spreadsheet (19 sheet) otomatis terdeteksi dan siap digunakan.',
-            'success'
-          );
-        } else {
-          showToast(
-            detected.sheetsError || detected.driveError || 'Akun Google terhubung, periksa izin resource Drive/Sheets.',
-            'error'
-          );
-        }
-      } else if (detected && detected.needsProvisioning) {
-        setConfirmDialog({
-          title: 'Buat Otomatis Folder Google Drive & Spreadsheet Toko?',
-          description:
-            'ID Spreadsheet atau Folder Drive belum diisi dan belum ditemukan di Google Drive Anda. Ingin membuat folder Drive (6 subfolder) & Spreadsheet (19 sheet) baru secara otomatis sekarang?',
-          confirmLabel: 'Buat Sekarang',
-          onConfirm: async () => {
-            const provRes = await apiRequest<{
-              spreadsheetId?: string;
-              rootFolderId?: string;
-            }>('/api/admin/integrations/provision-workspace', {
-              method: 'POST',
-              body: JSON.stringify({ createDrive: true, createSheets: true }),
-            });
-            setWorkspaceResourceHints(provRes.spreadsheetId || null, provRes.rootFolderId || null);
-            showToast('Folder Drive & Spreadsheet 19 sheet berhasil dibuat dan ID-nya diisi ke form!', 'success');
-            await refreshConfig();
-            await loadWorkspaceStatus(true);
-          },
-        });
-      } else {
-        showToast('Akun Google Workspace (Sheets & Drive) berhasil dihubungkan.', 'success');
-      }
-    } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        return;
-      }
-      handleWorkspaceFailure(err, 'Gagal menghubungkan akun Google');
-    } finally {
-      connectFlowActiveRef.current = false;
-    }
-  };
-
-  const handleBrowseWorkspace = async () => {
-    setBusy(true);
-    try {
-      const res = await apiRequest<WorkspaceBrowsePayload>('/api/admin/integrations/workspace-browse');
-      setBrowseData(res);
-      setBrowseOpen(true);
-    } catch (err) {
-      handleWorkspaceFailure(err, 'Gagal menelusuri Google Drive');
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const handleSaveWorkspaceIds = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -553,9 +400,9 @@ export function AdminSystemSection({
           'ID tersimpan! Google Spreadsheet (19 sheet) & Google Drive (6 subfolder) berhasil terhubung.',
           'success'
         );
-      } else if (!saved.hasWorkspaceToken && !saved.sheetsServiceAccount && !saved.driveServiceAccount) {
+      } else if (!saved.gasBridgeConfigured && !saved.sheetsServiceAccount && !saved.driveServiceAccount) {
         showToast(
-          'ID berhasil disimpan. Klik tombol "Sign in with Google" di panel Integrasi agar aplikasi terhubung & bisa menginisialisasi sheet/folder.',
+          'ID berhasil disimpan. Lengkapi GAS Web App URL & Shared Secret pada form di bawah agar Google Sheets & Drive langsung terhubung.',
           'info'
         );
       } else {
@@ -563,15 +410,6 @@ export function AdminSystemSection({
           (hasSheet && !saved.sheetsConnected ? saved.sheetsError : '') ||
           (hasFolder && !saved.driveConnected ? saved.driveError : '') ||
           'ID disimpan, namun gagal memverifikasi akses ke Google.';
-        const errCode =
-          (hasSheet && !saved.sheetsConnected ? saved.sheetsCode : '') ||
-          (hasFolder && !saved.driveConnected ? saved.driveCode : '');
-        if (
-          errCode === 'WORKSPACE_TOKEN_EXPIRED' ||
-          errCode === 'WORKSPACE_INSUFFICIENT_SCOPE'
-        ) {
-          disconnectGoogleWorkspace();
-        }
         showToast(firstErr, 'error');
       }
     } catch (err) {
@@ -633,25 +471,70 @@ export function AdminSystemSection({
     }
   };
 
-  const handleResetWorkspaceIds = async () => {
+  const handleSaveGas = async (e: React.FormEvent) => {
+    e.preventDefault();
     setBusy(true);
     try {
-      const resetCfg = await apiRequest<WorkspaceStatusPayload>('/api/admin/integrations/workspace-config', {
+      const nextUrl = gasWebAppUrlInput.trim();
+      const nextSecret = gasSharedSecretInput.trim();
+      const res = await apiRequest<{ ok: boolean; gas: GasConfigView }>('/api/admin/integrations/gas', {
         method: 'PUT',
-        body: JSON.stringify({ resetToEnv: true }),
+        body: JSON.stringify({
+          webAppUrl: nextUrl,
+          sharedSecret: nextSecret || undefined,
+          clearSharedSecret: clearGasSharedSecret,
+        }),
       });
-      setWorkspaceResourceHints(null, null);
-      setWorkspaceStatus(resetCfg);
-      setSpreadsheetIdInput(resetCfg.spreadsheetId || '');
-      setRootFolderIdInput(resetCfg.rootFolderId || '');
-      await refreshConfig();
+      setGasResourceHints(
+        res.gas.webAppUrl || '',
+        clearGasSharedSecret ? '' : nextSecret ? nextSecret : undefined
+      );
+      setGasView(res.gas);
+      setGasWebAppUrlInput(res.gas.webAppUrl || '');
+      setGasSharedSecretInput('');
+      setClearGasSharedSecret(false);
       await loadWorkspaceStatus(true);
-      showToast('Konfigurasi ID dipulihkan dari Environment Variables Vercel/Server.', 'info');
+      await refreshConfig();
+      showToast(
+        res.gas.configured
+          ? 'Konfigurasi Google Apps Script (GAS) disimpan dan aktif untuk Email, Sheets & Drive.'
+          : 'Pengaturan GAS disimpan.',
+        'success'
+      );
     } catch (err) {
-      handleWorkspaceFailure(err, 'Gagal memulihkan konfigurasi ID');
+      showToast(err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi GAS', 'error');
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleTestGas = async () => {
+    setBusy(true);
+    setGasTestRes(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; message: string }>('/api/admin/integrations/gas/test', {
+        method: 'POST',
+      });
+      setGasTestRes(res);
+      showToast(res.message, res.ok ? 'success' : 'error');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menguji koneksi GAS', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGenerateGasSecret = () => {
+    const bytes = new Uint8Array(24);
+    if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    const token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    setGasSharedSecretInput(token);
+    setClearGasSharedSecret(false);
+    setShowGasSecret(true);
   };
 
   const runConfirmed = async () => {
@@ -1065,8 +948,6 @@ export function AdminSystemSection({
   }
 
   if (tab === 'drive') {
-    const driveActive = Boolean(workspaceStatus?.driveConfigured || workspaceConnected);
-
     return (
       <div className="space-y-6">
         {confirmationModalEl}
@@ -1121,24 +1002,6 @@ export function AdminSystemSection({
           </div>
         </div>
 
-        {!workspaceConnected && !workspaceStatus?.driveServiceAccount && (
-          <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <div className="text-xs font-bold text-slate-900 dark:text-white">
-                Hubungkan Akun Google Drive Anda
-              </div>
-              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                Masuk dengan akun Google untuk langsung mengakses folder, mengunggah aset, dan mengelola file Google Drive toko Anda.
-              </p>
-            </div>
-            <GoogleWorkspaceButton
-              onClick={() => void handleConnectWorkspace()}
-              disabled={authBusy}
-              label={authBusy ? 'Menghubungkan...' : 'Sign in with Google'}
-            />
-          </div>
-        )}
-
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-3">
             <select
@@ -1187,8 +1050,8 @@ export function AdminSystemSection({
             <span className="font-semibold text-slate-800 dark:text-slate-200">
               {workspaceStatus?.driveConfigured
                 ? 'Terhubung Langsung (Google Drive)'
-                : driveActive
-                  ? 'Terhubung (Pilih / Buat Folder Root di tab Integrasi)'
+                : workspaceStatus?.rootFolderId
+                  ? 'ID Tersimpan (Menunggu Konfigurasi GAS Web App)'
                   : 'Mode Preview Lokal'}
             </span>
           </div>
@@ -1300,26 +1163,26 @@ export function AdminSystemSection({
         ok: sheetsReady,
         detail: sheetsReady
           ? workspaceStatus?.spreadsheetTitle
-            ? `Terhubung: ${workspaceStatus.spreadsheetTitle} (${workspaceStatus.sheetCount ?? 19} sheet)`
+            ? `Terhubung via GAS: ${workspaceStatus.spreadsheetTitle} (${workspaceStatus.sheetCount ?? 19} sheet)`
             : 'Terhubung ke Google Spreadsheet'
           : workspaceStatus?.sheetsError
             ? workspaceStatus.sheetsError
             : workspaceStatus?.spreadsheetId
-              ? 'ID tersimpan — klik "Sign in with Google" atau atur Service Account'
-              : 'Klik "Sign in with Google" atau masukkan ID Spreadsheet di form',
+              ? 'ID tersimpan — atur GAS Web App URL & Shared Secret di bawah untuk mengaktifkan'
+              : 'Masukkan ID Spreadsheet pada form di atas untuk menghubungkan database',
       },
       {
         name: 'Google Drive API (Penyimpanan File)',
         ok: driveReady,
         detail: driveReady
           ? workspaceStatus?.rootFolderName
-            ? `Terhubung: Folder "${workspaceStatus.rootFolderName}"`
+            ? `Terhubung via GAS: Folder "${workspaceStatus.rootFolderName}"`
             : 'Terhubung ke Folder Google Drive'
           : workspaceStatus?.driveError
             ? workspaceStatus.driveError
             : workspaceStatus?.rootFolderId
-              ? 'ID tersimpan — klik "Sign in with Google" atau atur Service Account'
-              : 'Klik "Sign in with Google" atau masukkan ID Folder Drive di form',
+              ? 'ID tersimpan — atur GAS Web App URL & Shared Secret di bawah untuk mengaktifkan'
+              : 'Masukkan ID Folder Root Drive pada form di atas untuk menghubungkan penyimpanan',
       },
       {
         name: 'Firebase Authentication (Web + Admin SDK)',
@@ -1335,16 +1198,16 @@ export function AdminSystemSection({
         ok: integ?.midtransConfigured,
         detail: integ?.midtransConfigured
           ? integ?.midtransIsProduction
-            ? 'Mode Production (Live) Aktif'
-            : 'Mode Sandbox (Uji Coba) Aktif'
-          : 'Mode Sandbox Preview — atur key di menu Pengaturan Aplikasi',
+            ? 'Mode Production (Live) Aktif dari Pengaturan Aplikasi'
+            : 'Mode Sandbox (Uji Coba) Aktif dari Pengaturan Aplikasi'
+          : 'Belum diatur — isi Client Key, Server Key & Mode di Pengaturan Aplikasi',
       },
       {
         name: 'Google Apps Script Email & Scheduler (WIB)',
-        ok: integ?.gasConfigured,
-        detail: integ?.gasConfigured
-          ? 'Aktif via GAS MailApp (tanpa client_email)'
-          : 'Menunggu GAS_WEB_APP_URL',
+        ok: Boolean(gasView?.configured ?? integ?.gasConfigured),
+        detail: (gasView?.configured ?? integ?.gasConfigured)
+          ? 'Aktif via Pengaturan GAS Admin (MailApp WIB)'
+          : 'Atur URL Web App GAS & Shared Secret pada form di bawah',
       },
     ];
 
@@ -1470,36 +1333,15 @@ export function AdminSystemSection({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {workspaceStatus?.sheetsServiceAccount || workspaceStatus?.driveServiceAccount ? (
+              {workspaceStatus?.gasBridgeConfigured || gasView?.configured ? (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  Service Account Aktif
+                  Terhubung via GAS Web App
                 </span>
-              ) : null}
-              {workspaceConnected ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    Google Terhubung{workspaceUserEmail ? `: ${workspaceUserEmail}` : ''}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      disconnectGoogleWorkspace();
-                      showToast('Sesi izin Google Workspace diputus.', 'info');
-                    }}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    Putuskan
-                  </button>
-                </div>
               ) : (
-                <GoogleWorkspaceButton
-                  onClick={() => void handleConnectWorkspace()}
-                  disabled={authBusy}
-                  label={authBusy ? 'Menghubungkan...' : 'Sign in with Google'}
-                />
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                  Menunggu GAS Web App
+                </span>
               )}
             </div>
           </div>
@@ -1543,7 +1385,7 @@ export function AdminSystemSection({
                 className="w-full px-3.5 py-2.5 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
               <p className="text-[11px] text-slate-500">
-                Nama variabel Vercel: <code className="font-mono font-semibold">GOOGLE_SPREADSHEET_ID</code>
+                Tersimpan otomatis di sistem &amp; aktif di Vercel tanpa perlu input Env manual.
               </p>
             </div>
 
@@ -1585,19 +1427,19 @@ export function AdminSystemSection({
                 className="w-full px-3.5 py-2.5 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
               <p className="text-[11px] text-slate-500">
-                Nama variabel Vercel: <code className="font-mono font-semibold">GOOGLE_DRIVE_ROOT_FOLDER_ID</code>
+                Tersimpan otomatis di sistem &amp; aktif di Vercel tanpa perlu input Env manual.
               </p>
             </div>
           </div>
 
           {(spreadsheetIdInput.trim() || rootFolderIdInput.trim()) &&
-            !workspaceConnected &&
-            !(workspaceStatus?.sheetsServiceAccount && workspaceStatus?.driveServiceAccount) && (
+            !(workspaceStatus?.gasBridgeConfigured || gasView?.configured || (workspaceStatus?.sheetsServiceAccount && workspaceStatus?.driveServiceAccount)) && (
               <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 p-3.5 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-100">
                 <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 <div>
-                  <strong>ID sudah tersimpan, menunggu izin akses Google:</strong> klik tombol{' '}
-                  <strong>Sign in with Google</strong> di pojok kanan atas panel ini agar aplikasi memiliki izin membaca &amp; menginisialisasi Spreadsheet serta Folder Drive Anda saat ini (atau lengkapi Service Account di Environment Variables Vercel).
+                  <strong>ID tersimpan, menunggu Google Apps Script (GAS):</strong> lengkapi{' '}
+                  <span className="font-semibold">GAS Web App URL</span> &amp;{' '}
+                  <span className="font-semibold">Shared Secret</span> pada form di bawah agar Google Sheets, Google Drive, dan seluruh Email Otomatis aktif langsung menggunakan akun Google Anda.
                 </div>
               </div>
             )}
@@ -1637,51 +1479,6 @@ export function AdminSystemSection({
             >
               <FolderPlus className="w-3.5 h-3.5" />
               Buat 6 Subfolder Drive
-            </button>
-
-            <button
-              type="button"
-              disabled={!workspaceConnected || busy}
-              onClick={() =>
-                setConfirmDialog({
-                  title: 'Buat Otomatis Spreadsheet & Folder Drive Baru?',
-                  description:
-                    'Dengan izin Anda, aplikasi akan membuat folder baru "JALENKU INDONESIA" (6 subfolder) di Google Drive dan spreadsheet baru "JALENKU INDONESIA DATABASE" (19 sheet), lalu mengisi ID-nya ke form.',
-                  confirmLabel: 'Buat Sekarang',
-                  onConfirm: async () => {
-                    const provRes = await apiRequest<{
-                      spreadsheetId?: string;
-                      rootFolderId?: string;
-                    }>('/api/admin/integrations/provision-workspace', {
-                      method: 'POST',
-                      body: JSON.stringify({ createDrive: true, createSheets: true, forceNew: true }),
-                    });
-                    syncHintsFromStatus({
-                      spreadsheetId: provRes.spreadsheetId || workspaceStatus?.spreadsheetId || null,
-                      rootFolderId: provRes.rootFolderId || workspaceStatus?.rootFolderId || null,
-                      spreadsheetOverridden: Boolean(provRes.spreadsheetId) || workspaceStatus?.spreadsheetOverridden,
-                      rootFolderOverridden: Boolean(provRes.rootFolderId) || workspaceStatus?.rootFolderOverridden,
-                    });
-                    showToast('Spreadsheet 19 sheet dan Root Folder Drive baru berhasil dibuat & diisi ke form!', 'success');
-                    await refreshConfig();
-                    await loadWorkspaceStatus(true);
-                  },
-                })
-              }
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              Buat Otomatis Baru
-            </button>
-
-            <button
-              type="button"
-              disabled={!workspaceConnected || busy}
-              onClick={() => void handleBrowseWorkspace()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
-            >
-              <FolderOpen className="w-3.5 h-3.5" />
-              Pilih dari Drive
             </button>
 
             <button
@@ -1753,170 +1550,7 @@ export function AdminSystemSection({
                 Hapus Semua ID
               </button>
             )}
-
-            {(workspaceStatus?.envSpreadsheetIdSet || workspaceStatus?.envRootFolderIdSet) &&
-              (workspaceStatus?.spreadsheetOverridden || workspaceStatus?.rootFolderOverridden) && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleResetWorkspaceIds()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-slate-500 hover:text-blue-600 dark:hover:text-blue-400"
-                >
-                  Pulihkan dari Env Vercel
-                </button>
-              )}
           </div>
-
-          {(workspaceStatus?.spreadsheetId || workspaceStatus?.rootFolderId) && (
-            <div className="rounded-xl border border-blue-200/80 dark:border-blue-900/50 bg-blue-50/60 dark:bg-blue-950/30 p-3.5 flex flex-col gap-2">
-              <div className="text-[11px] font-semibold text-blue-900 dark:text-blue-200">
-                Sinkronisasi Permanen Vercel: setelah menyimpan ID di form di atas, salin kedua ID berikut ke Vercel → Project Settings → Environment Variables (agar pelanggan publik &amp; webhook selalu membaca resource yang sama):
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {workspaceStatus.spreadsheetId && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(workspaceStatus.spreadsheetId);
-                      showToast('GOOGLE_SPREADSHEET_ID disalin.', 'success');
-                    }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:bg-blue-50"
-                  >
-                    <Copy className="w-3 h-3 text-blue-600" />
-                    GOOGLE_SPREADSHEET_ID: {workspaceStatus.spreadsheetId}
-                  </button>
-                )}
-                {workspaceStatus.rootFolderId && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(workspaceStatus.rootFolderId);
-                      showToast('GOOGLE_DRIVE_ROOT_FOLDER_ID disalin.', 'success');
-                    }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 text-[11px] font-mono text-slate-700 dark:text-slate-200 hover:bg-blue-50"
-                  >
-                    <Copy className="w-3 h-3 text-blue-600" />
-                    GOOGLE_DRIVE_ROOT_FOLDER_ID: {workspaceStatus.rootFolderId}
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Drive Picker Browser */}
-          {browseOpen && browseData && (
-            <div className="border-t border-slate-200 dark:border-slate-800 pt-4 space-y-4">
-              <div className="flex items-center justify-between">
-                <div className="text-xs font-bold text-slate-900 dark:text-white">
-                  Pilih Spreadsheet atau Folder Google Drive ({browseData.userEmail || 'Akun Google'})
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setBrowseOpen(false)}
-                  className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-                >
-                  Tutup Daftar
-                </button>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-2 max-h-60 overflow-y-auto">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                    Google Sheets ({browseData.spreadsheets.length})
-                  </div>
-                  {browseData.spreadsheets.length === 0 ? (
-                    <div className="text-xs text-slate-500 py-2">Belum ada file Google Sheets.</div>
-                  ) : (
-                    browseData.spreadsheets.map((s) => (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() =>
-                          setConfirmDialog({
-                            title: `Gunakan Spreadsheet "${s.name}"?`,
-                            description: `Aplikasi akan langsung menautkan "${s.name}" sebagai database Google Sheets toko Anda.`,
-                            confirmLabel: 'Tautkan Spreadsheet',
-                            onConfirm: async () => {
-                              const cfgRes = await apiRequest<WorkspaceStatusPayload>(
-                                '/api/admin/integrations/workspace-config',
-                                {
-                                  method: 'PUT',
-                                  body: JSON.stringify({ spreadsheetId: s.id }),
-                                }
-                              );
-                              syncHintsFromStatus({
-                                spreadsheetId: cfgRes.spreadsheetId || s.id,
-                                rootFolderId: cfgRes.rootFolderId ?? workspaceStatus?.rootFolderId ?? null,
-                                spreadsheetOverridden: true,
-                                rootFolderOverridden:
-                                  cfgRes.rootFolderOverridden ?? workspaceStatus?.rootFolderOverridden,
-                              });
-                              await refreshConfig();
-                              await loadWorkspaceStatus();
-                              setBrowseOpen(false);
-                              showToast(`Spreadsheet "${s.name}" berhasil ditautkan.`, 'success');
-                            },
-                          })
-                        }
-                        className="w-full text-left px-3 py-2 rounded-lg border border-slate-100 dark:border-slate-800 hover:border-blue-500 hover:bg-blue-50/50 dark:hover:bg-blue-950/30 transition-colors"
-                      >
-                        <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">{s.name}</div>
-                        <div className="text-[10px] text-slate-500 truncate">Klik untuk menautkan otomatis</div>
-                      </button>
-                    ))
-                  )}
-                </div>
-
-                <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-2 max-h-60 overflow-y-auto">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                    <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
-                    Folder Google Drive ({browseData.folders.length})
-                  </div>
-                  {browseData.folders.length === 0 ? (
-                    <div className="text-xs text-slate-500 py-2">Belum ada folder di Drive.</div>
-                  ) : (
-                    browseData.folders.map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() =>
-                          setConfirmDialog({
-                            title: `Gunakan Folder "${f.name}"?`,
-                            description: `Aplikasi akan langsung menautkan folder "${f.name}" sebagai root folder penyimpanan Google Drive toko Anda.`,
-                            confirmLabel: 'Tautkan Folder',
-                            onConfirm: async () => {
-                              const cfgRes = await apiRequest<WorkspaceStatusPayload>(
-                                '/api/admin/integrations/workspace-config',
-                                {
-                                  method: 'PUT',
-                                  body: JSON.stringify({ rootFolderId: f.id }),
-                                }
-                              );
-                              syncHintsFromStatus({
-                                spreadsheetId: cfgRes.spreadsheetId ?? workspaceStatus?.spreadsheetId ?? null,
-                                rootFolderId: cfgRes.rootFolderId || f.id,
-                                spreadsheetOverridden:
-                                  cfgRes.spreadsheetOverridden ?? workspaceStatus?.spreadsheetOverridden,
-                                rootFolderOverridden: true,
-                              });
-                              await refreshConfig();
-                              await loadWorkspaceStatus();
-                              setBrowseOpen(false);
-                              showToast(`Folder "${f.name}" berhasil ditautkan.`, 'success');
-                            },
-                          })
-                        }
-                        className="w-full text-left px-3 py-2 rounded-lg border border-slate-100 dark:border-slate-800 hover:border-blue-500 hover:bg-blue-50/50 dark:hover:bg-blue-950/30 transition-colors"
-                      >
-                        <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">{f.name}</div>
-                        <div className="text-[10px] text-slate-500 truncate">Klik untuk menautkan otomatis</div>
-                      </button>
-                    ))
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
         </form>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1941,6 +1575,164 @@ export function AdminSystemSection({
             <pre>{JSON.stringify(diagResult, null, 2)}</pre>
           </div>
         )}
+
+        {/* Konfigurasi Google Apps Script (GAS Web App URL & Shared Secret) */}
+        <form
+          onSubmit={handleSaveGas}
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white font-display">
+                Konfigurasi Google Apps Script (GAS Web App URL &amp; Secret)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Atur URL Web App GAS dan Shared Secret langsung dari panel Admin ini tanpa perlu mengisi Env di Vercel.
+              </p>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold border ${
+                gasView?.configured
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-900'
+                  : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-900'
+              }`}
+            >
+              {gasView?.configured ? <CheckCircle2 className="w-3.5 h-3.5" /> : <AlertCircle className="w-3.5 h-3.5" />}
+              {gasView?.configured ? 'GAS Terkonfigurasi' : 'Belum Dikonfigurasi'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-slate-800 dark:text-slate-200">
+                GAS Web App URL
+              </label>
+              <input
+                type="url"
+                value={gasWebAppUrlInput}
+                onChange={(e) => setGasWebAppUrlInput(e.target.value)}
+                placeholder="https://script.google.com/macros/s/.../exec"
+                className="w-full px-3.5 py-2.5 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+              <p className="text-[11px] text-slate-500">
+                Salin dari hasil Deploy Web App di Google Apps Script Anda.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                  GAS Shared Secret
+                </label>
+                {gasView?.hasSharedSecret && !clearGasSharedSecret && (
+                  <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                    Tersimpan ({gasView.sharedSecretMask})
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1">
+                  <input
+                    type={showGasSecret ? 'text' : 'password'}
+                    value={gasSharedSecretInput}
+                    onChange={(e) => {
+                      setGasSharedSecretInput(e.target.value);
+                      setClearGasSharedSecret(false);
+                    }}
+                    placeholder={
+                      gasView?.hasSharedSecret && !clearGasSharedSecret
+                        ? 'Biarkan kosong jika tidak mengubah Shared Secret'
+                        : 'Masukkan atau buat Shared Secret yang sama dengan GAS'
+                    }
+                    autoComplete="new-password"
+                    className="w-full pr-9 pl-3.5 py-2.5 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowGasSecret((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    aria-label="Tampilkan GAS Shared Secret"
+                  >
+                    {showGasSecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleGenerateGasSecret}
+                  className="px-2.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                >
+                  Buat Acak
+                </button>
+                {gasSharedSecretInput.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(gasSharedSecretInput.trim());
+                      showToast('GAS Shared Secret disalin ke clipboard.', 'success');
+                    }}
+                    title="Salin Shared Secret"
+                    className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {gasView?.hasSharedSecret && !clearGasSharedSecret && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClearGasSharedSecret(true);
+                      setGasSharedSecretInput('');
+                    }}
+                    className="px-2.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 shrink-0"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Samakan nilainya dengan properti <code className="font-mono font-semibold">SHARED_SECRET</code> di Script Properties Google Apps Script.
+              </p>
+              {clearGasSharedSecret && (
+                <p className="text-[10px] text-amber-600">
+                  Shared Secret akan dikosongkan saat Anda klik Simpan.
+                </p>
+              )}
+            </div>
+          </div>
+
+          {gasTestRes && (
+            <div
+              className={`rounded-xl p-3.5 border text-xs flex items-center gap-2.5 ${
+                gasTestRes.ok
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300'
+                  : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-300'
+              }`}
+            >
+              {gasTestRes.ok ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+              <span>{gasTestRes.message}</span>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="submit"
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Simpan Konfigurasi GAS
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleTestGas()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+            >
+              <Play className="w-3.5 h-3.5" />
+              Uji Koneksi GAS
+            </button>
+          </div>
+        </form>
 
         {/* Test GAS Email Dispatch */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
@@ -2181,7 +1973,7 @@ export function AdminSystemSection({
                 Konfigurasi Midtrans Payment Gateway (Sandbox &amp; Production)
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Simpan kredensial mode Sandbox (uji coba) dan Production (live), lalu pilih mode aktif tanpa perlu mengubah kode.
+                Simpan Client Key, Server Key, dan pilih mode aktif (Sandbox/Production) langsung di sini — otomatis berlaku untuk seluruh checkout &amp; webhook tanpa perlu Env Vercel.
               </p>
             </div>
           </div>

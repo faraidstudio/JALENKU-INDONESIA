@@ -1,14 +1,191 @@
 import {
   appendSheetRow,
+  getActiveSpreadsheetId,
   getEmailConfig,
+  getSettingsMap,
+  isSheetsConfigured,
   readSheet,
   upsertSheetRow,
 } from './googleSheets.js';
-import type { EmailLogRecord, EmailQueueRecord } from '../../src/types/index.js';
-import { formatWibDateOnly, generateId, nowWibIso } from '../utils/crypto.js';
+import {
+  getRuntimeGasCredentials,
+  saveGasCredentialsToWorkspace,
+} from './workspaceContext.js';
+import { callGasWebApp } from './gasBridge.js';
+import type { EmailLogRecord, EmailQueueRecord, SettingRecord } from '../../src/types/index.js';
+import { formatWibDateOnly, generateId, isSafeHttpUrl, nowWibIso } from '../utils/crypto.js';
 
-export function isGasConfigured(): boolean {
-  return Boolean(process.env.GAS_WEB_APP_URL && process.env.GAS_SHARED_SECRET);
+export interface GasRuntimeConfig {
+  webAppUrl: string;
+  sharedSecret: string;
+  configured: boolean;
+  source: 'app_settings' | 'env' | 'none';
+}
+
+export interface GasAdminView {
+  webAppUrl: string;
+  hasSharedSecret: boolean;
+  sharedSecretMask: string;
+  configured: boolean;
+  source: 'app_settings' | 'env' | 'none';
+}
+
+function sanitizeUrlInput(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\r\n\t<>]/g, '').trim().slice(0, 500);
+}
+
+function sanitizeSecretInput(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\r\n\t<>]/g, '').trim().slice(0, 200);
+}
+
+function maskSecret(secret: string): string {
+  const clean = secret.trim();
+  if (!clean) return '';
+  if (clean.length <= 6) return '••••••';
+  return `${clean.slice(0, 4)}••••${clean.slice(-4)}`;
+}
+
+export async function getGasRuntimeConfig(): Promise<GasRuntimeConfig> {
+  const runtime = getRuntimeGasCredentials();
+  if (runtime.configured) {
+    return runtime;
+  }
+
+  // Fallback: check Settings sheet if Sheets is already accessible (e.g., via Service Account or partial local store)
+  if (isSheetsConfigured()) {
+    try {
+      const settings = await getSettingsMap();
+      const hasAppUrl = Object.prototype.hasOwnProperty.call(settings, 'gas_web_app_url');
+      const hasAppSecret = Object.prototype.hasOwnProperty.call(settings, 'gas_shared_secret');
+      const appUrl = (settings.gas_web_app_url || '').trim();
+      const appSecret = (settings.gas_shared_secret || '').trim();
+
+      if (appUrl || appSecret) {
+        const merged = saveGasCredentialsToWorkspace({
+          webAppUrl: hasAppUrl ? appUrl : runtime.webAppUrl,
+          sharedSecret: hasAppSecret ? appSecret : runtime.sharedSecret,
+        });
+        return merged;
+      }
+    } catch {
+      // Ignore if Settings sheet is unreachable
+    }
+  }
+
+  return runtime;
+}
+
+export async function getGasAdminView(): Promise<GasAdminView> {
+  const cfg = await getGasRuntimeConfig();
+  return {
+    webAppUrl: cfg.webAppUrl,
+    hasSharedSecret: Boolean(cfg.sharedSecret),
+    sharedSecretMask: maskSecret(cfg.sharedSecret),
+    configured: cfg.configured,
+    source: cfg.source,
+  };
+}
+
+export async function saveGasAdminConfig(payload: {
+  webAppUrl?: string;
+  sharedSecret?: string;
+  clearSharedSecret?: boolean;
+}): Promise<GasAdminView> {
+  const updates: Array<{ key: string; value: string; desc: string }> = [];
+  let cleanUrl: string | undefined;
+  let cleanSecret: string | undefined;
+
+  if (payload.webAppUrl !== undefined) {
+    cleanUrl = sanitizeUrlInput(payload.webAppUrl);
+    if (cleanUrl && !isSafeHttpUrl(cleanUrl)) {
+      throw new Error('URL Web App GAS tidak valid. Gunakan tautan https://script.google.com/...');
+    }
+    updates.push({
+      key: 'gas_web_app_url',
+      value: cleanUrl,
+      desc: 'URL Web App Google Apps Script untuk pengiriman email otomatis & bridge Workspace',
+    });
+  }
+
+  if (payload.clearSharedSecret) {
+    updates.push({
+      key: 'gas_shared_secret',
+      value: '',
+      desc: 'Shared Secret autentikasi Google Apps Script',
+    });
+  } else if (payload.sharedSecret !== undefined) {
+    cleanSecret = sanitizeSecretInput(payload.sharedSecret);
+    if (cleanSecret) {
+      updates.push({
+        key: 'gas_shared_secret',
+        value: cleanSecret,
+        desc: 'Shared Secret autentikasi Google Apps Script',
+      });
+    }
+  }
+
+  // Persist immediately in synchronous Workspace context + .jalenku-workspace.json
+  // so GAS Bridge becomes active even before Spreadsheet ID is saved.
+  saveGasCredentialsToWorkspace({
+    webAppUrl: cleanUrl,
+    sharedSecret: cleanSecret,
+    clearSharedSecret: payload.clearSharedSecret,
+  });
+
+  // Also mirror to Settings sheet if Spreadsheet is connected
+  if (isSheetsConfigured()) {
+    try {
+      for (const item of updates) {
+        await upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+          setting_key: item.key,
+          setting_value: item.value,
+          deskripsi: item.desc,
+        });
+      }
+    } catch {
+      // Non-fatal if Spreadsheet ID is set later
+    }
+  }
+
+  return getGasAdminView();
+}
+
+export async function testGasConnection(): Promise<{
+  connected: boolean;
+  remainingDailyEmailQuota?: number;
+  error?: string;
+}> {
+  const cfg = await getGasRuntimeConfig();
+  if (!cfg.webAppUrl || !cfg.sharedSecret) {
+    return {
+      connected: false,
+      error: 'URL Web App GAS atau Shared Secret belum diisi pada pengaturan Integrasi Admin.',
+    };
+  }
+  try {
+    const json = await callGasWebApp<{
+      ok?: boolean;
+      remainingDailyEmailQuota?: number;
+      error?: string;
+    }>('ping', {}, { webAppUrl: cfg.webAppUrl, sharedSecret: cfg.sharedSecret });
+    return {
+      connected: Boolean(json.ok),
+      remainingDailyEmailQuota: json.remainingDailyEmailQuota,
+      error: json.error,
+    };
+  } catch (err) {
+    return {
+      connected: false,
+      error: err instanceof Error ? err.message : 'Gagal menghubungi Google Apps Script',
+    };
+  }
+}
+
+export async function isGasConfigured(): Promise<boolean> {
+  const cfg = await getGasRuntimeConfig();
+  return cfg.configured;
 }
 
 function resolveEmailLogoUrl(rawUrl?: string): string {
@@ -97,9 +274,8 @@ export async function dispatchEmail(params: {
   scheduledDate?: string;
   forceResend?: boolean;
 }): Promise<{ ok: boolean; status: EmailLogRecord['status']; emailId: string; error?: string }> {
-  const config = await getEmailConfig();
+  const [config, gasCfg] = await Promise.all([getEmailConfig(), getGasRuntimeConfig()]);
 
-  // Respect global & type toggles
   if (!config.autoEmailEnabled && !params.forceResend) {
     return { ok: false, status: 'SKIPPED_DUPLICATE', emailId: '', error: 'Email otomatis dinonaktifkan' };
   }
@@ -110,7 +286,6 @@ export async function dispatchEmail(params: {
     return { ok: false, status: 'SKIPPED_DUPLICATE', emailId: '', error: 'Email admin dinonaktifkan' };
   }
 
-  // Deduplication check on unique_key
   if (!params.forceResend) {
     const logs = await readSheet<EmailLogRecord>('Email_Logs');
     const duplicate = logs.find(
@@ -121,7 +296,6 @@ export async function dispatchEmail(params: {
     }
   }
 
-  // Allow custom template overrides from admin Email_Settings
   const customTpl = config.customTemplates?.[params.emailType];
   const finalSubject = customTpl?.subject || params.subject;
   const htmlBody = customTpl?.bodyHtml
@@ -144,7 +318,7 @@ export async function dispatchEmail(params: {
   const now = nowWibIso();
   const scheduledDate = params.scheduledDate || formatWibDateOnly();
 
-  if (!isGasConfigured()) {
+  if (!gasCfg.configured) {
     const previewLog: EmailLogRecord = {
       email_id: emailId,
       recipient: params.recipient,
@@ -155,7 +329,7 @@ export async function dispatchEmail(params: {
       scheduled_date: scheduledDate,
       sent_at: now,
       status: 'QUEUED_PREVIEW',
-      error_message: 'GAS_WEB_APP_URL belum dikonfigurasi (tersimpan di antrean log preview).',
+      error_message: 'URL Web App GAS atau Shared Secret belum diatur di Pengaturan Integrasi Admin (tersimpan di antrean preview).',
       unique_key: params.uniqueKey,
     };
     await appendSheetRow<EmailLogRecord>('Email_Logs', previewLog);
@@ -177,28 +351,30 @@ export async function dispatchEmail(params: {
   }
 
   try {
-    const response = await fetch(process.env.GAS_WEB_APP_URL!, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        secret: process.env.GAS_SHARED_SECRET,
-        action: 'sendEmail',
+    await callGasWebApp(
+      'sendEmail',
+      {
+        spreadsheetId: getActiveSpreadsheetId() || '',
         recipient: params.recipient,
         recipientType: params.recipientType,
         emailType: params.emailType,
         relatedId: params.relatedId,
+        recipientName: params.recipientName,
         subject: finalSubject,
+        title: params.title,
+        bodyLines: params.bodyLines,
+        details: params.details,
+        ctaLabel: params.ctaLabel,
+        ctaUrl: params.ctaUrl,
         htmlBody,
         replyTo: config.replyToEmail,
         senderName: config.senderName,
         uniqueKey: params.uniqueKey,
         scheduledDate,
-      }),
-    });
-    const json = (await response.json()) as { ok?: boolean; error?: string };
-    if (!response.ok || !json.ok) {
-      throw new Error(json.error || `GAS HTTP ${response.status}`);
-    }
+        forceResend: Boolean(params.forceResend),
+      },
+      { webAppUrl: gasCfg.webAppUrl, sharedSecret: gasCfg.sharedSecret }
+    );
 
     await appendSheetRow<EmailLogRecord>('Email_Logs', {
       email_id: emailId,
@@ -252,7 +428,7 @@ export async function retryEmailQueueItem(queueId: string): Promise<{ ok: boolea
   const item = queue.find((q) => q.queue_id === queueId);
   if (!item) return { ok: false, error: 'Item antrean tidak ditemukan' };
 
-  const config = await getEmailConfig();
+  const [config, gasCfg] = await Promise.all([getEmailConfig(), getGasRuntimeConfig()]);
   if (item.attempt_count >= config.maxRetries) {
     await upsertSheetRow<EmailQueueRecord>('Email_Queue', 'queue_id', {
       ...item,
@@ -269,17 +445,18 @@ export async function retryEmailQueueItem(queueId: string): Promise<{ ok: boolea
     htmlBody = '';
   }
 
-  if (!isGasConfigured()) {
-    return { ok: false, error: 'GAS_WEB_APP_URL dan GAS_SHARED_SECRET belum dikonfigurasi' };
+  if (!gasCfg.configured) {
+    return {
+      ok: false,
+      error: 'URL Web App GAS dan Shared Secret belum diisi pada menu Integrasi Admin.',
+    };
   }
 
   try {
-    const response = await fetch(process.env.GAS_WEB_APP_URL!, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        secret: process.env.GAS_SHARED_SECRET,
-        action: 'sendEmail',
+    await callGasWebApp(
+      'sendEmail',
+      {
+        spreadsheetId: getActiveSpreadsheetId() || '',
         recipient: item.recipient,
         recipientType: item.recipient_type,
         emailType: item.email_type,
@@ -289,10 +466,10 @@ export async function retryEmailQueueItem(queueId: string): Promise<{ ok: boolea
         replyTo: config.replyToEmail,
         senderName: config.senderName,
         uniqueKey: `${item.unique_key}:retry:${item.attempt_count + 1}`,
-      }),
-    });
-    const json = (await response.json()) as { ok?: boolean; error?: string };
-    if (!response.ok || !json.ok) throw new Error(json.error || `HTTP ${response.status}`);
+        forceResend: true,
+      },
+      { webAppUrl: gasCfg.webAppUrl, sharedSecret: gasCfg.sharedSecret }
+    );
 
     await upsertSheetRow<EmailQueueRecord>('Email_Queue', 'queue_id', {
       ...item,

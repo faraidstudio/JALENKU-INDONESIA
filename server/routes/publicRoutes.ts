@@ -37,10 +37,13 @@ export const publicRouter = Router();
 
 publicRouter.get('/public/config', async (_req, res) => {
   try {
-    const settings = await getSettingsMap();
-    const adminHash = await getStoredPreviewAdminHash();
+    const [settings, adminHash, midtransPublic, gasConfigured] = await Promise.all([
+      getSettingsMap(),
+      getStoredPreviewAdminHash(),
+      getMidtransPublicConfig(),
+      isGasConfigured(),
+    ]);
     const firebaseWeb = getFirebaseWebConfig();
-    const midtransPublic = await getMidtransPublicConfig();
 
     res.json({
       appName: settings.app_name || 'JALENKU INDONESIA',
@@ -73,7 +76,7 @@ publicRouter.get('/public/config', async (_req, res) => {
         firebaseConfigSource: getFirebaseConfigSource(),
         midtransConfigured: midtransPublic.configured,
         midtransIsProduction: midtransPublic.isProduction,
-        gasConfigured: isGasConfigured(),
+        gasConfigured,
         storageMode: isSheetsConfigured() ? 'google_sheets' : 'memory_preview',
         adminClaimed: Boolean(adminHash),
         adminEnvConfigured: Boolean(process.env.ADMIN_PREVIEW_PASSCODE || process.env.ADMIN_FIREBASE_UIDS),

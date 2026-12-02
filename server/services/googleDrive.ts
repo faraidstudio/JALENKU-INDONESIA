@@ -5,8 +5,10 @@ import {
   createOAuthClientFromToken,
   getRequestGoogleAccessToken,
   getWorkspaceResourceConfig,
+  isGasBridgeConfigured,
   saveWorkspaceResourceConfig,
 } from './workspaceContext.js';
+import { callGasWebApp } from './gasBridge.js';
 import type { SettingRecord } from '../../src/types/index.js';
 
 export const DRIVE_SUBFOLDERS = [
@@ -37,11 +39,18 @@ export function hasServiceAccountDrive(): boolean {
   );
 }
 
+function shouldUseGasDriveBridge(): boolean {
+  if (getRequestGoogleAccessToken()) return false;
+  if (process.env.GOOGLE_CLIENT_EMAIL && process.env.GOOGLE_PRIVATE_KEY) return false;
+  return isGasBridgeConfigured();
+}
+
 export function isDriveConfigured(): boolean {
   const rootId = getActiveRootFolderId();
   if (!rootId) return false;
   if (getRequestGoogleAccessToken()) return true;
-  return Boolean(process.env.GOOGLE_CLIENT_EMAIL && process.env.GOOGLE_PRIVATE_KEY);
+  if (process.env.GOOGLE_CLIENT_EMAIL && process.env.GOOGLE_PRIVATE_KEY) return true;
+  return isGasBridgeConfigured();
 }
 
 let cachedServiceAccountDriveClient: drive_v3.Drive | null = null;
@@ -88,8 +97,28 @@ export async function createFolderStructure(): Promise<{
     return { rootFolderId: 'PREVIEW-ROOT', folders: mockMap, mode: 'memory_preview' };
   }
 
-  const drive = getDriveClient();
   const rootId = getActiveRootFolderId();
+
+  if (shouldUseGasDriveBridge()) {
+    const gasRes = await callGasWebApp<{
+      ok?: boolean;
+      rootFolderId?: string;
+      folders?: Record<string, string>;
+    }>('initDriveFolders', { rootFolderId: rootId });
+    const folderMap = gasRes.folders || {};
+    try {
+      await upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+        setting_key: 'drive_subfolder_ids_json',
+        setting_value: JSON.stringify(folderMap),
+        deskripsi: 'Mapping ID subfolder Google Drive JALENKU INDONESIA',
+      });
+    } catch {
+      // Do not fail Drive folder creation if Sheets metadata is not writable yet
+    }
+    return { rootFolderId: gasRes.rootFolderId || rootId, folders: folderMap, mode: 'google_drive' };
+  }
+
+  const drive = getDriveClient();
 
   const res = await drive.files.list({
     q: `'${rootId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
@@ -223,6 +252,20 @@ export async function uploadFile(params: {
     return meta;
   }
 
+  if (shouldUseGasDriveBridge()) {
+    const res = await callGasWebApp<{ ok?: boolean; file?: DriveFileMeta }>('uploadDriveFile', {
+      rootFolderId: getActiveRootFolderId(),
+      folderName: params.folderName,
+      fileName: params.fileName,
+      mimeType: params.mimeType,
+      base64Data: params.buffer.toString('base64'),
+    });
+    if (!res.file) {
+      throw new Error('Gagal menerima metadata file hasil unggahan GAS Drive.');
+    }
+    return res.file;
+  }
+
   const { folders } = await createFolderStructure();
   const parentId = folders[params.folderName] || getActiveRootFolderId();
   const drive = getDriveClient();
@@ -284,6 +327,11 @@ export async function deleteFile(fileId: string): Promise<boolean> {
     return filtered.length < list.length;
   }
 
+  if (shouldUseGasDriveBridge()) {
+    await callGasWebApp('deleteDriveFile', { fileId });
+    return true;
+  }
+
   const drive = getDriveClient();
   await drive.files.delete({ fileId, supportsAllDrives: true });
   return true;
@@ -299,6 +347,13 @@ export async function listDriveFiles(): Promise<DriveFileMeta[]> {
     } catch {
       return [];
     }
+  }
+
+  if (shouldUseGasDriveBridge()) {
+    const res = await callGasWebApp<{ ok?: boolean; files?: DriveFileMeta[] }>('listDriveFiles', {
+      rootFolderId: getActiveRootFolderId(),
+    });
+    return res.files || [];
   }
 
   const drive = getDriveClient();
@@ -343,6 +398,21 @@ export async function downloadDriveFile(fileId: string): Promise<{
   if (!isDriveConfigured() && !getRequestGoogleAccessToken()) {
     throw new Error('Google Drive belum terhubung.');
   }
+
+  if (shouldUseGasDriveBridge()) {
+    const res = await callGasWebApp<{
+      ok?: boolean;
+      name?: string;
+      mimeType?: string;
+      base64Data?: string;
+    }>('downloadDriveFile', { fileId });
+    return {
+      name: res.name || 'file',
+      mimeType: res.mimeType || 'application/octet-stream',
+      data: Buffer.from(res.base64Data || '', 'base64'),
+    };
+  }
+
   const drive = getDriveClient();
   const meta = await drive.files.get({
     fileId,
@@ -368,7 +438,7 @@ export async function browseUserDriveWorkspace(): Promise<{
 }> {
   const oauthToken = getRequestGoogleAccessToken();
   if (!oauthToken && !(process.env.GOOGLE_CLIENT_EMAIL && process.env.GOOGLE_PRIVATE_KEY)) {
-    throw new Error('Hubungkan akun Google terlebih dahulu untuk menelusuri Google Drive.');
+    throw new Error('Hubungkan integrasi Google terlebih dahulu.');
   }
   const drive = getDriveClient();
   const [aboutRes, sheetsRes, foldersRes] = await Promise.all([
@@ -419,7 +489,7 @@ export async function autoDetectWorkspaceResources(): Promise<{
 }> {
   const oauthToken = getRequestGoogleAccessToken();
   if (!oauthToken && !(process.env.GOOGLE_CLIENT_EMAIL && process.env.GOOGLE_PRIVATE_KEY)) {
-    throw new Error('Hubungkan akun Google terlebih dahulu.');
+    throw new Error('Hubungkan integrasi Google terlebih dahulu.');
   }
 
   const current = getWorkspaceResourceConfig();
@@ -473,7 +543,7 @@ export async function autoDetectWorkspaceResources(): Promise<{
 export async function testDriveConnection(): Promise<{
   connected: boolean;
   mode: 'google_drive' | 'memory_preview';
-  authSource?: 'workspace_oauth' | 'service_account' | 'none';
+  authSource?: 'workspace_oauth' | 'service_account' | 'gas_bridge' | 'none';
   rootFolderName?: string;
   rootFolderId?: string;
   rootFolderUrl?: string;
@@ -484,6 +554,7 @@ export async function testDriveConnection(): Promise<{
   const rootFolderId = getActiveRootFolderId();
   const hasOAuth = Boolean(getRequestGoogleAccessToken());
   const hasSA = Boolean(process.env.GOOGLE_CLIENT_EMAIL && process.env.GOOGLE_PRIVATE_KEY);
+  const hasGas = isGasBridgeConfigured();
 
   if (!isDriveConfigured()) {
     let googleAccountEmail: string | undefined;
@@ -499,14 +570,46 @@ export async function testDriveConnection(): Promise<{
     return {
       connected: false,
       mode: 'memory_preview',
-      authSource: hasOAuth ? 'workspace_oauth' : hasSA ? 'service_account' : 'none',
+      authSource: hasOAuth ? 'workspace_oauth' : hasSA ? 'service_account' : hasGas ? 'gas_bridge' : 'none',
       rootFolderId: rootFolderId || undefined,
       googleAccountEmail,
       error: !rootFolderId
-        ? 'ID Folder Google Drive belum diisi. Masukkan ID/URL Folder Drive di form atau hubungkan Google untuk membuat otomatis.'
-        : 'ID Folder Drive sudah tersimpan, tetapi belum ada izin akses Google. Klik "Sign in with Google" pada panel Integrasi (atau atur Service Account di Vercel).',
+        ? 'ID Folder Google Drive belum diisi. Masukkan ID atau URL Folder Drive pada form di panel Admin.'
+        : 'ID Folder Drive sudah tersimpan. Lengkapi konfigurasi Google Apps Script (GAS Web App URL & Shared Secret) di bawah agar koneksi Google Drive aktif.',
     };
   }
+
+  if (shouldUseGasDriveBridge()) {
+    try {
+      const res = await callGasWebApp<{
+        ok?: boolean;
+        connected?: boolean;
+        rootFolderId?: string;
+        rootFolderName?: string;
+        rootFolderUrl?: string;
+        error?: string;
+      }>('testDrive', { rootFolderId });
+      return {
+        connected: Boolean(res.connected),
+        mode: 'google_drive',
+        authSource: 'gas_bridge',
+        rootFolderId: res.rootFolderId || rootFolderId,
+        rootFolderUrl: res.rootFolderUrl || `https://drive.google.com/drive/folders/${rootFolderId}`,
+        rootFolderName: res.rootFolderName || 'JALENKU INDONESIA',
+        error: res.error,
+      };
+    } catch (err) {
+      return {
+        connected: false,
+        mode: 'google_drive',
+        authSource: 'gas_bridge',
+        rootFolderId,
+        rawError: err,
+        error: err instanceof Error ? err.message : 'Gagal terhubung ke Google Drive via GAS Web App',
+      };
+    }
+  }
+
   try {
     const drive = getDriveClient();
     const res = await drive.files.get({
