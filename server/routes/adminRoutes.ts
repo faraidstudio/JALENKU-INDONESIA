@@ -37,6 +37,7 @@ import {
   getRequestGoogleAccessToken,
   getRuntimeGasCredentials,
   getWorkspaceResourceConfig,
+  getAppBaseUrl,
   getWorkspaceResourceOverrideState,
   isGasBridgeConfigured,
   saveWorkspaceResourceConfig,
@@ -400,7 +401,7 @@ adminRouter.post('/admin/orders/:id/fulfill', async (req: AuthedRequest, res) =>
   const adminNote = sanitizeText(req.body.result ?? req.body.catatan, 1500);
   const nextStatus = req.body.status === 'DIPROSES' ? 'DIPROSES' : 'SELESAI';
   const now = nowWibIso();
-  const appUrl = process.env.APP_URL || 'http://localhost:3000';
+  const appUrl = getAppBaseUrl();
   const orderItems = items.filter((i) => i.order_id === order.order_id);
   const productSummary = orderItems.map((i) => `${i.nama_produk} (${i.jumlah}x)`).join(', ') || 'Produk Digital';
 
@@ -680,7 +681,7 @@ adminRouter.post('/admin/billing/:id/remind', async (req: AuthedRequest, res) =>
     res.status(404).json({ error: 'Tagihan tidak ditemukan.' });
     return;
   }
-  const appUrl = process.env.APP_URL || 'http://localhost:3000';
+  const appUrl = getAppBaseUrl();
   const result = await dispatchEmail({
     recipient: bill.email,
     recipientType: 'CUSTOMER',

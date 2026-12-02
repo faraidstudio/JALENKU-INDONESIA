@@ -16,6 +16,7 @@ import {
   processMidtransNotification,
 } from '../services/midtrans.js';
 import { dispatchEmail } from '../services/gasEmail.js';
+import { getAppBaseUrl } from '../services/workspaceContext.js';
 import type {
   CategoryRecord,
   OrderItemRecord,
@@ -284,7 +285,7 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
       }
 
       // Send Order Confirmation email via GAS
-      const appUrl = process.env.APP_URL || 'http://localhost:3000';
+      const appUrl = getAppBaseUrl();
       const emailConfig = await getEmailConfig();
       await dispatchEmail({
         recipient: email,

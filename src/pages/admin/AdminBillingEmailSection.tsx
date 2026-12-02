@@ -736,6 +736,9 @@ export function AdminBillingEmailSection({
               placeholder="/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png"
               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
             />
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Logo bawaan & tautan Google Drive otomatis disisipkan langsung ke email (CID inline) oleh GAS agar selalu tampil di Gmail/Outlook.
+            </p>
           </div>
           <div>
             <label className="block text-xs font-medium mb-1">Footer Email</label>
@@ -756,11 +759,18 @@ export function AdminBillingEmailSection({
             style={{ backgroundColor: emailConfig.primaryColor || '#033EDD' }}
             className="py-5 px-6 text-center text-white"
           >
-            <div className="inline-flex items-center justify-center bg-[#033EDD] p-2.5 rounded-xl">
+            <div className="inline-flex items-center justify-center bg-[#033EDD] p-2 rounded-xl">
               <img
-                src={emailConfig.emailLogoUrl || '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png'}
+                src={(() => {
+                  const raw = (emailConfig.emailLogoUrl || '').trim();
+                  if (!raw) return '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png';
+                  const mPath = raw.match(/\/(?:file\/)?d\/([a-zA-Z0-9_-]{15,})/);
+                  const mQuery = raw.match(/[?&]id=([a-zA-Z0-9_-]{15,})/);
+                  const driveId = /drive\.google\.com|googleusercontent\.com/i.test(raw) ? (mPath?.[1] || mQuery?.[1] || '') : '';
+                  return driveId ? `https://lh3.googleusercontent.com/d/${encodeURIComponent(driveId)}=s256` : raw;
+                })()}
                 alt="JALENKU INDONESIA"
-                className="w-12 h-12 object-contain"
+                className="w-12 h-12 object-contain rounded-lg"
               />
             </div>
             <div className="text-sm font-extrabold tracking-wide mt-2">JALENKU INDONESIA</div>

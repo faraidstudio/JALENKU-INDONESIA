@@ -7,6 +7,7 @@ import {
   withLock,
 } from './googleSheets.js';
 import { dispatchEmail } from './gasEmail.js';
+import { getAppBaseUrl } from './workspaceContext.js';
 import { createNotification } from './notifications.js';
 import { activateOrRenewSubscriptionForOrder } from './subscriptions.js';
 import type {
@@ -500,7 +501,7 @@ export async function processMidtransNotification(payload: {
     const isRefund = txStatus === 'refund' || txStatus === 'partial_refund';
 
     const emailConfig = await getEmailConfig();
-    const appUrl = process.env.APP_URL || 'http://localhost:3000';
+    const appUrl = getAppBaseUrl();
 
     if (isSuccess) {
       // Idempotency guard: if already marked BERHASIL, do not duplicate stock/points/emails
@@ -801,7 +802,7 @@ export async function cancelOrRefundOrderViaMidtrans(params: {
     const cfg = await getMidtransRuntimeConfig();
     const isPreviewOrder =
       !cfg.activeServerKey || !cfg.activeClientKey || String(order.snap_token || '').startsWith('TEST-SNAP-');
-    const appUrl = process.env.APP_URL || 'http://localhost:3000';
+    const appUrl = getAppBaseUrl();
 
     // Case 1: Order is already paid -> Auto Refund via Midtrans Core API /v2/{id}/refund
     if (order.payment_status === 'BERHASIL') {

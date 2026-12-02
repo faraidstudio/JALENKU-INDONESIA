@@ -79,9 +79,117 @@ function enqueueFailedEmail(entry, htmlBody, overrideSpreadsheetId) {
   } catch (e) {}
 }
 
+function syncAppUrlPropertyIfNeeded(payloadAppUrl) {
+  var clean = String(payloadAppUrl || '').trim().replace(/\/+$/, '');
+  if (!clean || isLocalhostGasUrl(clean)) return;
+  if (!/^https:\/\//i.test(clean)) return;
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var existing = String(props.getProperty('APP_URL') || '').trim();
+    if (!existing || isLocalhostGasUrl(existing) || existing !== clean) {
+      props.setProperty('APP_URL', clean);
+    }
+  } catch (e) {}
+}
+
+function cacheDefaultEmailLogoBase64(b64, mimeType) {
+  if (!b64 || b64.length > 180000) return;
+  try {
+    var props = PropertiesService.getScriptProperties();
+    props.setProperty('CACHED_EMAIL_LOGO_B64', String(b64));
+    props.setProperty('CACHED_EMAIL_LOGO_MIME', String(mimeType || 'image/png'));
+  } catch (e) {}
+}
+
+function resolveEmailLogoBlob(payload, cfg, fallbackLogoUrl) {
+  // 1. Prioritas utama: Base64 langsung dari backend (anti error localhost/CORS/Vercel)
+  if (payload && payload.logoBase64) {
+    try {
+      var mime = String(payload.logoMimeType || 'image/png');
+      var bytes = Utilities.base64Decode(String(payload.logoBase64));
+      cacheDefaultEmailLogoBase64(payload.logoBase64, mime);
+      var blob1 = Utilities.newBlob(bytes, mime, 'jalenkuLogo');
+      blob1.setName('jalenkuLogo');
+      return blob1;
+    } catch (e) {}
+  }
+
+  // 2. Google Drive file ID -> baca langsung lewat DriveApp (anti blokir proxy Gmail)
+  var rawLogoSetting = (payload && payload.emailLogoUrl) || (cfg && cfg.emailLogoUrl) || '';
+  var driveId = extractDriveFileIdGas(rawLogoSetting);
+  if (driveId) {
+    try {
+      var fileBlob = DriveApp.getFileById(driveId).getBlob();
+      fileBlob.setName('jalenkuLogo');
+      return fileBlob;
+    } catch (e) {}
+  }
+
+  // 3. Ambil gambar dari URL publik HTTPS (non-localhost)
+  if (fallbackLogoUrl && /^https?:\/\//i.test(fallbackLogoUrl) && !isLocalhostGasUrl(fallbackLogoUrl)) {
+    try {
+      var resp = UrlFetchApp.fetch(fallbackLogoUrl, {
+        muteHttpExceptions: true,
+        followRedirects: true
+      });
+      if (resp.getResponseCode() === 200) {
+        var fetchedBlob = resp.getBlob();
+        var ctype = String(fetchedBlob.getContentType() || '').toLowerCase();
+        if (ctype.indexOf('image/') === 0) {
+          fetchedBlob.setName('jalenkuLogo');
+          return fetchedBlob;
+        }
+      }
+    } catch (e) {}
+  }
+
+  // 4. Fallback dari cache ScriptProperties (dipakai saat Scheduler 15 menit jalan otomatis)
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var cachedB64 = String(props.getProperty('CACHED_EMAIL_LOGO_B64') || '');
+    var cachedMime = String(props.getProperty('CACHED_EMAIL_LOGO_MIME') || 'image/png');
+    if (cachedB64) {
+      var cachedBytes = Utilities.base64Decode(cachedB64);
+      var blobCached = Utilities.newBlob(cachedBytes, cachedMime, 'jalenkuLogo');
+      blobCached.setName('jalenkuLogo');
+      return blobCached;
+    }
+  } catch (e) {}
+
+  return null;
+}
+
+function applyEmailLogoToHtml(htmlBody, hasInlineBlob, fallbackLogoUrl) {
+  var html = String(htmlBody || '');
+  var targetSrc = hasInlineBlob ? 'cid:jalenkuLogo' : escapeHtmlGas(fallbackLogoUrl);
+
+  html = html.replace(/\{\{logo_url\}\}/g, targetSrc);
+
+  // Perbaiki tag img yang memakai data-jalenku-logo="1" (baik src sebelum maupun sesudah atribut)
+  html = html.replace(/(<img\b[^>]*data-jalenku-logo="1"[^>]*\bsrc=")[^"]*(")/gi, '$1' + targetSrc + '$2');
+  html = html.replace(/(<img\b[^>]*\bsrc=")[^"]*("[^>]*data-jalenku-logo="1")/gi, '$1' + targetSrc + '$2');
+
+  // Perbaiki tag img header lama, path relatif /assets/..., localhost, atau URL Drive
+  if (hasInlineBlob) {
+    html = html.replace(/(<img\b[^>]*\balt="(?:JALENKU INDONESIA|JK)"[^>]*\bsrc=")[^"]*(")/gi, '$1cid:jalenkuLogo$2');
+    html = html.replace(/(<img\b[^>]*\bsrc=")[^"]*("[^>]*\balt="(?:JALENKU INDONESIA|JK)")/gi, '$1cid:jalenkuLogo$2');
+    html = html.replace(/(<img\b[^>]*\bsrc=")(?:[^"]*(?:Jalenku_Chat_Bubble_Logo|jalenku-email-logo)[^"]*)(")/gi, '$1cid:jalenkuLogo$2');
+    html = html.replace(/(<img\b[^>]*\bsrc=")\/assets\/[^"]*(")/gi, '$1cid:jalenkuLogo$2');
+    html = html.replace(/(<img\b[^>]*\bsrc=")https?:\/\/(?:drive\.google\.com|lh3\.googleusercontent\.com)[^"]*(")/gi, '$1cid:jalenkuLogo$2');
+  } else {
+    html = html.replace(/(<img\b[^>]*\bsrc=")\/assets\/[^"]*(")/gi, '$1' + escapeHtmlGas(fallbackLogoUrl) + '$2');
+    html = html.replace(/(<img\b[^>]*\bsrc=")https?:\/\/(?:localhost|127\.0\.0\.1)[^"]*(")/gi, '$1' + escapeHtmlGas(fallbackLogoUrl) + '$2');
+  }
+
+  return html;
+}
+
 function sendTransactionalEmail(payload) {
   var ssId = payload.spreadsheetId || '';
   var forceResend = Boolean(payload.forceResend);
+  if (payload && payload.appUrl) {
+    syncAppUrlPropertyIfNeeded(payload.appUrl);
+  }
 
   if (!forceResend && preventDuplicateEmail(payload.uniqueKey, ssId)) {
     return { ok: true, skipped: true, reason: 'DUPLICATE_UNIQUE_KEY' };
@@ -111,7 +219,10 @@ function sendTransactionalEmail(payload) {
 
   var resolved = resolveEmailContentByType(payload, cfg);
   var subject = resolved.subject;
-  var htmlBody = resolved.htmlBody;
+  var rawLogoSetting = (payload && payload.emailLogoUrl) || (cfg && cfg.emailLogoUrl) || '';
+  var fallbackLogoUrl = resolveGasLogoUrl(rawLogoSetting, payload && payload.appUrl);
+  var logoBlob = resolveEmailLogoBlob(payload, cfg, fallbackLogoUrl);
+  var htmlBody = applyEmailLogoToHtml(resolved.htmlBody, Boolean(logoBlob), fallbackLogoUrl);
 
   try {
     var mailOptions = {
@@ -120,6 +231,9 @@ function sendTransactionalEmail(payload) {
       htmlBody: htmlBody,
       name: payload.senderName || cfg.senderName || 'JALENKU INDONESIA'
     };
+    if (logoBlob && htmlBody.indexOf('cid:jalenkuLogo') !== -1) {
+      mailOptions.inlineImages = { jalenkuLogo: logoBlob };
+    }
     var replyTo = payload.replyTo || cfg.replyToEmail || '';
     if (replyTo && replyTo.indexOf('@') !== -1) {
       mailOptions.replyTo = replyTo;

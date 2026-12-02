@@ -11,11 +11,38 @@ function escapeHtmlGas(str) {
     .replace(/"/g, '&quot;');
 }
 
-function resolveGasLogoUrl(rawUrl) {
-  var pathOrUrl = String(rawUrl || '').trim() || '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png';
+function extractDriveFileIdGas(rawUrl) {
+  var str = String(rawUrl || '').trim();
+  if (!str) return '';
+  if (!/(drive\.google\.com|googleusercontent\.com)/i.test(str)) return '';
+  var mPath = str.match(/\/(?:file\/)?d\/([a-zA-Z0-9_-]{15,})/);
+  if (mPath && mPath[1]) return mPath[1];
+  var mQuery = str.match(/[?&]id=([a-zA-Z0-9_-]{15,})/);
+  if (mQuery && mQuery[1]) return mQuery[1];
+  return '';
+}
+
+function isLocalhostGasUrl(url) {
+  return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(String(url || '').trim());
+}
+
+function resolveGasLogoUrl(rawUrl, overrideAppUrl) {
+  var pathOrUrl = String(rawUrl || '').trim();
+  var cfgUrl = String((typeof getScriptConfig === 'function' && getScriptConfig().appUrl) || '').replace(/\/+$/, '');
+  var prefUrl = String(overrideAppUrl || '').trim().replace(/\/+$/, '');
+  var base = (prefUrl && !isLocalhostGasUrl(prefUrl)) ? prefUrl : ((cfgUrl && !isLocalhostGasUrl(cfgUrl)) ? cfgUrl : 'https://jalenkuindonesia.vercel.app');
+
+  if (!pathOrUrl || pathOrUrl === '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png' || pathOrUrl === '/assets/jalenku-email-logo.png') {
+    return base + '/assets/jalenku-email-logo.png';
+  }
+
+  var driveId = extractDriveFileIdGas(pathOrUrl);
+  if (driveId) {
+    return 'https://lh3.googleusercontent.com/d/' + encodeURIComponent(driveId) + '=s256';
+  }
+
   if (pathOrUrl.charAt(0) === '/') {
-    var base = String((typeof getScriptConfig === 'function' && getScriptConfig().appUrl) || '').replace(/\/+$/, '');
-    return base ? base + pathOrUrl : pathOrUrl;
+    return base + pathOrUrl;
   }
   return pathOrUrl;
 }
@@ -25,12 +52,12 @@ function formatRupiahGas(amount) {
   return 'Rp ' + n.toLocaleString('id-ID');
 }
 
-function buildJalenkuEmailHtml(params, cfg) {
+function buildJalenkuEmailHtml(params, cfg, overrideAppUrl) {
   var color = (cfg && cfg.primaryColor) || '#033EDD';
-  var resolvedLogoUrl = resolveGasLogoUrl(cfg && cfg.emailLogoUrl);
+  var resolvedLogoUrl = resolveGasLogoUrl(cfg && cfg.emailLogoUrl, overrideAppUrl);
   var logoHtml =
-    '<div style="display:inline-block;background:#033EDD;padding:10px;border-radius:12px;margin:0 auto;">' +
-    '<img src="' + escapeHtmlGas(resolvedLogoUrl) + '" alt="JALENKU INDONESIA" width="56" height="56" style="display:block;width:56px;height:56px;margin:0 auto;border:0;outline:none;" />' +
+    '<div style="display:inline-block;background:#033EDD;padding:8px;border-radius:12px;margin:0 auto;">' +
+    '<img data-jalenku-logo="1" src="' + escapeHtmlGas(resolvedLogoUrl) + '" alt="JK" width="56" height="56" style="display:block;width:56px;height:56px;margin:0 auto;border:0;outline:none;border-radius:8px;" />' +
     '</div>';
 
   var footer = (cfg && cfg.footerText) || 'JALENKU INDONESIA — Pusat Pembelian Produk Digital Murah, Mudah, Cepat, dan Terpercaya.';
@@ -87,17 +114,20 @@ function resolveEmailContentByType(payload, cfg) {
   var recipientName = payload.recipientName || (recipientType === 'ADMIN' ? 'Admin JALENKU' : 'Pelanggan');
   var relatedId = String(payload.relatedId || '');
   var scriptCfg = getScriptConfig();
-  var appUrl = scriptCfg.appUrl || 'https://jalenkuindonesia.vercel.app';
+  var overrideAppUrl = String(payload.appUrl || '').trim().replace(/\/+$/, '');
+  var appUrl = (overrideAppUrl && !isLocalhostGasUrl(overrideAppUrl)) ? overrideAppUrl : (scriptCfg.appUrl || 'https://jalenkuindonesia.vercel.app');
 
   // 1. Cek Custom Template Override dari sheet Email_Settings
   var customTpl = cfg && cfg.customTemplates && cfg.customTemplates[emailType];
   if (customTpl && customTpl.bodyHtml) {
     var customSubject = customTpl.subject || payload.subject || ('[JALENKU INDONESIA] ' + emailType);
+    var resolvedCustomLogo = resolveGasLogoUrl(cfg && cfg.emailLogoUrl, appUrl);
     var customBody = String(customTpl.bodyHtml)
       .replace(/\{\{nama\}\}/g, escapeHtmlGas(recipientName))
       .replace(/\{\{related_id\}\}/g, escapeHtmlGas(relatedId))
       .replace(/\{\{order_id\}\}/g, escapeHtmlGas(relatedId))
-      .replace(/\{\{billing_id\}\}/g, escapeHtmlGas(relatedId));
+      .replace(/\{\{billing_id\}\}/g, escapeHtmlGas(relatedId))
+      .replace(/\{\{logo_url\}\}/g, escapeHtmlGas(resolvedCustomLogo));
     return {
       subject: customSubject,
       htmlBody: customBody
@@ -289,6 +319,6 @@ function resolveEmailContentByType(payload, cfg) {
       highlightBox: tpl.highlightBox,
       ctaLabel: payload.ctaLabel || tpl.ctaLabel,
       ctaUrl: payload.ctaUrl || tpl.ctaUrl
-    }, cfg)
+    }, cfg, appUrl)
   };
 }

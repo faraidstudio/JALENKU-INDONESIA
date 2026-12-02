@@ -5,6 +5,7 @@ import {
   upsertSheetRow,
 } from './googleSheets.js';
 import { dispatchEmail } from './gasEmail.js';
+import { getAppBaseUrl } from './workspaceContext.js';
 import { createNotification } from './notifications.js';
 import type {
   BillingRecord,
@@ -45,7 +46,7 @@ export async function createBillingRecord(params: {
   await upsertSheetRow<BillingRecord>('Billing', 'billing_id', bill);
 
   if (bill.status_tagihan !== 'DRAFT') {
-    const appUrl = process.env.APP_URL || 'http://localhost:3000';
+  const appUrl = getAppBaseUrl();
     const emailConfig = await getEmailConfig();
     await createNotification({
       userId: bill.user_id,

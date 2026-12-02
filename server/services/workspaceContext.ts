@@ -10,6 +10,7 @@ interface WorkspaceRequestStore {
   rootFolderIdOverride?: string;
   gasWebAppUrlOverride?: string;
   gasSharedSecretOverride?: string;
+  requestOrigin?: string;
 }
 
 const workspaceAls = new AsyncLocalStorage<WorkspaceRequestStore>();
@@ -22,6 +23,7 @@ export function runWithGoogleAccessToken<T>(
     rootFolderId?: string;
     gasWebAppUrl?: string;
     gasSharedSecret?: string;
+    requestOrigin?: string;
   }
 ): T {
   return workspaceAls.run(
@@ -31,9 +33,47 @@ export function runWithGoogleAccessToken<T>(
       rootFolderIdOverride: overrides?.rootFolderId,
       gasWebAppUrlOverride: overrides?.gasWebAppUrl,
       gasSharedSecretOverride: overrides?.gasSharedSecret,
+      requestOrigin: overrides?.requestOrigin,
     },
     fn
   );
+}
+
+function isLocalhostUrl(url: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(url.trim());
+}
+
+function normalizeOriginUrl(raw?: string): string {
+  const clean = String(raw || '').trim().replace(/\/+$/, '');
+  if (!clean) return '';
+  if (!/^https?:\/\/[a-zA-Z0-9.-]+(:\d+)?$/i.test(clean)) return '';
+  return clean;
+}
+
+export function getAppBaseUrl(): string {
+  const envAppUrl = normalizeOriginUrl(process.env.APP_URL);
+  if (envAppUrl && !isLocalhostUrl(envAppUrl)) {
+    return envAppUrl;
+  }
+
+  const reqOrigin = normalizeOriginUrl(workspaceAls.getStore()?.requestOrigin);
+  if (reqOrigin && !isLocalhostUrl(reqOrigin)) {
+    return reqOrigin;
+  }
+
+  const vercelProd = String(process.env.VERCEL_PROJECT_PRODUCTION_URL || '').trim();
+  if (vercelProd) {
+    return `https://${vercelProd.replace(/^https?:\/\//i, '').replace(/\/+$/, '')}`;
+  }
+
+  const vercelUrl = String(process.env.VERCEL_URL || '').trim();
+  if (vercelUrl) {
+    return `https://${vercelUrl.replace(/^https?:\/\//i, '').replace(/\/+$/, '')}`;
+  }
+
+  if (reqOrigin) return reqOrigin;
+  if (envAppUrl) return envAppUrl;
+  return 'https://jalenkuindonesia.vercel.app';
 }
 
 export function getRequestGoogleAccessToken(): string | undefined {

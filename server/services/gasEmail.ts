@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   appendSheetRow,
   getActiveSpreadsheetId,
@@ -8,10 +10,15 @@ import {
   upsertSheetRow,
 } from './googleSheets.js';
 import {
+  getAppBaseUrl,
   getRuntimeGasCredentials,
   saveGasCredentialsToWorkspace,
 } from './workspaceContext.js';
 import { callGasWebApp } from './gasBridge.js';
+import {
+  DEFAULT_EMAIL_LOGO_BASE64,
+  DEFAULT_EMAIL_LOGO_MIME,
+} from '../assets/defaultEmailLogo.js';
 import type { EmailLogRecord, EmailQueueRecord, SettingRecord } from '../../src/types/index.js';
 import { formatWibDateOnly, generateId, isSafeHttpUrl, nowWibIso } from '../utils/crypto.js';
 
@@ -188,13 +195,85 @@ export async function isGasConfigured(): Promise<boolean> {
   return cfg.configured;
 }
 
-function resolveEmailLogoUrl(rawUrl?: string): string {
-  const pathOrUrl = (rawUrl || '').trim() || '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png';
-  if (pathOrUrl.startsWith('/')) {
-    const base = (process.env.APP_URL || '').trim().replace(/\/$/, '');
-    return base ? `${base}${pathOrUrl}` : pathOrUrl;
+const DEFAULT_LOGO_PATHS = new Set([
+  '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png',
+  '/assets/jalenku-email-logo.png',
+]);
+
+function extractDriveFileId(rawUrl: string): string {
+  const str = rawUrl.trim();
+  if (!str) return '';
+  if (!/drive\.google\.com|googleusercontent\.com/i.test(str)) return '';
+  const byPath = str.match(/\/(?:file\/)?d\/([a-zA-Z0-9_-]{15,})/);
+  if (byPath?.[1]) return byPath[1];
+  const byQuery = str.match(/[?&]id=([a-zA-Z0-9_-]{15,})/);
+  if (byQuery?.[1]) return byQuery[1];
+  return '';
+}
+
+function getMimeFromExt(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.gif') return 'image/gif';
+  return 'image/png';
+}
+
+function resolveEmailLogoPayload(rawUrl?: string): {
+  resolvedUrl: string;
+  logoBase64?: string;
+  logoMimeType?: string;
+} {
+  const trimmed = (rawUrl || '').trim();
+  const base = getAppBaseUrl();
+  const isDefaultLogo = !trimmed || DEFAULT_LOGO_PATHS.has(trimmed);
+
+  if (isDefaultLogo) {
+    return {
+      resolvedUrl: `${base}/assets/jalenku-email-logo.png`,
+      logoBase64: DEFAULT_EMAIL_LOGO_BASE64,
+      logoMimeType: DEFAULT_EMAIL_LOGO_MIME,
+    };
   }
-  return pathOrUrl;
+
+  const driveId = extractDriveFileId(trimmed);
+  if (driveId) {
+    return {
+      resolvedUrl: `https://lh3.googleusercontent.com/d/${encodeURIComponent(driveId)}=s256`,
+    };
+  }
+
+  if (trimmed.startsWith('/')) {
+    const publicRoot = path.resolve(process.cwd(), 'public');
+    const candidatePath = path.resolve(publicRoot, trimmed.replace(/^\/+/, ''));
+    if (
+      candidatePath.startsWith(publicRoot + path.sep) &&
+      fs.existsSync(candidatePath) &&
+      fs.statSync(candidatePath).size <= 512 * 1024
+    ) {
+      try {
+        const b64 = fs.readFileSync(candidatePath).toString('base64');
+        return {
+          resolvedUrl: `${base}${trimmed}`,
+          logoBase64: b64,
+          logoMimeType: getMimeFromExt(candidatePath),
+        };
+      } catch {
+        // Fall back to absolute URL
+      }
+    }
+    return {
+      resolvedUrl: `${base}${trimmed}`,
+    };
+  }
+
+  return {
+    resolvedUrl: trimmed,
+  };
+}
+
+function resolveEmailLogoUrl(rawUrl?: string): string {
+  return resolveEmailLogoPayload(rawUrl).resolvedUrl;
 }
 
 export function renderEmailHtml(params: {
@@ -222,8 +301,8 @@ export function renderEmailHtml(params: {
 
   const resolvedLogoUrl = resolveEmailLogoUrl(params.logoUrl);
   const logoHtml =
-    `<div style="display:inline-block;background:#033EDD;padding:10px;border-radius:12px;margin:0 auto;">` +
-    `<img src="${escapeHtml(resolvedLogoUrl)}" alt="JALENKU INDONESIA" width="56" height="56" style="display:block;width:56px;height:56px;margin:0 auto;border:0;outline:none;" />` +
+    `<div style="display:inline-block;background:#033EDD;padding:8px;border-radius:12px;margin:0 auto;">` +
+    `<img data-jalenku-logo="1" src="${escapeHtml(resolvedLogoUrl)}" alt="JK" width="56" height="56" style="display:block;width:56px;height:56px;margin:0 auto;border:0;outline:none;border-radius:8px;" />` +
     `</div>`;
 
   return `<!doctype html>
@@ -296,12 +375,14 @@ export async function dispatchEmail(params: {
     }
   }
 
+  const logoPayload = resolveEmailLogoPayload(config.emailLogoUrl);
   const customTpl = config.customTemplates?.[params.emailType];
   const finalSubject = customTpl?.subject || params.subject;
   const htmlBody = customTpl?.bodyHtml
     ? customTpl.bodyHtml
         .replace(/\{\{nama\}\}/g, escapeHtml(params.recipientName))
         .replace(/\{\{related_id\}\}/g, escapeHtml(params.relatedId))
+        .replace(/\{\{logo_url\}\}/g, escapeHtml(logoPayload.resolvedUrl))
     : renderEmailHtml({
         title: params.title,
         recipientName: params.recipientName,
@@ -355,6 +436,7 @@ export async function dispatchEmail(params: {
       'sendEmail',
       {
         spreadsheetId: getActiveSpreadsheetId() || '',
+        appUrl: getAppBaseUrl(),
         recipient: params.recipient,
         recipientType: params.recipientType,
         emailType: params.emailType,
@@ -367,6 +449,9 @@ export async function dispatchEmail(params: {
         ctaLabel: params.ctaLabel,
         ctaUrl: params.ctaUrl,
         htmlBody,
+        emailLogoUrl: config.emailLogoUrl || logoPayload.resolvedUrl,
+        logoBase64: logoPayload.logoBase64,
+        logoMimeType: logoPayload.logoMimeType,
         replyTo: config.replyToEmail,
         senderName: config.senderName,
         uniqueKey: params.uniqueKey,
@@ -452,17 +537,22 @@ export async function retryEmailQueueItem(queueId: string): Promise<{ ok: boolea
     };
   }
 
+  const logoPayload = resolveEmailLogoPayload(config.emailLogoUrl);
   try {
     await callGasWebApp(
       'sendEmail',
       {
         spreadsheetId: getActiveSpreadsheetId() || '',
+        appUrl: getAppBaseUrl(),
         recipient: item.recipient,
         recipientType: item.recipient_type,
         emailType: item.email_type,
         relatedId: item.related_id,
         subject: item.subject,
         htmlBody,
+        emailLogoUrl: config.emailLogoUrl || logoPayload.resolvedUrl,
+        logoBase64: logoPayload.logoBase64,
+        logoMimeType: logoPayload.logoMimeType,
         replyTo: config.replyToEmail,
         senderName: config.senderName,
         uniqueKey: `${item.unique_key}:retry:${item.attempt_count + 1}`,

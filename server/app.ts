@@ -88,6 +88,18 @@ export function createApp(): express.Express {
           ? rawGasSecretStr
           : undefined;
 
+    const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const proto = rawProto === 'http' || rawProto === 'https' ? rawProto : 'https';
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim();
+    const requestOrigin = /^[a-zA-Z0-9.-]+(:\d+)?$/.test(rawHost)
+      ? `${proto}://${rawHost}`
+      : undefined;
+
     runWithGoogleAccessToken(
       undefined,
       async () => {
@@ -100,7 +112,7 @@ export function createApp(): express.Express {
         }
         next();
       },
-      { spreadsheetId, rootFolderId, gasWebAppUrl, gasSharedSecret }
+      { spreadsheetId, rootFolderId, gasWebAppUrl, gasSharedSecret, requestOrigin }
     );
   });
 
