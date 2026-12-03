@@ -23,15 +23,16 @@ var DRIVE_SUBFOLDERS = [
 
 function getScriptConfig() {
   var props = PropertiesService.getScriptProperties();
-  var rawSsId = String(props.getProperty('SPREADSHEET_ID') || '').trim();
-  var rawFolderId = String(props.getProperty('ROOT_FOLDER_ID') || '').trim();
+  var all = props.getProperties();
+  var rawSsId = String(all.SPREADSHEET_ID || '').trim();
+  var rawFolderId = String(all.ROOT_FOLDER_ID || '').trim();
   return {
     spreadsheetId: rawSsId === '__CLEARED__' ? '' : rawSsId,
     spreadsheetCleared: rawSsId === '__CLEARED__',
     rootFolderId: rawFolderId === '__CLEARED__' ? '' : rawFolderId,
     rootFolderCleared: rawFolderId === '__CLEARED__',
-    sharedSecret: String(props.getProperty('SHARED_SECRET') || '').trim(),
-    appUrl: String(props.getProperty('APP_URL') || 'https://jalenkuindonesia.vercel.app').trim().replace(/\/+$/, '')
+    sharedSecret: String(all.SHARED_SECRET || '').trim(),
+    appUrl: String(all.APP_URL || 'https://jalenkuindonesia.vercel.app').trim().replace(/\/+$/, '')
   };
 }
 

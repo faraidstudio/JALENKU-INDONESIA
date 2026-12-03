@@ -1,13 +1,32 @@
 /**
  * WorkspaceBridge.gs — Bridge Google Sheets & Google Drive JALENKU INDONESIA via GAS
- * Memungkinkan aplikasi & Vercel membaca/menulis 19 sheet & mengelola 6 folder Drive
- * langsung melalui GAS Web App tanpa memerlukan GOOGLE_CLIENT_EMAIL atau GOOGLE_PRIVATE_KEY.
+ * Dioptimalkan dengan CacheService (baca kilat tanpa buka ulang Spreadsheet pada cache hit),
+ * batch read, single-row upsert, dan folder ID caching.
  */
 
 var PRIVATE_DRIVE_FOLDERS = {
   'Digital Products': true,
   'Transaction Documents': true
 };
+
+var GAS_SHEET_CACHE_TTL_SEC = 60;
+var GAS_MAX_CACHE_VALUE_CHARS = 90000;
+
+function gasSheetCacheKey(ssId, sheetName) {
+  return 'JLKS:' + String(ssId || '') + ':' + String(sheetName || '');
+}
+
+function invalidateGasSheetCache(ssId, sheetNames) {
+  if (!ssId || !sheetNames || !sheetNames.length) return;
+  try {
+    var cache = CacheService.getScriptCache();
+    var keys = [];
+    for (var i = 0; i < sheetNames.length; i++) {
+      keys.push(gasSheetCacheKey(ssId, sheetNames[i]));
+    }
+    cache.removeAll(keys);
+  } catch (e) {}
+}
 
 function extractGoogleIdGas(raw, kind) {
   var str = String(raw || '').trim();
@@ -25,12 +44,32 @@ function extractGoogleIdGas(raw, kind) {
 }
 
 function normalizeSheetCellValue(val) {
+  var t = typeof val;
+  if (t === 'string') return val;
+  if (t === 'number') return String(val);
+  if (t === 'boolean') return val ? 'true' : 'false';
   if (val === null || val === undefined) return '';
   if (val instanceof Date) {
     return Utilities.formatDate(val, TIMEZONE, "yyyy-MM-dd'T'HH:mm:ss+07:00");
   }
-  if (typeof val === 'boolean') return val ? 'true' : 'false';
   return String(val);
+}
+
+function readNormalizedSheetValues(sheet) {
+  var raw = sheet.getDataRange().getValues();
+  if (!raw || raw.length === 0 || (raw.length === 1 && raw[0].length === 1 && raw[0][0] === '')) {
+    return [];
+  }
+  var values = [];
+  for (var r = 0; r < raw.length; r++) {
+    var row = raw[r];
+    var outRow = [];
+    for (var c = 0; c < row.length; c++) {
+      outRow.push(normalizeSheetCellValue(row[c]));
+    }
+    values.push(outRow);
+  }
+  return values;
 }
 
 function writeRangeAsText(sheet, values) {
@@ -54,41 +93,43 @@ function writeRangeAsText(sheet, values) {
 
 function getWorkspaceBridgeConfig() {
   var props = PropertiesService.getScriptProperties();
-  var rawSs = String(props.getProperty('SPREADSHEET_ID') || '').trim();
-  var rawFolder = String(props.getProperty('ROOT_FOLDER_ID') || '').trim();
+  var all = props.getProperties();
+  var rawSs = String(all.SPREADSHEET_ID || '').trim();
+  var rawFolder = String(all.ROOT_FOLDER_ID || '').trim();
   return {
     ok: true,
     spreadsheetId: rawSs === '__CLEARED__' ? '' : rawSs,
     rootFolderId: rawFolder === '__CLEARED__' ? '' : rawFolder,
     spreadsheetCleared: rawSs === '__CLEARED__',
     rootFolderCleared: rawFolder === '__CLEARED__',
-    updatedAt: String(props.getProperty('WORKSPACE_UPDATED_AT') || '')
+    updatedAt: String(all.WORKSPACE_UPDATED_AT || '')
   };
 }
 
 function saveWorkspaceBridgeConfig(payload) {
   var props = PropertiesService.getScriptProperties();
   var updatedAt = formatWibIso(new Date());
+  var updates = { WORKSPACE_UPDATED_AT: updatedAt };
 
   if (payload.clearedSheet) {
-    props.setProperty('SPREADSHEET_ID', '__CLEARED__');
+    updates.SPREADSHEET_ID = '__CLEARED__';
   } else if (payload.spreadsheetId !== undefined) {
     var cleanSs = extractGoogleIdGas(payload.spreadsheetId, 'spreadsheet');
     if (cleanSs) {
-      props.setProperty('SPREADSHEET_ID', cleanSs);
+      updates.SPREADSHEET_ID = cleanSs;
     }
   }
 
   if (payload.clearedFolder) {
-    props.setProperty('ROOT_FOLDER_ID', '__CLEARED__');
+    updates.ROOT_FOLDER_ID = '__CLEARED__';
   } else if (payload.rootFolderId !== undefined) {
     var cleanFolder = extractGoogleIdGas(payload.rootFolderId, 'folder');
     if (cleanFolder) {
-      props.setProperty('ROOT_FOLDER_ID', cleanFolder);
+      updates.ROOT_FOLDER_ID = cleanFolder;
     }
   }
 
-  props.setProperty('WORKSPACE_UPDATED_AT', updatedAt);
+  props.setProperties(updates, false);
   return getWorkspaceBridgeConfig();
 }
 
@@ -143,12 +184,13 @@ function initDatabaseBridge(payload) {
     var ss = openExplicitSpreadsheet(payload.spreadsheetId);
     var schema = payload.schema || {};
     var seedSources = payload.seedSources || {};
-    var existingSheets = ss.getSheets().map(function (s) {
-      return s.getName();
-    });
-    var existingMap = {};
-    for (var i = 0; i < existingSheets.length; i++) {
-      existingMap[existingSheets[i]] = true;
+    var allSheets = ss.getSheets();
+    var sheetByName = {};
+    var existingSheets = [];
+    for (var i = 0; i < allSheets.length; i++) {
+      var title = allSheets[i].getName();
+      existingSheets.push(title);
+      sheetByName[title] = allSheets[i];
     }
 
     var createdSheets = [];
@@ -158,9 +200,10 @@ function initDatabaseBridge(payload) {
     for (var idx = 0; idx < sheetNames.length; idx++) {
       var name = sheetNames[idx];
       var headers = schema[name] || [];
-      var sheet = ss.getSheetByName(name);
+      var sheet = sheetByName[name];
       if (!sheet) {
         sheet = ss.insertSheet(name);
+        sheetByName[name] = sheet;
         createdSheets.push(name);
       }
 
@@ -171,13 +214,15 @@ function initDatabaseBridge(payload) {
         for (var r = 0; r < seeds.length; r++) {
           table.push(seeds[r]);
         }
-        sheet.clearContents();
+        if (lastRow > 0) sheet.clearContents();
         writeRangeAsText(sheet, table);
         seededDefaults.push(name);
       } else if (lastRow === 0 && headers.length > 0) {
         writeRangeAsText(sheet, [headers]);
       }
     }
+
+    invalidateGasSheetCache(ss.getId(), sheetNames);
 
     return {
       ok: true,
@@ -192,8 +237,21 @@ function initDatabaseBridge(payload) {
 }
 
 function readSheetBridge(payload) {
-  var ss = openExplicitSpreadsheet(payload.spreadsheetId);
+  var ssId = extractGoogleIdGas(payload.spreadsheetId, 'spreadsheet');
   var sheetName = String(payload.sheetName || '');
+  if (!ssId) {
+    throw new Error('ID Spreadsheet belum diisi di Panel Admin.');
+  }
+
+  var cacheKey = gasSheetCacheKey(ssId, sheetName);
+  try {
+    var cachedRaw = CacheService.getScriptCache().get(cacheKey);
+    if (cachedRaw) {
+      return { ok: true, values: JSON.parse(cachedRaw), fromGasCache: true };
+    }
+  } catch (e) {}
+
+  var ss = openExplicitSpreadsheet(ssId);
   var headers = Array.isArray(payload.headers) ? payload.headers : [];
   var sheet = ss.getSheetByName(sheetName);
 
@@ -205,6 +263,8 @@ function readSheetBridge(payload) {
         seedSources: payload.seedSources || {}
       });
       sheet = ss.getSheetByName(sheetName);
+    } else if (payload.requireInitIfMissing) {
+      return { ok: true, needsInit: true, missingSheet: sheetName };
     } else if (headers.length > 0) {
       sheet = ss.insertSheet(sheetName);
       writeRangeAsText(sheet, [headers]);
@@ -215,22 +275,125 @@ function readSheetBridge(payload) {
     return { ok: true, values: [] };
   }
 
-  var lastRow = sheet.getLastRow();
-  var lastCol = sheet.getLastColumn();
-  if (lastRow === 0 || lastCol === 0) {
-    return { ok: true, values: [] };
+  var values = readNormalizedSheetValues(sheet);
+  try {
+    var json = JSON.stringify(values);
+    if (json.length <= GAS_MAX_CACHE_VALUE_CHARS) {
+      CacheService.getScriptCache().put(cacheKey, json, GAS_SHEET_CACHE_TTL_SEC);
+    }
+  } catch (e) {}
+
+  return { ok: true, values: values };
+}
+
+function readSheetsBatchBridge(payload) {
+  var ssId = extractGoogleIdGas(payload.spreadsheetId, 'spreadsheet');
+  if (!ssId) {
+    throw new Error('ID Spreadsheet belum diisi di Panel Admin.');
   }
 
-  var raw = sheet.getRange(1, 1, lastRow, lastCol).getValues();
-  var values = [];
-  for (var r = 0; r < raw.length; r++) {
-    var outRow = [];
-    for (var c = 0; c < raw[r].length; c++) {
-      outRow.push(normalizeSheetCellValue(raw[r][c]));
-    }
-    values.push(outRow);
+  var sheetNames = Array.isArray(payload.sheetNames) ? payload.sheetNames : [];
+  var cleanNames = [];
+  for (var i = 0; i < sheetNames.length; i++) {
+    var n = String(sheetNames[i] || '').trim();
+    if (n) cleanNames.push(n);
   }
-  return { ok: true, values: values };
+  if (cleanNames.length === 0) {
+    return { ok: true, sheetsData: {} };
+  }
+
+  var sheetsData = {};
+  var missingFromCache = [];
+  var cache = CacheService.getScriptCache();
+
+  try {
+    var keys = [];
+    for (var c = 0; c < cleanNames.length; c++) {
+      keys.push(gasSheetCacheKey(ssId, cleanNames[c]));
+    }
+    var cachedMap = cache.getAll(keys);
+    for (var m = 0; m < cleanNames.length; m++) {
+      var name = cleanNames[m];
+      var hit = cachedMap[gasSheetCacheKey(ssId, name)];
+      if (hit) {
+        sheetsData[name] = JSON.parse(hit);
+      } else {
+        missingFromCache.push(name);
+      }
+    }
+  } catch (e) {
+    missingFromCache = cleanNames.slice();
+  }
+
+  if (missingFromCache.length === 0) {
+    return { ok: true, sheetsData: sheetsData, fromGasCache: true };
+  }
+
+  var ss = openExplicitSpreadsheet(ssId);
+  var schema = payload.schema || {};
+  var sheetByName = {};
+  var allSheets = ss.getSheets();
+  for (var sIdx = 0; sIdx < allSheets.length; sIdx++) {
+    sheetByName[allSheets[sIdx].getName()] = allSheets[sIdx];
+  }
+
+  var missingSheetInDb = false;
+  for (var chk = 0; chk < missingFromCache.length; chk++) {
+    if (!sheetByName[missingFromCache[chk]]) {
+      missingSheetInDb = true;
+      break;
+    }
+  }
+
+  if (missingSheetInDb) {
+    if (payload.schema) {
+      initDatabaseBridge({
+        spreadsheetId: ss.getId(),
+        schema: schema,
+        seedSources: payload.seedSources || {}
+      });
+      sheetByName = {};
+      allSheets = ss.getSheets();
+      for (var j = 0; j < allSheets.length; j++) {
+        sheetByName[allSheets[j].getName()] = allSheets[j];
+      }
+    } else if (payload.requireInitIfMissing) {
+      return { ok: true, needsInit: true };
+    }
+  }
+
+  var toPutCache = {};
+  for (var k = 0; k < missingFromCache.length; k++) {
+    var sName = missingFromCache[k];
+    var sheet = sheetByName[sName];
+    if (!sheet) {
+      var headers = Array.isArray(schema[sName]) ? schema[sName] : [];
+      if (headers.length > 0) {
+        sheet = ss.insertSheet(sName);
+        writeRangeAsText(sheet, [headers]);
+      }
+    }
+    if (!sheet) {
+      sheetsData[sName] = [];
+      continue;
+    }
+    var values = readNormalizedSheetValues(sheet);
+    sheetsData[sName] = values;
+    try {
+      var encoded = JSON.stringify(values);
+      if (encoded.length <= GAS_MAX_CACHE_VALUE_CHARS) {
+        toPutCache[gasSheetCacheKey(ssId, sName)] = encoded;
+      }
+    } catch (e) {}
+  }
+
+  try {
+    if (Object.keys(toPutCache).length > 0) {
+      cache.putAll(toPutCache, GAS_SHEET_CACHE_TTL_SEC);
+    }
+  } catch (e) {}
+
+  return { ok: true, sheetsData: sheetsData };
 }
 
 function appendRowBridge(payload) {
@@ -260,7 +423,75 @@ function appendRowBridge(payload) {
       range.setNumberFormat('@');
       range.setValues([strRow]);
     }
+
+    invalidateGasSheetCache(ss.getId(), [sheetName]);
     return { ok: true };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function upsertRowBridge(payload) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+  try {
+    var ss = openExplicitSpreadsheet(payload.spreadsheetId);
+    var sheetName = String(payload.sheetName || '');
+    var idKey = String(payload.idKey || '');
+    var idValue = String(payload.idValue || '');
+    var headers = Array.isArray(payload.headers) ? payload.headers : [];
+    var row = Array.isArray(payload.row) ? payload.row : [];
+    var sheet = ss.getSheetByName(sheetName);
+
+    if (!sheet) {
+      sheet = ss.insertSheet(sheetName);
+    }
+
+    var lastRow = sheet.getLastRow();
+    if (lastRow === 0 && headers.length > 0) {
+      writeRangeAsText(sheet, [headers]);
+      lastRow = 1;
+    }
+
+    var numCols = row.length || headers.length;
+    var strRow = [];
+    for (var c = 0; c < row.length; c++) {
+      var v = row[c];
+      strRow.push(v === null || v === undefined ? '' : String(v));
+    }
+
+    var targetRow = lastRow + 1;
+    if (idKey && idValue && lastRow > 1) {
+      var fileHeaders = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), headers.length)).getValues()[0];
+      var idColIdx = -1;
+      for (var h = 0; h < fileHeaders.length; h++) {
+        if (String(fileHeaders[h]).trim() === idKey) {
+          idColIdx = h;
+          break;
+        }
+      }
+      if (idColIdx < 0) {
+        idColIdx = headers.indexOf(idKey);
+      }
+      if (idColIdx >= 0) {
+        var idColValues = sheet.getRange(2, idColIdx + 1, lastRow - 1, 1).getValues();
+        for (var r = 0; r < idColValues.length; r++) {
+          if (String(idColValues[r][0]) === idValue) {
+            targetRow = r + 2;
+            break;
+          }
+        }
+      }
+    }
+
+    if (numCols > 0) {
+      var range = sheet.getRange(targetRow, 1, 1, numCols);
+      range.setNumberFormat('@');
+      range.setValues([strRow]);
+    }
+
+    invalidateGasSheetCache(ss.getId(), [sheetName]);
+    return { ok: true, rowNumber: targetRow, mode: targetRow <= lastRow ? 'updated' : 'appended' };
   } finally {
     lock.releaseLock();
   }
@@ -277,10 +508,19 @@ function writeAllRowsBridge(payload) {
     if (!sheet) {
       sheet = ss.insertSheet(sheetName);
     }
-    sheet.clearContents();
-    if (values.length > 0 && values[0].length > 0) {
+
+    var prevLastRow = sheet.getLastRow();
+    if (values.length === 0 || values[0].length === 0) {
+      if (prevLastRow > 0) sheet.clearContents();
+    } else {
+      if (prevLastRow > values.length) {
+        var colsToClear = Math.max(sheet.getLastColumn(), values[0].length);
+        sheet.getRange(values.length + 1, 1, prevLastRow - values.length, colsToClear).clearContent();
+      }
       writeRangeAsText(sheet, values);
     }
+
+    invalidateGasSheetCache(ss.getId(), [sheetName]);
     return { ok: true };
   } finally {
     lock.releaseLock();
@@ -298,9 +538,15 @@ function syncSheetsBridge(payload) {
 
     if (direction === 'pull') {
       var sheetsData = {};
+      var allSheets = ss.getSheets();
+      var sheetByName = {};
+      for (var sIdx = 0; sIdx < allSheets.length; sIdx++) {
+        sheetByName[allSheets[sIdx].getName()] = allSheets[sIdx];
+      }
+
       for (var i = 0; i < sheetNames.length; i++) {
         var name = sheetNames[i];
-        var sheet = ss.getSheetByName(name);
+        var sheet = sheetByName[name];
         if (!sheet) {
           sheet = ss.insertSheet(name);
           if (schema[name] && schema[name].length > 0) {
@@ -309,23 +555,10 @@ function syncSheetsBridge(payload) {
           sheetsData[name] = [schema[name] || []];
           continue;
         }
-        var lastRow = sheet.getLastRow();
-        var lastCol = sheet.getLastColumn();
-        if (lastRow === 0 || lastCol === 0) {
-          sheetsData[name] = [];
-          continue;
-        }
-        var raw = sheet.getRange(1, 1, lastRow, lastCol).getValues();
-        var out = [];
-        for (var r = 0; r < raw.length; r++) {
-          var rowOut = [];
-          for (var c = 0; c < raw[r].length; c++) {
-            rowOut.push(normalizeSheetCellValue(raw[r][c]));
-          }
-          out.push(rowOut);
-        }
-        sheetsData[name] = out;
+        sheetsData[name] = readNormalizedSheetValues(sheet);
       }
+
+      invalidateGasSheetCache(ss.getId(), sheetNames);
       return {
         ok: true,
         direction: 'pull',
@@ -337,19 +570,31 @@ function syncSheetsBridge(payload) {
 
     // push mode
     var pushData = payload.sheetsData || {};
+    var allPushSheets = ss.getSheets();
+    var pushByName = {};
+    for (var pIdx = 0; pIdx < allPushSheets.length; pIdx++) {
+      pushByName[allPushSheets[pIdx].getName()] = allPushSheets[pIdx];
+    }
+
     for (var j = 0; j < sheetNames.length; j++) {
       var sName = sheetNames[j];
-      var s = ss.getSheetByName(sName);
+      var s = pushByName[sName];
       if (!s) {
         s = ss.insertSheet(sName);
       }
       var vals = pushData[sName] || [schema[sName] || []];
-      s.clearContents();
-      if (vals.length > 0 && vals[0].length > 0) {
+      var curLast = s.getLastRow();
+      if (vals.length === 0 || vals[0].length === 0) {
+        if (curLast > 0) s.clearContents();
+      } else {
+        if (curLast > vals.length) {
+          s.getRange(vals.length + 1, 1, curLast - vals.length, Math.max(s.getLastColumn(), vals[0].length)).clearContent();
+        }
         writeRangeAsText(s, vals);
       }
     }
 
+    invalidateGasSheetCache(ss.getId(), sheetNames);
     return {
       ok: true,
       direction: 'push',
@@ -380,7 +625,32 @@ function testDriveBridge(payload) {
   }
 }
 
-function ensureDriveSubfoldersMap(rootFolder) {
+function ensureDriveSubfoldersMap(rootFolder, useCache) {
+  var rootId = rootFolder.getId();
+  var cacheKey = 'JLKDRV:' + rootId;
+  var cache = CacheService.getScriptCache();
+
+  if (useCache) {
+    try {
+      var cachedJson = cache.get(cacheKey);
+      if (cachedJson) {
+        var cachedIds = JSON.parse(cachedJson);
+        var cachedMap = {};
+        var validAll = true;
+        for (var idx = 0; idx < DRIVE_SUBFOLDERS.length; idx++) {
+          var cname = DRIVE_SUBFOLDERS[idx];
+          var cid = cachedIds[cname];
+          if (!cid) {
+            validAll = false;
+            break;
+          }
+          cachedMap[cname] = DriveApp.getFolderById(cid);
+        }
+        if (validAll) return cachedMap;
+      }
+    } catch (e) {}
+  }
+
   var existingByName = {};
   var foldersIter = rootFolder.getFolders();
   while (foldersIter.hasNext()) {
@@ -391,6 +661,7 @@ function ensureDriveSubfoldersMap(rootFolder) {
   }
 
   var folderMap = {};
+  var idMap = {};
   for (var i = 0; i < DRIVE_SUBFOLDERS.length; i++) {
     var name = DRIVE_SUBFOLDERS[i];
     var target = existingByName[name];
@@ -398,7 +669,13 @@ function ensureDriveSubfoldersMap(rootFolder) {
       target = rootFolder.createFolder(name);
     }
     folderMap[name] = target;
+    idMap[name] = target.getId();
   }
+
+  try {
+    cache.put(cacheKey, JSON.stringify(idMap), 180);
+  } catch (e) {}
+
   return folderMap;
 }
 
@@ -407,7 +684,7 @@ function initDriveFoldersBridge(payload) {
   lock.waitLock(25000);
   try {
     var rootFolder = openExplicitFolder(payload.rootFolderId);
-    var map = ensureDriveSubfoldersMap(rootFolder);
+    var map = ensureDriveSubfoldersMap(rootFolder, false);
     var ids = {};
     for (var k in map) {
       if (Object.prototype.hasOwnProperty.call(map, k)) {
@@ -426,7 +703,7 @@ function initDriveFoldersBridge(payload) {
 
 function listDriveFilesBridge(payload) {
   var rootFolder = openExplicitFolder(payload.rootFolderId);
-  var map = ensureDriveSubfoldersMap(rootFolder);
+  var map = ensureDriveSubfoldersMap(rootFolder, true);
   var filesList = [];
 
   for (var i = 0; i < DRIVE_SUBFOLDERS.length; i++) {
@@ -462,7 +739,7 @@ function uploadDriveFileBridge(payload) {
   lock.waitLock(25000);
   try {
     var rootFolder = openExplicitFolder(payload.rootFolderId);
-    var map = ensureDriveSubfoldersMap(rootFolder);
+    var map = ensureDriveSubfoldersMap(rootFolder, true);
     var folderName = String(payload.folderName || 'Product Images');
     var targetFolder = map[folderName] || rootFolder;
     var isPublic = !PRIVATE_DRIVE_FOLDERS[folderName];

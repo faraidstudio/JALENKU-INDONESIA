@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { initializeApp, getApps, deleteApp, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
@@ -14,6 +14,11 @@ import {
   setTokenRefresher,
   setWorkspaceResourceHints,
 } from '../services/api';
+import {
+  fetchStorefrontBootstrap,
+  invalidateStorefrontCache,
+  readCachedPublicConfig,
+} from '../services/storeCache';
 import { useToast } from './ToastContext';
 import type { PublicAppConfig, UserRecord } from '../types';
 
@@ -21,6 +26,7 @@ interface AuthContextValue {
   user: UserRecord | null;
   appConfig: PublicAppConfig | null;
   loading: boolean;
+  sessionChecking: boolean;
   authBusy: boolean;
   authModalOpen: boolean;
   openAuthModal: () => void;
@@ -39,6 +45,7 @@ const AuthContext = createContext<AuthContextValue>({
   user: null,
   appConfig: null,
   loading: true,
+  sessionChecking: true,
   authBusy: false,
   authModalOpen: false,
   openAuthModal: () => {},
@@ -59,17 +66,20 @@ let explicitAuthInFlight = false;
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const { showToast } = useToast();
+  const initialCachedConfig = useMemo(() => readCachedPublicConfig(), []);
   const [user, setUser] = useState<UserRecord | null>(null);
-  const [appConfig, setAppConfig] = useState<PublicAppConfig | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [appConfig, setAppConfig] = useState<PublicAppConfig | null>(initialCachedConfig);
+  const [loading, setLoading] = useState<boolean>(!initialCachedConfig);
+  const [sessionChecking, setSessionChecking] = useState<boolean>(true);
   const [authBusy, setAuthBusy] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
-  const loadConfig = useCallback(async () => {
+  const loadConfig = useCallback(async (force = false) => {
     try {
-      const cfg = await apiRequest<PublicAppConfig>('/api/public/config');
-      setAppConfig(cfg);
-      return cfg;
+      if (force) invalidateStorefrontCache();
+      const boot = await fetchStorefrontBootstrap({ force });
+      setAppConfig(boot.config);
+      return boot.config;
     } catch {
       return null;
     }
@@ -102,14 +112,30 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
 
   useEffect(() => {
     let unsub: (() => void) | undefined;
+    let cancelled = false;
 
     (async () => {
-      const cfg = await loadConfig();
       const envClientCfg = readViteEnvFirebaseConfig();
+      const cachedCfg = initialCachedConfig;
+      const bootstrapPromise = loadConfig();
+
+      let cfg: PublicAppConfig | null = cachedCfg;
+      if (!cfg && !envClientCfg) {
+        cfg = await bootstrapPromise;
+      } else {
+        bootstrapPromise.finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+      }
+
+      if (cancelled) return;
+
       const resolvedFirebaseCfg =
         cfg?.integrations?.firebaseConfigSource === 'env'
           ? cfg.firebaseWeb
           : envClientCfg || cfg?.firebaseWeb || null;
+
+      setLoading(false);
 
       if (resolvedFirebaseCfg) {
         const existingDefault = getApps().find((a) => a.name === '[DEFAULT]');
@@ -146,17 +172,18 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
             setAuthToken(null);
             setUser(null);
           }
-          setLoading(false);
+          if (!cancelled) setSessionChecking(false);
         });
       } else {
-        setLoading(false);
+        setSessionChecking(false);
       }
     })();
 
     return () => {
+      cancelled = true;
       if (unsub) unsub();
     };
-  }, [loadConfig, syncWithBackend]);
+  }, [initialCachedConfig, loadConfig, syncWithBackend]);
 
   const buildAuthError = (err: unknown): Error => {
     const code = (err as { code?: string })?.code || '';
@@ -294,6 +321,7 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
         user,
         appConfig,
         loading,
+        sessionChecking,
         authBusy,
         authModalOpen,
         openAuthModal: () => setAuthModalOpen(true),
@@ -306,7 +334,7 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
         logout,
         refreshUser,
         refreshConfig: async () => {
-          await loadConfig();
+          await loadConfig(true);
         },
       }}
     >

@@ -9,7 +9,7 @@ import { invalidateSheetCache } from './googleSheets.js';
 import { callGasWebApp } from './gasBridge.js';
 
 const APP_MARKER = 'jalenku-indonesia';
-const HYDRATION_TTL_MS = 30_000;
+const HYDRATION_TTL_MS = 5 * 60_000;
 
 let lastHydratedAt = 0;
 let hydrationInFlight: Promise<void> | null = null;
@@ -289,8 +289,12 @@ export async function ensureWorkspaceHydratedFromCloud(): Promise<void> {
   if (!hasServiceAccountCredentials() && !isGasBridgeConfigured()) return;
 
   const overrides = getWorkspaceResourceOverrideState();
+  const cfg = getWorkspaceResourceConfig();
   const isVercel = Boolean(process.env.VERCEL);
 
+  if (lastHydratedAt > 0 && cfg.spreadsheetId && cfg.rootFolderId) {
+    return;
+  }
   if (Date.now() - lastHydratedAt < HYDRATION_TTL_MS && lastHydratedAt > 0) {
     return;
   }

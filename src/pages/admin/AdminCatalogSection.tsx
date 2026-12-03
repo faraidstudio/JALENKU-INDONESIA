@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Plus, Trash2, Edit2, Save, Download } from 'lucide-react';
 import { apiRequest, formatRupiah } from '../../services/api';
+import { invalidateStorefrontCache } from '../../services/storeCache';
 import { useToast } from '../../contexts/ToastContext';
 import { downloadExcelWorkbook, getWibFileDate, getWibStampLabel } from '../../utils/excelExport';
 import type { CategoryRecord, CheckoutFormType, DigitalStockRecord, ProductRecord, ProductVariation } from '../../types';
@@ -66,6 +67,7 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
         body: JSON.stringify(editingProd),
       });
       showToast('Produk berhasil disimpan.', 'success');
+      invalidateStorefrontCache();
       setEditingProd(null);
       loadData();
     } catch (err) {
@@ -82,6 +84,7 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
     });
     if (!ok) return;
     await apiRequest(`/api/admin/products/${id}`, { method: 'DELETE' });
+    invalidateStorefrontCache();
     showToast('Produk dihapus.', 'success');
     loadData();
   };
@@ -94,6 +97,7 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
         method: 'POST',
         body: JSON.stringify(editingCat),
       });
+      invalidateStorefrontCache();
       showToast('Kategori berhasil disimpan.', 'success');
       setEditingCat(null);
       loadData();
@@ -109,6 +113,7 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
         method: 'POST',
         body: JSON.stringify({ product_id: stockProductId, codes: stockCodesInput }),
       });
+      invalidateStorefrontCache();
       showToast(`${res.addedCount} kode digital berhasil ditambahkan.`, 'success');
       setStockCodesInput('');
       loadData();
@@ -129,6 +134,7 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
       method: 'POST',
       body: JSON.stringify({ ...target, variasi: updatedVars }),
     });
+    invalidateStorefrontCache();
     showToast('Variasi produk ditambahkan.', 'success');
     setNewVar({ id: '', nama: '', harga_normal: 0, harga_jual: 0, harga_promo: 0, masa_aktif: 30, harga_perpanjangan: 0, stok: 50 });
     loadData();

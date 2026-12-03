@@ -2,7 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import {
   buildFallbackUserRecord,
   verifyRequestAuth,
-  syncUserRecord,
+  resolveUserRecordForRequest,
   type AuthenticatedPrincipal,
 } from '../services/firebaseAdmin.js';
 import type { UserRecord } from '../../src/types/index.js';
@@ -18,7 +18,7 @@ export async function requireAuth(req: AuthedRequest, res: Response, next: NextF
     res.status(401).json({ error: 'Autentikasi diperlukan. Silakan login terlebih dahulu.' });
     return;
   }
-  const { user } = await syncUserRecord(principal);
+  const { user } = await resolveUserRecordForRequest(principal);
   if (user.status !== 'AKTIF') {
     res.status(403).json({ error: 'Akun Anda sedang dinonaktifkan.' });
     return;
@@ -37,7 +37,7 @@ export async function requireAdmin(req: AuthedRequest, res: Response, next: Next
 
   let user: UserRecord;
   try {
-    const synced = await syncUserRecord(principal);
+    const synced = await resolveUserRecordForRequest(principal);
     user = synced.user;
   } catch (err) {
     const isSetupRoute =

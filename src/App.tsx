@@ -7,7 +7,7 @@ import { Navbar, Footer, type AppRoute } from './components/Navbar';
 import { AuthModal } from './components/AuthModal';
 import { CartDrawer } from './components/CartDrawer';
 import { WhatsAppSupportBubble } from './components/WhatsAppSupportBubble';
-import { LoadingScreen } from './components/LoadingScreen';
+import { ButtonClickSpinner } from './components/ButtonClickSpinner';
 import { HomePage } from './pages/HomePage';
 import { CatalogPage } from './pages/CatalogPage';
 import { ProductDetailPage } from './pages/ProductDetailPage';
@@ -16,6 +16,7 @@ import { CustomerDashboard } from './pages/CustomerDashboard';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { InfoPages } from './pages/InfoPages';
 import { apiRequest } from './services/api';
+import { fetchStorefrontBootstrap, readCachedStorefront } from './services/storeCache';
 import type { CategoryRecord, ProductRecord } from './types';
 
 const DEFAULT_LOGO_PATH = '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png';
@@ -109,7 +110,7 @@ function parseLocationState(pathname: string, search: string): {
 }
 
 function AppShell() {
-  const { appConfig, user, loading } = useAuth();
+  const { appConfig, user } = useAuth();
   const initialLoc = React.useMemo(
     () => parseLocationState(window.location.pathname, window.location.search),
     []
@@ -118,21 +119,11 @@ function AppShell() {
   const [route, setRoute] = useState<AppRoute>(initialLoc.route);
   const [routeParams, setRouteParams] = useState<Record<string, string>>(initialLoc.params);
   const [selectedProduct, setSelectedProduct] = useState<ProductRecord | null>(null);
-  const [categories, setCategories] = useState<CategoryRecord[]>([]);
+  const [categories, setCategories] = useState<CategoryRecord[]>(() => readCachedStorefront()?.categories || []);
   const [routeSubLabel, setRouteSubLabel] = useState<string | undefined>(undefined);
-  const [splashDone, setSplashDone] = useState(false);
 
   const routeRef = useRef<AppRoute>(route);
   routeRef.current = route;
-
-  // Brief smooth splash exit after initial auth/config loading resolves
-  useEffect(() => {
-    if (!loading) {
-      const t = window.setTimeout(() => setSplashDone(true), 320);
-      return () => window.clearTimeout(t);
-    }
-    setSplashDone(false);
-  }, [loading]);
 
   // Keep browser favicon synchronized with store logo (default or configured logoUrl)
   useEffect(() => {
@@ -156,7 +147,7 @@ function AppShell() {
   }, [route, activeSubLabel]);
 
   useEffect(() => {
-    apiRequest<{ categories: CategoryRecord[] }>('/api/categories')
+    fetchStorefrontBootstrap()
       .then((res) => setCategories(res.categories))
       .catch(() => {});
   }, []);
@@ -278,9 +269,7 @@ function AppShell() {
   if (appConfig?.maintenanceMode && user?.role !== 'admin') {
     return (
       <>
-        {!splashDone && (
-          <LoadingScreen visible={loading} logoUrl={appConfig?.logoUrl} appName={appConfig?.appName} />
-        )}
+        <ButtonClickSpinner />
         <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50 dark:bg-slate-950">
           <div className="max-w-md w-full bg-white dark:bg-[#091536] border border-slate-200 dark:border-blue-900/60 rounded-2xl p-8 text-center">
             <h1 className="text-xl font-bold text-[#041954] dark:text-white font-display">
@@ -300,9 +289,7 @@ function AppShell() {
 
   return (
     <>
-      {!splashDone && (
-        <LoadingScreen visible={loading} logoUrl={appConfig?.logoUrl} appName={appConfig?.appName} />
-      )}
+      <ButtonClickSpinner />
       <div
         className={`min-h-screen w-full min-w-0 overflow-x-clip flex flex-col bg-slate-50 dark:bg-[#050C24] text-slate-900 dark:text-slate-100 ${
           route !== 'admin' ? 'jalenku-bg-ornament' : ''

@@ -37,6 +37,29 @@ let memoryWorkspaceRootFolderId: string | null = readStoredHint(WORKSPACE_FOLDER
 let memoryWorkspaceGasUrl: string | null = readStoredHint(WORKSPACE_GAS_URL_HINT_KEY);
 let memoryWorkspaceGasSecret: string | null = readStoredHint(WORKSPACE_GAS_SECRET_HINT_KEY);
 let tokenRefreshFn: (() => Promise<string | null>) | null = null;
+let activeApiRequestCount = 0;
+const apiActivityListeners = new Set<(count: number) => void>();
+
+function notifyApiActivity(): void {
+  apiActivityListeners.forEach((listener) => {
+    try {
+      listener(activeApiRequestCount);
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
+export function getActiveApiRequestCount(): number {
+  return activeApiRequestCount;
+}
+
+export function subscribeApiActivity(listener: (count: number) => void): () => void {
+  apiActivityListeners.add(listener);
+  return () => {
+    apiActivityListeners.delete(listener);
+  };
+}
 
 export class ApiError extends Error {
   status: number;
@@ -148,44 +171,52 @@ export async function apiRequest<T>(
     }
   }
 
-  let res = await fetch(path, { ...options, headers });
+  activeApiRequestCount += 1;
+  notifyApiActivity();
 
-  const method = (options.method || 'GET').toUpperCase();
-  const firstType = res.headers.get('content-type') || '';
-  if (
-    method === 'GET' &&
-    res.status >= 500 &&
-    !firstType.includes('application/json')
-  ) {
-    await new Promise((r) => setTimeout(r, 650));
-    res = await fetch(path, { ...options, headers });
-  }
+  try {
+    let res = await fetch(path, { ...options, headers });
 
-  if (res.status === 401 && tokenRefreshFn) {
-    const refreshed = await tokenRefreshFn();
-    if (refreshed) {
-      memoryBearerToken = refreshed;
-      headers.set('Authorization', `Bearer ${refreshed}`);
+    const method = (options.method || 'GET').toUpperCase();
+    const firstType = res.headers.get('content-type') || '';
+    if (
+      method === 'GET' &&
+      res.status >= 500 &&
+      !firstType.includes('application/json')
+    ) {
+      await new Promise((r) => setTimeout(r, 650));
       res = await fetch(path, { ...options, headers });
     }
+
+    if (res.status === 401 && tokenRefreshFn) {
+      const refreshed = await tokenRefreshFn();
+      if (refreshed) {
+        memoryBearerToken = refreshed;
+        headers.set('Authorization', `Bearer ${refreshed}`);
+        res = await fetch(path, { ...options, headers });
+      }
+    }
+
+    const contentType = res.headers.get('content-type') || '';
+    const data = contentType.includes('application/json') ? await res.json() : await res.text();
+
+    if (!res.ok) {
+      const errMsg =
+        typeof data === 'object' && data && 'error' in data
+          ? String((data as { error: unknown }).error)
+          : res.status >= 500
+            ? `Koneksi ke server sempat terganggu (${res.status}). Silakan coba muat ulang sebentar lagi.`
+            : `Permintaan gagal (${res.status})`;
+      const errCode =
+        typeof data === 'object' && data && 'code' in data
+          ? String((data as { code: unknown }).code)
+          : undefined;
+      throw new ApiError(errMsg, res.status, errCode);
+    }
+
+    return data as T;
+  } finally {
+    activeApiRequestCount = Math.max(0, activeApiRequestCount - 1);
+    notifyApiActivity();
   }
-
-  const contentType = res.headers.get('content-type') || '';
-  const data = contentType.includes('application/json') ? await res.json() : await res.text();
-
-  if (!res.ok) {
-    const errMsg =
-      typeof data === 'object' && data && 'error' in data
-        ? String((data as { error: unknown }).error)
-        : res.status >= 500
-          ? `Koneksi ke server sempat terganggu (${res.status}). Silakan coba muat ulang sebentar lagi.`
-          : `Permintaan gagal (${res.status})`;
-    const errCode =
-      typeof data === 'object' && data && 'code' in data
-        ? String((data as { code: unknown }).code)
-        : undefined;
-    throw new ApiError(errMsg, res.status, errCode);
-  }
-
-  return data as T;
 }

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { requireAuth, type AuthedRequest } from '../middleware/auth.js';
 import {
   appendSheetRow,
+  prefetchSheets,
   readSheet,
   upsertSheetRow,
   withLock,
@@ -30,6 +31,7 @@ customerRouter.use(requireAuth);
 customerRouter.get('/customer/dashboard', async (req: AuthedRequest, res) => {
   try {
     const user = req.userRecord!;
+    await prefetchSheets(['Subscriptions', 'Orders', 'Billing', 'Points', 'Notifications']);
     await refreshSubscriptionStatuses();
 
     const [orders, subs, bills, points, notifications] = await Promise.all([
@@ -70,6 +72,7 @@ customerRouter.get('/customer/dashboard', async (req: AuthedRequest, res) => {
 customerRouter.get('/customer/orders', async (req: AuthedRequest, res) => {
   try {
     const user = req.userRecord!;
+    await prefetchSheets(['Orders', 'Order_Items', 'Digital_Stock']);
     const [orders, items, stocks] = await Promise.all([
       readSheet<OrderRecord>('Orders'),
       readSheet<OrderItemRecord>('Order_Items'),
@@ -286,6 +289,7 @@ customerRouter.get('/customer/points', async (req: AuthedRequest, res) => {
 
 customerRouter.get('/customer/vouchers', async (req: AuthedRequest, res) => {
   try {
+    await prefetchSheets(['Vouchers', 'Points']);
     const vouchers = await readSheet<VoucherRecord>('Vouchers');
     const today = formatWibDateOnly();
     const active = vouchers.filter((v) => v.status === 'AKTIF' && (!v.masa_berlaku || v.masa_berlaku >= today));

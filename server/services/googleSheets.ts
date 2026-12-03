@@ -598,9 +598,16 @@ function getSheetsClient(): sheets_v4.Sheets {
   return cachedServiceAccountSheetsClient;
 }
 
-// TTL cache for Sheets reads (10 seconds), keyed by spreadsheetId:sheetName
+// TTL cache for Sheets reads (60 seconds — explicitly invalidated on every write), keyed by spreadsheetId:sheetName
 const sheetCache = new Map<string, { data: unknown[]; expiresAt: number }>();
-const CACHE_TTL_MS = 10_000;
+const inFlightSheetReads = new Map<string, Promise<unknown[]>>();
+const initializedSpreadsheets = new Set<string>();
+let enrichedProductsCache: { spreadsheetId: string; data: ProductRecord[]; expiresAt: number } | null = null;
+let gasBatchUnsupportedUntil = 0;
+let gasUpsertUnsupportedUntil = 0;
+const CACHE_TTL_MS = 60_000;
+
+const PRODUCT_ENRICHMENT_DEPS = new Set(['Products', 'Settings', 'Digital_Stock', 'Orders', 'Order_Items']);
 
 function getSheetCacheKey(spreadsheetId: string, sheetName: string): string {
   return `${spreadsheetId || 'memory'}:${sheetName}`;
@@ -614,8 +621,13 @@ export function invalidateSheetCache(sheetName?: string): void {
         sheetCache.delete(key);
       }
     }
+    if (PRODUCT_ENRICHMENT_DEPS.has(sheetName)) {
+      enrichedProductsCache = null;
+    }
   } else {
     sheetCache.clear();
+    initializedSpreadsheets.clear();
+    enrichedProductsCache = null;
   }
 }
 
@@ -689,6 +701,140 @@ function mapRawRowsToObjects<T extends object>(headers: string[], rows: unknown[
   });
 }
 
+export async function prefetchSheets(
+  sheetNames: Array<keyof MemoryDatabase & string>,
+  allowAutoInit = true
+): Promise<void> {
+  if (!isSheetsConfigured()) return;
+  const spreadsheetId = getActiveSpreadsheetId();
+  const uniqueNames = Array.from(new Set(sheetNames));
+  const now = Date.now();
+
+  const missing = uniqueNames.filter((name) => {
+    const key = getSheetCacheKey(spreadsheetId, name);
+    const cached = sheetCache.get(key);
+    if (cached && cached.expiresAt > now) return false;
+    if (inFlightSheetReads.has(key)) return false;
+    return true;
+  });
+
+  if (missing.length <= 1) {
+    await Promise.all(uniqueNames.map((name) => readSheet(name, allowAutoInit)));
+    return;
+  }
+
+  if (shouldUseGasSheetsBridge()) {
+    if (Date.now() < gasBatchUnsupportedUntil) {
+      await Promise.all(uniqueNames.map((name) => readSheet(name, allowAutoInit)));
+      return;
+    }
+
+    const needSchemaPayload = allowAutoInit && !initializedSpreadsheets.has(spreadsheetId);
+    const batchPromise = callGasWebApp<{
+      ok?: boolean;
+      needsInit?: boolean;
+      sheetsData?: Record<string, unknown[][]>;
+    }>('readSheetsBatch', {
+      spreadsheetId,
+      sheetNames: missing,
+      requireInitIfMissing: allowAutoInit,
+      ...(needSchemaPayload ? { schema: SHEETS_SCHEMA, seedSources: buildSeedSourcesMap() } : {}),
+    }).then(async (firstRes) => {
+      if (firstRes.needsInit && allowAutoInit) {
+        await initializeDatabase();
+        return callGasWebApp<{
+          ok?: boolean;
+          needsInit?: boolean;
+          sheetsData?: Record<string, unknown[][]>;
+        }>('readSheetsBatch', {
+          spreadsheetId,
+          sheetNames: missing,
+        });
+      }
+      initializedSpreadsheets.add(spreadsheetId);
+      return firstRes;
+    });
+
+    for (const name of missing) {
+      const key = getSheetCacheKey(spreadsheetId, name);
+      const itemPromise = batchPromise
+        .then((gasRes) => {
+          const headers = SHEETS_SCHEMA[name];
+          const rows = gasRes.sheetsData?.[name] || [];
+          const result = mapRawRowsToObjects<Record<string, unknown>>(headers, rows);
+          sheetCache.set(key, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
+          (memoryDb[name] as unknown[]) = structuredClone(result);
+          return result;
+        })
+        .finally(() => {
+          if (inFlightSheetReads.get(key) === itemPromise) {
+            inFlightSheetReads.delete(key);
+          }
+        });
+      inFlightSheetReads.set(key, itemPromise);
+    }
+
+    try {
+      await batchPromise;
+      // Ensure any remaining sheets that were already in flight also settle
+      await Promise.all(uniqueNames.map((name) => readSheet(name, allowAutoInit)));
+      return;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (msg.includes('unknown action')) {
+        gasBatchUnsupportedUntil = Date.now() + 5 * 60_000;
+        await Promise.all(uniqueNames.map((name) => readSheet(name, allowAutoInit)));
+        return;
+      }
+      throw err;
+    }
+  }
+
+  // OAuth / Service Account single batchGet
+  const client = getSheetsClient();
+  const batchPromise = (async () => {
+    let batchGet;
+    try {
+      batchGet = await client.spreadsheets.values.batchGet({
+        spreadsheetId,
+        ranges: missing.map((name) => `${name}!A1:Z10000`),
+      });
+    } catch (err) {
+      if (allowAutoInit && isMissingSheetRangeError(err)) {
+        await initializeDatabase();
+        batchGet = await client.spreadsheets.values.batchGet({
+          spreadsheetId,
+          ranges: missing.map((name) => `${name}!A1:Z10000`),
+        });
+      } else {
+        throw err;
+      }
+    }
+    return batchGet;
+  })();
+
+  missing.forEach((name, idx) => {
+    const key = getSheetCacheKey(spreadsheetId, name);
+    const itemPromise = batchPromise
+      .then((batchGet) => {
+        const headers = SHEETS_SCHEMA[name];
+        const rows = batchGet.data.valueRanges?.[idx]?.values || [];
+        const result = rows.length <= 1 ? [] : mapRawRowsToObjects<Record<string, unknown>>(headers, rows);
+        sheetCache.set(key, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
+        (memoryDb[name] as unknown[]) = structuredClone(result);
+        return result;
+      })
+      .finally(() => {
+        if (inFlightSheetReads.get(key) === itemPromise) {
+          inFlightSheetReads.delete(key);
+        }
+      });
+    inFlightSheetReads.set(key, itemPromise);
+  });
+
+  await Promise.all(uniqueNames.map((name) => readSheet(name, allowAutoInit)));
+}
+
 export async function readSheet<T extends object>(
   sheetName: keyof MemoryDatabase & string,
   allowAutoInit = true
@@ -704,53 +850,80 @@ export async function readSheet<T extends object>(
     return structuredClone(cached.data as T[]);
   }
 
+  const existingInFlight = inFlightSheetReads.get(cacheKey);
+  if (existingInFlight) {
+    const resolved = await existingInFlight;
+    return structuredClone(resolved as T[]);
+  }
+
   const headers = SHEETS_SCHEMA[sheetName];
   if (!headers) throw new Error(`Unknown sheet schema: ${sheetName}`);
 
-  if (shouldUseGasSheetsBridge()) {
-    const gasRes = await callGasWebApp<{ ok?: boolean; values?: unknown[][] }>('readSheet', {
-      spreadsheetId,
-      sheetName,
-      headers,
-      ...(allowAutoInit ? { schema: SHEETS_SCHEMA, seedSources: buildSeedSourcesMap() } : {}),
-    });
-    const rows = gasRes.values || [];
-    const result = mapRawRowsToObjects<T>(headers, rows);
-    sheetCache.set(cacheKey, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
-    (memoryDb[sheetName] as unknown as T[]) = structuredClone(result);
-    return structuredClone(result);
-  }
+  const fetchPromise = (async (): Promise<unknown[]> => {
+    if (shouldUseGasSheetsBridge()) {
+      const needSchemaPayload = allowAutoInit && !initializedSpreadsheets.has(spreadsheetId);
+      let gasRes = await callGasWebApp<{ ok?: boolean; needsInit?: boolean; values?: unknown[][] }>('readSheet', {
+        spreadsheetId,
+        sheetName,
+        headers,
+        requireInitIfMissing: allowAutoInit,
+        ...(needSchemaPayload ? { schema: SHEETS_SCHEMA, seedSources: buildSeedSourcesMap() } : {}),
+      });
+      if (gasRes.needsInit && allowAutoInit) {
+        await initializeDatabase();
+        gasRes = await callGasWebApp<{ ok?: boolean; needsInit?: boolean; values?: unknown[][] }>('readSheet', {
+          spreadsheetId,
+          sheetName,
+          headers,
+        });
+      }
+      initializedSpreadsheets.add(spreadsheetId);
+      const rows = gasRes.values || [];
+      const result = mapRawRowsToObjects<T>(headers, rows);
+      sheetCache.set(cacheKey, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
+      (memoryDb[sheetName] as unknown as T[]) = structuredClone(result);
+      return result;
+    }
 
-  const client = getSheetsClient();
-  let res;
-  try {
-    res = await client.spreadsheets.values.get({
-      spreadsheetId,
-      range: `${sheetName}!A1:Z10000`,
-    });
-  } catch (err) {
-    if (allowAutoInit && isMissingSheetRangeError(err)) {
-      await initializeDatabase();
+    const client = getSheetsClient();
+    let res;
+    try {
       res = await client.spreadsheets.values.get({
         spreadsheetId,
         range: `${sheetName}!A1:Z10000`,
       });
-    } else {
-      throw err;
+    } catch (err) {
+      if (allowAutoInit && isMissingSheetRangeError(err)) {
+        await initializeDatabase();
+        res = await client.spreadsheets.values.get({
+          spreadsheetId,
+          range: `${sheetName}!A1:Z10000`,
+        });
+      } else {
+        throw err;
+      }
     }
-  }
 
-  const rows = res.data.values || [];
-  if (rows.length <= 1) {
-    sheetCache.set(cacheKey, { data: [], expiresAt: Date.now() + CACHE_TTL_MS });
-    (memoryDb[sheetName] as unknown as T[]) = [];
-    return [];
-  }
+    const rows = res.data.values || [];
+    if (rows.length <= 1) {
+      sheetCache.set(cacheKey, { data: [], expiresAt: Date.now() + CACHE_TTL_MS });
+      (memoryDb[sheetName] as unknown as T[]) = [];
+      return [];
+    }
 
-  const result = mapRawRowsToObjects<T>(headers, rows);
-  sheetCache.set(cacheKey, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
-  (memoryDb[sheetName] as unknown as T[]) = structuredClone(result);
-  return structuredClone(result);
+    const result = mapRawRowsToObjects<T>(headers, rows);
+    sheetCache.set(cacheKey, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
+    (memoryDb[sheetName] as unknown as T[]) = structuredClone(result);
+    return result;
+  })().finally(() => {
+    if (inFlightSheetReads.get(cacheKey) === fetchPromise) {
+      inFlightSheetReads.delete(cacheKey);
+    }
+  });
+
+  inFlightSheetReads.set(cacheKey, fetchPromise);
+  const result = await fetchPromise;
+  return structuredClone(result as T[]);
 }
 
 export async function appendSheetRow<T extends object>(
@@ -868,6 +1041,35 @@ export async function upsertSheetRow<T extends object>(
   record: T
 ): Promise<T> {
   return withLock(`sheet:${sheetName}`, async () => {
+    if (isSheetsConfigured() && shouldUseGasSheetsBridge() && Date.now() >= gasUpsertUnsupportedUntil) {
+      const spreadsheetId = getActiveSpreadsheetId();
+      const headers = SHEETS_SCHEMA[sheetName];
+      const row = serializeRow(headers, record as Record<string, unknown>);
+      try {
+        await callGasWebApp('upsertRow', {
+          spreadsheetId,
+          sheetName,
+          idKey,
+          idValue: String(record[idKey] ?? ''),
+          headers,
+          row,
+        });
+        const memList = memoryDb[sheetName] as unknown as T[];
+        const idx = memList.findIndex((r) => String(r[idKey]) === String(record[idKey]));
+        if (idx >= 0) memList[idx] = structuredClone(record);
+        else memList.push(structuredClone(record));
+        invalidateSheetCache(sheetName);
+        return record;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (msg.includes('unknown action')) {
+          gasUpsertUnsupportedUntil = Date.now() + 5 * 60_000;
+        } else {
+          throw err;
+        }
+      }
+    }
+
     const rows = await readSheet<T>(sheetName);
     const idx = rows.findIndex((r) => String(r[idKey]) === String(record[idKey]));
     if (idx >= 0) {
@@ -923,6 +1125,7 @@ export async function initializeDatabase(): Promise<{
         seedSources: buildSeedSourcesMap(),
       });
       invalidateSheetCache();
+      initializedSpreadsheets.add(spreadsheetId);
       return {
         mode: 'google_sheets',
         createdSheets: gasInit.createdSheets || [],
@@ -1410,10 +1613,23 @@ export async function saveEmailConfig(config: EmailConfigPayload): Promise<Email
 }
 
 export async function enrichProductsWithMetadata(products: ProductRecord[]): Promise<ProductRecord[]> {
-  const settings = await getSettingsMap();
-  const stocks = await readSheet<DigitalStockRecord>('Digital_Stock');
-  const orders = await readSheet<OrderRecord>('Orders');
-  const orderItems = await readSheet<OrderItemRecord>('Order_Items');
+  const spreadsheetId = isSheetsConfigured() ? getActiveSpreadsheetId() : 'memory';
+  if (
+    enrichedProductsCache &&
+    enrichedProductsCache.spreadsheetId === spreadsheetId &&
+    enrichedProductsCache.expiresAt > Date.now() &&
+    enrichedProductsCache.data.length === products.length
+  ) {
+    return structuredClone(enrichedProductsCache.data);
+  }
+
+  await prefetchSheets(['Settings', 'Digital_Stock', 'Orders', 'Order_Items']);
+  const [settings, stocks, orders, orderItems] = await Promise.all([
+    getSettingsMap(),
+    readSheet<DigitalStockRecord>('Digital_Stock'),
+    readSheet<OrderRecord>('Orders'),
+    readSheet<OrderItemRecord>('Order_Items'),
+  ]);
 
   let metaMap: Record<string, { variasi?: ProductRecord['variasi']; ketentuan?: string; cara_penggunaan?: string; harga_perpanjangan?: number }> = {};
   try {
@@ -1430,7 +1646,7 @@ export async function enrichProductsWithMetadata(products: ProductRecord[]): Pro
     }
   }
 
-  return products.map((p) => {
+  const enriched = products.map((p) => {
     const meta = metaMap[p.product_id] || {};
     let realStock = Number(p.stok || 0);
     if (p.sistem_pengiriman === 'OTOMATIS') {
@@ -1446,6 +1662,13 @@ export async function enrichProductsWithMetadata(products: ProductRecord[]): Pro
       terlaris_count: salesCount.get(p.product_id) || 0,
     };
   });
+
+  enrichedProductsCache = {
+    spreadsheetId,
+    data: structuredClone(enriched),
+    expiresAt: Date.now() + CACHE_TTL_MS,
+  };
+  return enriched;
 }
 
 export async function saveProductWithMetadata(product: ProductRecord): Promise<ProductRecord> {

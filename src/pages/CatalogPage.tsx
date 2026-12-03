@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Search, ChevronLeft, ChevronRight } from 'lucide-react';
-import { apiRequest } from '../services/api';
+import { fetchStorefrontBootstrap, readCachedStorefront } from '../services/storeCache';
 import type { CategoryRecord, ProductRecord } from '../types';
 import { ProductCard } from '../components/ProductCard';
 import { useCart } from '../contexts/CartContext';
@@ -25,9 +25,10 @@ export function CatalogPage({
   const { buyNow } = useCart();
   const { showToast } = useToast();
 
-  const [categories, setCategories] = useState<CategoryRecord[]>([]);
-  const [products, setProducts] = useState<ProductRecord[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialStore = useMemo(() => readCachedStorefront(), []);
+  const [categories, setCategories] = useState<CategoryRecord[]>(() => initialStore?.categories || []);
+  const [allProducts, setAllProducts] = useState<ProductRecord[]>(() => initialStore?.products || []);
+  const [loading, setLoading] = useState<boolean>(() => !initialStore);
   const [selectedCategory, setSelectedCategory] = useState(initialCategory);
   const [search, setSearch] = useState('');
   const [debounced, setDebounced] = useState('');
@@ -43,26 +44,22 @@ export function CatalogPage({
     const t = setTimeout(() => {
       setDebounced(search);
       setPage(1);
-    }, 300);
+    }, 150);
     return () => clearTimeout(t);
   }, [search]);
 
   useEffect(() => {
     let active = true;
     (async () => {
-      setLoading(true);
       try {
-        const [catRes, prodRes] = await Promise.all([
-          apiRequest<{ categories: CategoryRecord[] }>('/api/categories'),
-          apiRequest<{ products: ProductRecord[] }>(
-            `/api/products?q=${encodeURIComponent(debounced)}&category=${encodeURIComponent(selectedCategory)}&sort=${encodeURIComponent(sortBy)}`
-          ),
-        ]);
+        const boot = await fetchStorefrontBootstrap();
         if (!active) return;
-        setCategories(catRes.categories);
-        setProducts(prodRes.products);
+        setCategories(boot.categories);
+        setAllProducts(boot.products);
       } catch (err) {
-        if (active) showToast(err instanceof Error ? err.message : 'Gagal memuat katalog', 'error');
+        if (active && !initialStore) {
+          showToast(err instanceof Error ? err.message : 'Gagal memuat katalog', 'error');
+        }
       } finally {
         if (active) setLoading(false);
       }
@@ -70,7 +67,38 @@ export function CatalogPage({
     return () => {
       active = false;
     };
-  }, [debounced, selectedCategory, sortBy, showToast]);
+  }, [initialStore, showToast]);
+
+  const products = useMemo(() => {
+    const q = debounced.trim().toLowerCase();
+    let list = allProducts.filter((p) => p.status === 'AKTIF');
+    if (q) {
+      list = list.filter(
+        (p) =>
+          p.nama_produk.toLowerCase().includes(q) ||
+          p.deskripsi.toLowerCase().includes(q)
+      );
+    }
+    if (selectedCategory && selectedCategory !== 'ALL') {
+      list = list.filter((p) => p.kategori_id === selectedCategory);
+    }
+    const effectivePrice = (p: ProductRecord) =>
+      p.harga_promo > 0 && p.harga_promo < p.harga_jual ? p.harga_promo : p.harga_jual;
+
+    const sorted = [...list];
+    if (sortBy === 'price_asc') {
+      sorted.sort((a, b) => effectivePrice(a) - effectivePrice(b));
+    } else if (sortBy === 'price_desc') {
+      sorted.sort((a, b) => effectivePrice(b) - effectivePrice(a));
+    } else if (sortBy === 'bestseller') {
+      sorted.sort((a, b) => (b.terlaris_count || 0) - (a.terlaris_count || 0));
+    } else if (sortBy === 'featured') {
+      sorted.sort((a, b) => Number(b.produk_unggulan) - Number(a.produk_unggulan));
+    } else {
+      sorted.sort((a, b) => b.tanggal_dibuat.localeCompare(a.tanggal_dibuat));
+    }
+    return sorted;
+  }, [allProducts, debounced, selectedCategory, sortBy]);
 
   const categoryMap = useMemo(() => new Map(categories.map((c) => [c.kategori_id, c])), [categories]);
   const totalPages = Math.max(1, Math.ceil(products.length / pageSize));

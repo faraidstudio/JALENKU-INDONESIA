@@ -62,8 +62,14 @@ function doPost(e) {
     if (action === 'readSheet') {
       return jsonResponse(readSheetBridge(payload));
     }
+    if (action === 'readSheetsBatch') {
+      return jsonResponse(readSheetsBatchBridge(payload));
+    }
     if (action === 'appendRow') {
       return jsonResponse(appendRowBridge(payload));
+    }
+    if (action === 'upsertRow') {
+      return jsonResponse(upsertRowBridge(payload));
     }
     if (action === 'writeAllRows') {
       return jsonResponse(writeAllRowsBridge(payload));

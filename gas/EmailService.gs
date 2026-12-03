@@ -45,6 +45,9 @@ function recordEmailLog(entry, overrideSpreadsheetId) {
       entry.errorMessage || '',
       entry.uniqueKey || ''
     ]);
+    if (typeof invalidateGasSheetCache === 'function') {
+      invalidateGasSheetCache(ss.getId(), ['Email_Logs']);
+    }
     return emailId;
   } catch (e) {
     return 'EML-' + new Date().getTime().toString(36).toUpperCase();
@@ -76,6 +79,9 @@ function enqueueFailedEmail(entry, htmlBody, overrideSpreadsheetId) {
       '',
       entry.uniqueKey || ''
     ]);
+    if (typeof invalidateGasSheetCache === 'function') {
+      invalidateGasSheetCache(ss.getId(), ['Email_Queue']);
+    }
   } catch (e) {}
 }
 

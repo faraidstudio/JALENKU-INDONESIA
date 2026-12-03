@@ -73,7 +73,7 @@ function parseOrderNotes(rawCatatan?: string): { adminNotes: string[]; otherNote
 }
 
 export function CustomerDashboard({ initialTab, onActiveTabChange, onLoggedOut }: CustomerDashboardProps) {
-  const { user, logout, refreshUser, quickLogin, authBusy } = useAuth();
+  const { user, logout, refreshUser, quickLogin, authBusy, sessionChecking } = useAuth();
   const { showToast } = useToast();
 
   const [tab, setTab] = useState<CustomerTab>((initialTab as CustomerTab) || 'overview');
@@ -182,6 +182,19 @@ export function CustomerDashboard({ initialTab, onActiveTabChange, onLoggedOut }
     await logout();
     onLoggedOut?.();
   };
+
+  if (!user && sessionChecking) {
+    return (
+      <div className="max-w-xl mx-auto px-4 py-16 text-center">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8">
+          <div className="w-8 h-8 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
+          <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+            Memverifikasi sesi akun Anda...
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   if (!user) {
     return (

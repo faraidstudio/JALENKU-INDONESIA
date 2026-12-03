@@ -6,6 +6,7 @@ import {
   getSettingsMap,
   hasServiceAccountSheets,
   isSheetsConfigured,
+  prefetchSheets,
   readSheet,
   upsertSheetRow,
 } from '../services/googleSheets.js';
@@ -35,53 +36,83 @@ import { resolveCheckoutFormType } from '../../src/utils/checkoutForm.js';
 
 export const publicRouter = Router();
 
+async function buildPublicConfigPayload() {
+  const [settings, adminHash, midtransPublic, gasConfigured] = await Promise.all([
+    getSettingsMap(),
+    getStoredPreviewAdminHash(),
+    getMidtransPublicConfig(),
+    isGasConfigured(),
+  ]);
+  const firebaseWeb = getFirebaseWebConfig();
+
+  return {
+    appName: settings.app_name || 'JALENKU INDONESIA',
+    tagline: settings.tagline || 'Pusat Pembelian Produk Digital Murah, Mudah, Cepat, dan Terpercaya.',
+    logoUrl: settings.logo_url || '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png',
+    whatsappAdmin: settings.whatsapp_admin || '6281234567890',
+    emailAdmin: settings.email_admin || 'admin@jalenku.id',
+    announcement:
+      settings.announcement ??
+      'Selamat datang di JALENKU INDONESIA! Belanja produk digital favoritmu dengan harga terjangkau, proses terverifikasi, dan konfirmasi admin cepat.',
+    operationalHours:
+      settings.operational_hours ||
+      'Senin – Minggu, 08:00 – 22:00 WIB',
+    maintenanceMode: settings.maintenance_mode === 'true',
+    primaryColor: settings.primary_color || '#033EDD',
+    pointValueRupiah: Number(settings.point_value_rupiah || 100),
+    firebaseWeb,
+    midtransClientKey: midtransPublic.clientKey,
+    midtransIsProduction: midtransPublic.isProduction,
+    integrations: {
+      sheetsConfigured: isSheetsConfigured(),
+      driveConfigured: isDriveConfigured(),
+      spreadsheetIdSet: Boolean(getActiveSpreadsheetId()),
+      driveFolderIdSet: Boolean(getActiveRootFolderId()),
+      sheetsEnvConfigured: hasServiceAccountSheets(),
+      driveEnvConfigured: hasServiceAccountDrive(),
+      firebaseAdminConfigured: isFirebaseAdminConfigured(),
+      firebaseWebConfigured: isFirebaseWebConfigured(),
+      firebaseProjectId: firebaseWeb?.projectId || process.env.FIREBASE_PROJECT_ID || '',
+      firebaseConfigSource: getFirebaseConfigSource(),
+      midtransConfigured: midtransPublic.configured,
+      midtransIsProduction: midtransPublic.isProduction,
+      gasConfigured,
+      storageMode: isSheetsConfigured() ? 'google_sheets' : 'memory_preview',
+      adminClaimed: Boolean(adminHash),
+      adminEnvConfigured: Boolean(process.env.ADMIN_PREVIEW_PASSCODE || process.env.ADMIN_FIREBASE_UIDS),
+    },
+  };
+}
+
+async function loadActiveCategories(): Promise<CategoryRecord[]> {
+  const categories = await readSheet<CategoryRecord>('Categories');
+  return categories
+    .filter((c) => c.status === 'AKTIF')
+    .map((c) => ({ ...c, checkout_form_type: resolveCheckoutFormType(c) }))
+    .sort((a, b) => Number(a.urutan) - Number(b.urutan));
+}
+
+publicRouter.get('/public/bootstrap', async (_req, res) => {
+  try {
+    await prefetchSheets(['Settings', 'Categories', 'Products', 'Digital_Stock', 'Orders', 'Order_Items']);
+    const [config, categories, rawProducts] = await Promise.all([
+      buildPublicConfigPayload(),
+      loadActiveCategories(),
+      readSheet<ProductRecord>('Products'),
+    ]);
+    const enriched = await enrichProductsWithMetadata(rawProducts);
+    const products = enriched
+      .filter((p) => p.status === 'AKTIF')
+      .sort((a, b) => b.tanggal_dibuat.localeCompare(a.tanggal_dibuat));
+    res.json({ config, categories, products });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memuat data toko' });
+  }
+});
+
 publicRouter.get('/public/config', async (_req, res) => {
   try {
-    const [settings, adminHash, midtransPublic, gasConfigured] = await Promise.all([
-      getSettingsMap(),
-      getStoredPreviewAdminHash(),
-      getMidtransPublicConfig(),
-      isGasConfigured(),
-    ]);
-    const firebaseWeb = getFirebaseWebConfig();
-
-    res.json({
-      appName: settings.app_name || 'JALENKU INDONESIA',
-      tagline: settings.tagline || 'Pusat Pembelian Produk Digital Murah, Mudah, Cepat, dan Terpercaya.',
-      logoUrl: settings.logo_url || '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png',
-      whatsappAdmin: settings.whatsapp_admin || '6281234567890',
-      emailAdmin: settings.email_admin || 'admin@jalenku.id',
-      announcement:
-        settings.announcement ??
-        'Selamat datang di JALENKU INDONESIA! Belanja produk digital favoritmu dengan harga terjangkau, proses terverifikasi, dan konfirmasi admin cepat.',
-      operationalHours:
-        settings.operational_hours ||
-        'Senin – Minggu, 08:00 – 22:00 WIB',
-      maintenanceMode: settings.maintenance_mode === 'true',
-      primaryColor: settings.primary_color || '#033EDD',
-      pointValueRupiah: Number(settings.point_value_rupiah || 100),
-      firebaseWeb,
-      midtransClientKey: midtransPublic.clientKey,
-      midtransIsProduction: midtransPublic.isProduction,
-      integrations: {
-        sheetsConfigured: isSheetsConfigured(),
-        driveConfigured: isDriveConfigured(),
-        spreadsheetIdSet: Boolean(getActiveSpreadsheetId()),
-        driveFolderIdSet: Boolean(getActiveRootFolderId()),
-        sheetsEnvConfigured: hasServiceAccountSheets(),
-        driveEnvConfigured: hasServiceAccountDrive(),
-        firebaseAdminConfigured: isFirebaseAdminConfigured(),
-        firebaseWebConfigured: isFirebaseWebConfigured(),
-        firebaseProjectId: firebaseWeb?.projectId || process.env.FIREBASE_PROJECT_ID || '',
-        firebaseConfigSource: getFirebaseConfigSource(),
-        midtransConfigured: midtransPublic.configured,
-        midtransIsProduction: midtransPublic.isProduction,
-        gasConfigured,
-        storageMode: isSheetsConfigured() ? 'google_sheets' : 'memory_preview',
-        adminClaimed: Boolean(adminHash),
-        adminEnvConfigured: Boolean(process.env.ADMIN_PREVIEW_PASSCODE || process.env.ADMIN_FIREBASE_UIDS),
-      },
-    });
+    res.json(await buildPublicConfigPayload());
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memuat konfigurasi' });
   }
@@ -89,12 +120,7 @@ publicRouter.get('/public/config', async (_req, res) => {
 
 publicRouter.get('/categories', async (_req, res) => {
   try {
-    const categories = await readSheet<CategoryRecord>('Categories');
-    const active = categories
-      .filter((c) => c.status === 'AKTIF')
-      .map((c) => ({ ...c, checkout_form_type: resolveCheckoutFormType(c) }))
-      .sort((a, b) => Number(a.urutan) - Number(b.urutan));
-    res.json({ categories: active });
+    res.json({ categories: await loadActiveCategories() });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memuat kategori' });
   }
@@ -102,6 +128,7 @@ publicRouter.get('/categories', async (_req, res) => {
 
 publicRouter.get('/products', async (req, res) => {
   try {
+    await prefetchSheets(['Products', 'Settings', 'Digital_Stock', 'Orders', 'Order_Items']);
     const rawProducts = await readSheet<ProductRecord>('Products');
     const enriched = await enrichProductsWithMetadata(rawProducts);
     let list = enriched.filter((p) => p.status === 'AKTIF');
@@ -144,6 +171,7 @@ publicRouter.get('/products', async (req, res) => {
 
 publicRouter.get('/products/:id', async (req, res) => {
   try {
+    await prefetchSheets(['Products', 'Settings', 'Digital_Stock', 'Orders', 'Order_Items']);
     const raw = await readSheet<ProductRecord>('Products');
     const enriched = await enrichProductsWithMetadata(raw);
     const product = enriched.find(

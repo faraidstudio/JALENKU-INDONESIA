@@ -510,7 +510,20 @@ export function buildFallbackUserRecord(principal: AuthenticatedPrincipal): User
   };
 }
 
-export async function syncUserRecord(principal: AuthenticatedPrincipal): Promise<{
+const LAST_LOGIN_REFRESH_MS = 15 * 60_000;
+
+function shouldTouchLastLogin(lastLogin?: string): boolean {
+  if (!lastLogin) return true;
+  const normalized = lastLogin.includes('T') ? lastLogin : lastLogin.replace(' ', 'T');
+  const parsed = Date.parse(normalized);
+  if (!Number.isFinite(parsed)) return true;
+  return Date.now() - parsed >= LAST_LOGIN_REFRESH_MS;
+}
+
+export async function syncUserRecord(
+  principal: AuthenticatedPrincipal,
+  options?: { touchLastLogin?: boolean }
+): Promise<{
   user: UserRecord;
   isNew: boolean;
 }> {
@@ -521,13 +534,33 @@ export async function syncUserRecord(principal: AuthenticatedPrincipal): Promise
 
   const now = nowWibIso();
   if (existing) {
+    const nextUid = existing.firebase_uid || principal.uid;
+    const nextNama = existing.nama || principal.nama;
+    const nextFoto = existing.foto_profil || principal.picture;
+    const nextRole: UserRecord['role'] =
+      principal.role === 'admin' || isAdminUidOrEmail(existing.firebase_uid, existing.email)
+        ? 'admin'
+        : existing.role;
+
+    const coreFieldsChanged =
+      nextUid !== existing.firebase_uid ||
+      nextNama !== existing.nama ||
+      nextFoto !== existing.foto_profil ||
+      nextRole !== existing.role;
+    const needLoginTouch =
+      options?.touchLastLogin !== false && shouldTouchLastLogin(existing.last_login);
+
+    if (!coreFieldsChanged && !needLoginTouch) {
+      return { user: existing, isNew: false };
+    }
+
     const updated: UserRecord = {
       ...existing,
-      firebase_uid: existing.firebase_uid || principal.uid,
-      nama: existing.nama || principal.nama,
-      foto_profil: existing.foto_profil || principal.picture,
-      role: principal.role === 'admin' || isAdminUidOrEmail(existing.firebase_uid, existing.email) ? 'admin' : existing.role,
-      last_login: now,
+      firebase_uid: nextUid,
+      nama: nextNama,
+      foto_profil: nextFoto,
+      role: nextRole,
+      last_login: needLoginTouch ? now : existing.last_login,
     };
     await upsertSheetRow<UserRecord>('Users', 'user_id', updated);
     return { user: updated, isNew: false };
@@ -550,4 +583,13 @@ export async function syncUserRecord(principal: AuthenticatedPrincipal): Promise
   };
   await upsertSheetRow<UserRecord>('Users', 'user_id', newUser);
   return { user: newUser, isNew: true };
+}
+
+export async function resolveUserRecordForRequest(
+  principal: AuthenticatedPrincipal
+): Promise<{
+  user: UserRecord;
+  isNew: boolean;
+}> {
+  return syncUserRecord(principal, { touchLastLogin: false });
 }

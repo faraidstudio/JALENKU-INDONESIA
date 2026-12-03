@@ -12,6 +12,7 @@ import {
   initializeDatabase,
   invalidateSheetCache,
   isSheetsConfigured,
+  prefetchSheets,
   readSheet,
   saveEmailConfig,
   saveProductWithMetadata,
@@ -137,6 +138,17 @@ adminRouter.get('/admin/stats', async (req: AuthedRequest, res) => {
     const startDate = sanitizeText(req.query.startDate, 20);
     const endDate = sanitizeText(req.query.endDate, 20);
 
+    await prefetchSheets([
+      'Orders',
+      'Order_Items',
+      'Users',
+      'Products',
+      'Categories',
+      'Subscriptions',
+      'Billing',
+      'Email_Logs',
+    ]);
+
     const [orders, orderItems, users, products, categories, subs, bills, emailLogs] = await Promise.all([
       readSheet<OrderRecord>('Orders'),
       readSheet<OrderItemRecord>('Order_Items'),
@@ -245,6 +257,7 @@ adminRouter.get('/admin/stats', async (req: AuthedRequest, res) => {
 
 // 2. Products CRUD & Variations
 adminRouter.get('/admin/products', async (_req, res) => {
+  await prefetchSheets(['Products', 'Settings', 'Digital_Stock', 'Orders', 'Order_Items']);
   const raw = await readSheet<ProductRecord>('Products');
   const products = await enrichProductsWithMetadata(raw);
   res.json({ products });
@@ -383,6 +396,7 @@ adminRouter.delete('/admin/stock/:id', async (req: AuthedRequest, res) => {
 
 // 5. Orders & Manual Fulfillment & Refund
 adminRouter.get('/admin/orders', async (_req, res) => {
+  await prefetchSheets(['Orders', 'Order_Items', 'Digital_Stock']);
   const [orders, items, stocks] = await Promise.all([
     readSheet<OrderRecord>('Orders'),
     readSheet<OrderItemRecord>('Order_Items'),
@@ -545,6 +559,7 @@ adminRouter.post('/admin/orders/:id/cancel', handleAdminOrderCancelOrRefund);
 
 // 6. Customers Management
 adminRouter.get('/admin/customers', async (_req, res) => {
+  await prefetchSheets(['Users', 'Orders', 'Subscriptions', 'Billing', 'Points']);
   const [users, orders, subs, bills, points] = await Promise.all([
     readSheet<UserRecord>('Users'),
     readSheet<OrderRecord>('Orders'),
@@ -633,6 +648,7 @@ adminRouter.post('/admin/subscriptions', async (req: AuthedRequest, res) => {
 
 // 8. Billing & Due Date Automation
 adminRouter.get('/admin/billing', async (_req, res) => {
+  await prefetchSheets(['Billing', 'Billing_Reminders']);
   const [billing, reminders] = await Promise.all([
     readSheet<BillingRecord>('Billing'),
     readSheet('Billing_Reminders'),
@@ -747,6 +763,7 @@ adminRouter.put('/admin/email-settings', async (req: AuthedRequest, res) => {
 });
 
 adminRouter.get('/admin/email-logs', async (_req, res) => {
+  await prefetchSheets(['Email_Logs', 'Email_Queue']);
   const [logs, queue] = await Promise.all([
     readSheet<EmailLogRecord>('Email_Logs'),
     readSheet<EmailQueueRecord>('Email_Queue'),
@@ -765,8 +782,11 @@ adminRouter.post('/admin/email-queue/:id/retry', async (req: AuthedRequest, res)
 
 // 10. Vouchers & Points Rules
 adminRouter.get('/admin/vouchers', async (_req, res) => {
-  const vouchers = await readSheet<VoucherRecord>('Vouchers');
-  const points = await readSheet<PointRecord>('Points');
+  await prefetchSheets(['Vouchers', 'Points']);
+  const [vouchers, points] = await Promise.all([
+    readSheet<VoucherRecord>('Vouchers'),
+    readSheet<PointRecord>('Points'),
+  ]);
   res.json({ vouchers, points });
 });
 
@@ -815,8 +835,12 @@ function filterPublicAdminSettings(settings: Record<string, string>): Record<str
 }
 
 adminRouter.get('/admin/settings', async (_req, res) => {
-  const settings = filterPublicAdminSettings(await getSettingsMap());
-  const logs = await readSheet<AdminLogRecord>('Admin_Logs');
+  await prefetchSheets(['Settings', 'Admin_Logs']);
+  const [rawSettings, logs] = await Promise.all([
+    getSettingsMap(),
+    readSheet<AdminLogRecord>('Admin_Logs'),
+  ]);
+  const settings = filterPublicAdminSettings(rawSettings);
   res.json({ settings, logs: logs.sort((a, b) => b.waktu.localeCompare(a.waktu)).slice(0, 100) });
 });
 

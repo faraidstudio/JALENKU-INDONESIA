@@ -68,7 +68,7 @@ export function AdminDashboard({
   onBackToStore: () => void;
   onActiveMenuChange?: (menuId: string, menuLabel: string) => void;
 }) {
-  const { user, appConfig, quickLogin, logout, authBusy } = useAuth();
+  const { user, appConfig, quickLogin, logout, authBusy, sessionChecking } = useAuth();
   const [activeMenu, setActiveMenu] = useState<AdminMenuKey>(
     (initialMenu as AdminMenuKey) || 'overview'
   );
@@ -148,6 +148,19 @@ export function AdminDashboard({
       }
     }
   }, [activeMenu, onActiveMenuChange, user]);
+
+  if (!user && sessionChecking) {
+    return (
+      <div className="max-w-xl mx-auto px-4 py-16 text-center">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8">
+          <div className="w-8 h-8 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
+          <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+            Memverifikasi sesi admin...
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   if (!user || user.role !== 'admin') {
     return (

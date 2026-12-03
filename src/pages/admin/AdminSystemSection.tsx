@@ -22,6 +22,8 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Code2,
+  Check,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -39,6 +41,7 @@ import {
   getWibFileDate,
   getWibStampLabel,
 } from '../../utils/excelExport';
+import { GAS_SCRIPT_FILES } from '../../constants/gasScripts';
 import type { AdminLogRecord, PointRecord, VoucherRecord } from '../../types';
 
 interface DriveFileItem {
@@ -180,6 +183,9 @@ export function AdminSystemSection({
   const [syncKeyExported, setSyncKeyExported] = useState('');
   const [syncKeyImportInput, setSyncKeyImportInput] = useState('');
   const [showSyncKey, setShowSyncKey] = useState(false);
+
+  const [activeGasScriptName, setActiveGasScriptName] = useState<string>(GAS_SCRIPT_FILES[0].fileName);
+  const [copiedGasScriptName, setCopiedGasScriptName] = useState<string | null>(null);
 
   const syncHintsFromStatus = useCallback(
     (ws: {
@@ -1851,6 +1857,141 @@ export function AdminSystemSection({
             </button>
           </div>
         </form>
+
+        {/* Kode Lengkap Google Apps Script (Selalu Sinkron dengan Aplikasi) */}
+        {(() => {
+          const activeScript =
+            GAS_SCRIPT_FILES.find((item) => item.fileName === activeGasScriptName) || GAS_SCRIPT_FILES[0];
+          const isCopied = copiedGasScriptName === activeScript.fileName;
+          const handleCopyScript = async () => {
+            try {
+              await navigator.clipboard?.writeText(activeScript.code);
+              setCopiedGasScriptName(activeScript.fileName);
+              showToast(`Kode ${activeScript.fileName} disalin ke clipboard.`, 'success');
+              window.setTimeout(() => {
+                setCopiedGasScriptName((prev) => (prev === activeScript.fileName ? null : prev));
+              }, 2000);
+            } catch {
+              showToast('Gagal menyalin ke clipboard.', 'error');
+            }
+          };
+          const handleDownloadScript = () => {
+            const blob = new Blob([activeScript.code], { type: 'text/plain;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = activeScript.fileName;
+            a.click();
+            URL.revokeObjectURL(url);
+          };
+
+          return (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+                <div className="flex items-start gap-2.5">
+                  <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0">
+                    <Code2 className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white font-display">
+                      Kode Lengkap Google Apps Script (Selalu Sinkron dengan Versi Terbaru)
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                      Salin seluruh 6 file berikut ke proyek{' '}
+                      <a
+                        href="https://script.google.com"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-blue-600 dark:text-blue-400 font-semibold hover:underline inline-flex items-center gap-0.5"
+                      >
+                        Google Apps Script <ExternalLink className="w-3 h-3" />
+                      </a>{' '}
+                      Anda setiap kali ada pembaruan agar fitur batch read, CacheService, single-row upsert, email CID, dan Drive Bridge aktif penuh.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3.5 text-[11px] text-slate-600 dark:text-slate-300 space-y-1.5 leading-relaxed">
+                <div className="font-bold text-slate-800 dark:text-slate-100">
+                  Panduan Pemasangan &amp; Update Cepat:
+                </div>
+                <ol className="list-decimal pl-4 space-y-1">
+                  <li>
+                    Buat atau buka proyek di <strong>script.google.com</strong>, lalu buat 6 file script sesuai nama tab di bawah (hapus <code>.gs</code> saat menamai di editor GAS: <code>Code</code>, <code>Config</code>, <code>WorkspaceBridge</code>, <code>EmailService</code>, <code>EmailTemplates</code>, <code>BillingScheduler</code>).
+                  </li>
+                  <li>
+                    Buka <strong>Project Settings → Script Properties</strong> dan pastikan ada{' '}
+                    <code className="font-mono font-semibold">SHARED_SECRET</code> (sama persis dengan di atas) dan{' '}
+                    <code className="font-mono font-semibold">APP_URL</code> (URL website Anda, mis. <code className="font-mono">https://jalenkuindonesia.vercel.app</code>).
+                  </li>
+                  <li>
+                    Jalankan fungsi <code className="font-mono font-semibold">setupDatabase</code> sekali di <code>Code.gs</code> untuk otorisasi izin MailApp, SpreadsheetApp &amp; DriveApp.
+                  </li>
+                  <li>
+                    Klik <strong>Deploy → Manage deployments → Edit (ikon pensil) → Version: New version → Deploy</strong> dengan pengaturan <em>Execute as: Me</em> &amp; <em>Who has access: Anyone</em>.
+                  </li>
+                </ol>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {GAS_SCRIPT_FILES.map((item) => {
+                    const selected = item.fileName === activeScript.fileName;
+                    return (
+                      <button
+                        key={item.fileName}
+                        type="button"
+                        onClick={() => setActiveGasScriptName(item.fileName)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold font-mono transition-colors ${
+                          selected
+                            ? 'bg-blue-700 text-white shadow-xs'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {item.fileName}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDownloadScript}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Unduh {activeScript.fileName}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyScript()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 dark:bg-blue-700 hover:bg-slate-800 dark:hover:bg-blue-800 text-white text-xs font-semibold"
+                  >
+                    {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    {isCopied ? 'Tersalin!' : `Salin ${activeScript.fileName}`}
+                  </button>
+                </div>
+              </div>
+
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                <span className="font-semibold text-slate-700 dark:text-slate-200">{activeScript.fileName}:</span>{' '}
+                {activeScript.description}
+              </div>
+
+              <div className="rounded-xl overflow-hidden border border-slate-800 bg-slate-950">
+                <div className="flex items-center justify-between px-4 py-2 bg-slate-900 border-b border-slate-800 text-[11px] font-mono text-slate-400">
+                  <span>{activeScript.fileName} ({activeScript.code.split('\n').length} baris)</span>
+                  <span>Nama file di GAS Editor: {activeScript.scriptName}</span>
+                </div>
+                <pre className="p-4 text-[11px] leading-relaxed font-mono text-slate-100 overflow-x-auto max-h-[420px] overflow-y-auto select-all">
+                  {activeScript.code}
+                </pre>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Test GAS Email Dispatch */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
