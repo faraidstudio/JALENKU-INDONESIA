@@ -32,6 +32,7 @@ import {
   type DriveFolderName,
 } from '../services/googleDrive.js';
 import {
+  applyCloudHydratedWorkspaceConfig,
   clearWorkspaceResourceConfig,
   extractGoogleResourceId,
   getRequestGoogleAccessToken,
@@ -41,11 +42,14 @@ import {
   getWorkspaceResourceOverrideState,
   isGasBridgeConfigured,
   saveWorkspaceResourceConfig,
+  syncVerifiedAdminHeadersToRuntime,
 } from '../services/workspaceContext.js';
 import {
+  ensureWorkspaceHydratedFromCloud,
   invalidateCloudHydrationCache,
   persistWorkspaceConfigToCloud,
 } from '../services/cloudWorkspaceSync.js';
+import { callGasWebApp } from '../services/gasBridge.js';
 import {
   dispatchEmail,
   getGasAdminView,
@@ -82,7 +86,7 @@ import type {
   UserRecord,
   VoucherRecord,
 } from '../../src/types/index.js';
-import { formatWibDateOnly, generateId, nowWibIso, sanitizeText } from '../utils/crypto.js';
+import { formatWibDateOnly, generateId, isSafeHttpUrl, nowWibIso, sanitizeText } from '../utils/crypto.js';
 import { resolveCheckoutFormType } from '../../src/utils/checkoutForm.js';
 
 const upload = multer({
@@ -115,6 +119,17 @@ for (const method of ['get', 'post', 'put', 'delete'] as const) {
   };
 }
 adminRouter.use(requireAdmin);
+adminRouter.use((_req, _res, next) => {
+  const promoted = syncVerifiedAdminHeadersToRuntime();
+  if (promoted.gasChanged) {
+    invalidateCloudHydrationCache();
+    ensureWorkspaceHydratedFromCloud()
+      .catch(() => {})
+      .finally(() => next());
+    return;
+  }
+  next();
+});
 
 // 1. Dashboard Stats & Analytics
 adminRouter.get('/admin/stats', async (req: AuthedRequest, res) => {
@@ -895,32 +910,93 @@ adminRouter.put('/admin/integrations/gas', async (req: AuthedRequest, res) => {
       sharedSecret?: string;
       clearSharedSecret?: boolean;
     };
-    const gas = await saveGasAdminConfig({
+    let gas = await saveGasAdminConfig({
       webAppUrl: body.webAppUrl,
       sharedSecret: body.sharedSecret,
       clearSharedSecret: body.clearSharedSecret,
     });
-    const wsCfg = getWorkspaceResourceConfig();
-    if (gas.configured && (wsCfg.spreadsheetId || wsCfg.rootFolderId)) {
-      try {
-        await persistWorkspaceConfigToCloud({
-          spreadsheetId: wsCfg.spreadsheetId,
-          rootFolderId: wsCfg.rootFolderId,
-        });
-      } catch {
-        // Non-fatal
+    let wsCfg = getWorkspaceResourceConfig();
+    let restoredFromCloud = false;
+
+    if (gas.configured) {
+      if (!wsCfg.spreadsheetId || !wsCfg.rootFolderId) {
+        try {
+          const cloudWs = await callGasWebApp<{
+            ok?: boolean;
+            spreadsheetId?: string;
+            rootFolderId?: string;
+            spreadsheetCleared?: boolean;
+            rootFolderCleared?: boolean;
+            updatedAt?: string;
+          }>('getWorkspaceConfig');
+          const pullSheet =
+            !wsCfg.spreadsheetId && !cloudWs.spreadsheetCleared && cloudWs.spreadsheetId
+              ? cloudWs.spreadsheetId
+              : undefined;
+          const pullFolder =
+            !wsCfg.rootFolderId && !cloudWs.rootFolderCleared && cloudWs.rootFolderId
+              ? cloudWs.rootFolderId
+              : undefined;
+
+          if (pullSheet || pullFolder) {
+            applyCloudHydratedWorkspaceConfig({
+              spreadsheetId: pullSheet,
+              rootFolderId: pullFolder,
+              updatedAt: cloudWs.updatedAt,
+            });
+            invalidateSheetCache();
+            invalidateCloudHydrationCache();
+            restoredFromCloud = true;
+            wsCfg = getWorkspaceResourceConfig();
+            if (pullSheet) {
+              try {
+                gas = await saveGasAdminConfig({
+                  webAppUrl: body.webAppUrl,
+                  sharedSecret: body.sharedSecret,
+                  clearSharedSecret: body.clearSharedSecret,
+                });
+              } catch {
+                // Non-fatal
+              }
+            }
+          }
+        } catch {
+          // Non-fatal if GAS getWorkspaceConfig is temporarily unreachable
+        }
+      }
+
+      if (wsCfg.spreadsheetId || wsCfg.rootFolderId) {
+        try {
+          await persistWorkspaceConfigToCloud({
+            spreadsheetId: wsCfg.spreadsheetId,
+            rootFolderId: wsCfg.rootFolderId,
+          });
+        } catch {
+          // Non-fatal
+        }
       }
     }
+
     try {
       await recordAdminLog(
         req.userRecord!.firebase_uid,
         'UPDATE_GAS_CONFIG',
-        `Configured=${gas.configured}`
+        `Configured=${gas.configured}, RestoredFromGas=${restoredFromCloud}`
       );
     } catch {
       // Do not fail if Spreadsheet ID not configured yet
     }
-    res.json({ ok: true, gas });
+    res.json({
+      ok: true,
+      gas,
+      restoredFromCloud,
+      workspace: {
+        spreadsheetId: wsCfg.spreadsheetId,
+        rootFolderId: wsCfg.rootFolderId,
+        sheetsConfigured: isSheetsConfigured(),
+        driveConfigured: isDriveConfigured(),
+      },
+    });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi GAS' });
   }
@@ -1295,6 +1371,254 @@ adminRouter.put('/admin/integrations/workspace-config', async (req: AuthedReques
     });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan ID Google Workspace' });
+  }
+});
+
+adminRouter.post('/admin/integrations/sync-bundle/export', async (req: AuthedRequest, res) => {
+  try {
+    const gas = getRuntimeGasCredentials();
+    const ws = getWorkspaceResourceConfig();
+    if (!gas.webAppUrl && !gas.sharedSecret && !ws.spreadsheetId && !ws.rootFolderId) {
+      res.status(400).json({
+        error: 'Belum ada konfigurasi GAS, Spreadsheet, atau Drive yang tersimpan untuk dibuatkan kunci sinkronisasi.',
+      });
+      return;
+    }
+
+    const bundle = {
+      v: 1,
+      app: 'jalenku-indonesia',
+      gasWebAppUrl: gas.webAppUrl || '',
+      gasSharedSecret: gas.sharedSecret || '',
+      spreadsheetId: ws.spreadsheetId || '',
+      rootFolderId: ws.rootFolderId || '',
+      exportedAt: nowWibIso(),
+    };
+    const syncKey = `JLK1.${Buffer.from(JSON.stringify(bundle), 'utf8').toString('base64url')}`;
+
+    try {
+      await recordAdminLog(
+        req.userRecord!.firebase_uid,
+        'EXPORT_SYNC_BUNDLE',
+        `GAS=${gas.configured}, Sheet=${ws.spreadsheetId ? 'SET' : 'EMPTY'}, Drive=${ws.rootFolderId ? 'SET' : 'EMPTY'}`
+      );
+    } catch {
+      // Non-fatal if Sheets not yet connected
+    }
+
+    res.json({
+      ok: true,
+      syncKey,
+      summary: {
+        hasGas: gas.configured,
+        hasSpreadsheet: Boolean(ws.spreadsheetId),
+        hasRootFolder: Boolean(ws.rootFolderId),
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal membuat kunci sinkronisasi' });
+  }
+});
+
+adminRouter.post('/admin/integrations/sync-bundle/import', async (req: AuthedRequest, res) => {
+  try {
+    const rawInput = typeof req.body?.syncKey === 'string' ? req.body.syncKey.trim() : '';
+    if (!rawInput || rawInput.length > 4000) {
+      res.status(400).json({ error: 'Kunci sinkronisasi kosong atau tidak valid.' });
+      return;
+    }
+
+    let jsonText = rawInput;
+    if (rawInput.startsWith('JLK1.')) {
+      try {
+        jsonText = Buffer.from(rawInput.slice(5), 'base64url').toString('utf8');
+      } catch {
+        res.status(400).json({ error: 'Format kunci sinkronisasi JLK1 tidak valid.' });
+        return;
+      }
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      const dec = JSON.parse(jsonText) as unknown;
+      if (!dec || typeof dec !== 'object' || Array.isArray(dec)) {
+        res.status(400).json({ error: 'Isi kunci sinkronisasi tidak sesuai format.' });
+        return;
+      }
+      parsed = dec as Record<string, unknown>;
+    } catch {
+      res.status(400).json({ error: 'Kunci sinkronisasi tidak dapat dibaca. Pastikan Anda menempelkan seluruh teks kunci tanpa terpotong.' });
+      return;
+    }
+
+    if (parsed.app !== undefined && parsed.app !== 'jalenku-indonesia') {
+      res.status(400).json({ error: 'Kunci sinkronisasi bukan milik aplikasi JALENKU INDONESIA.' });
+      return;
+    }
+
+    const gasWebAppUrl = typeof parsed.gasWebAppUrl === 'string' ? parsed.gasWebAppUrl.replace(/[\r\n\t<>]/g, '').trim() : '';
+    const gasSharedSecret = typeof parsed.gasSharedSecret === 'string' ? parsed.gasSharedSecret.replace(/[\r\n\t<>]/g, '').trim() : '';
+    const spreadsheetId = typeof parsed.spreadsheetId === 'string' ? extractGoogleResourceId(parsed.spreadsheetId, 'spreadsheet') : '';
+    const rootFolderId = typeof parsed.rootFolderId === 'string' ? extractGoogleResourceId(parsed.rootFolderId, 'folder') : '';
+
+    if (gasWebAppUrl && (!isSafeHttpUrl(gasWebAppUrl) || gasWebAppUrl.length > 500)) {
+      res.status(400).json({ error: 'URL Web App GAS di dalam kunci sinkronisasi tidak valid.' });
+      return;
+    }
+    if (gasSharedSecret.length > 200) {
+      res.status(400).json({ error: 'GAS Shared Secret di dalam kunci sinkronisasi melebihi batas panjang.' });
+      return;
+    }
+    const idPattern = /^[a-zA-Z0-9-_]{10,120}$/;
+    if (spreadsheetId && !idPattern.test(spreadsheetId)) {
+      res.status(400).json({ error: 'ID Google Spreadsheet di dalam kunci sinkronisasi tidak valid.' });
+      return;
+    }
+    if (rootFolderId && !idPattern.test(rootFolderId)) {
+      res.status(400).json({ error: 'ID Folder Root Drive di dalam kunci sinkronisasi tidak valid.' });
+      return;
+    }
+
+    if (!gasWebAppUrl && !gasSharedSecret && !spreadsheetId && !rootFolderId) {
+      res.status(400).json({ error: 'Kunci sinkronisasi tidak berisi konfigurasi apa pun.' });
+      return;
+    }
+
+    let gas = await saveGasAdminConfig({
+      ...(gasWebAppUrl ? { webAppUrl: gasWebAppUrl } : {}),
+      ...(gasSharedSecret ? { sharedSecret: gasSharedSecret } : {}),
+    });
+
+    if (spreadsheetId || rootFolderId) {
+      saveWorkspaceResourceConfig({
+        ...(spreadsheetId ? { spreadsheetId } : {}),
+        ...(rootFolderId ? { rootFolderId } : {}),
+      });
+    }
+
+    invalidateSheetCache();
+    invalidateCloudHydrationCache();
+
+    let wsCfg = getWorkspaceResourceConfig();
+    if (gas.configured && (!wsCfg.spreadsheetId || !wsCfg.rootFolderId)) {
+      try {
+        const cloudWs = await callGasWebApp<{
+          ok?: boolean;
+          spreadsheetId?: string;
+          rootFolderId?: string;
+          spreadsheetCleared?: boolean;
+          rootFolderCleared?: boolean;
+          updatedAt?: string;
+        }>('getWorkspaceConfig');
+        const pullSheet =
+          !wsCfg.spreadsheetId && !cloudWs.spreadsheetCleared && cloudWs.spreadsheetId
+            ? cloudWs.spreadsheetId
+            : undefined;
+        const pullFolder =
+          !wsCfg.rootFolderId && !cloudWs.rootFolderCleared && cloudWs.rootFolderId
+            ? cloudWs.rootFolderId
+            : undefined;
+        if (pullSheet || pullFolder) {
+          applyCloudHydratedWorkspaceConfig({
+            spreadsheetId: pullSheet,
+            rootFolderId: pullFolder,
+            updatedAt: cloudWs.updatedAt,
+          });
+          invalidateSheetCache();
+          wsCfg = getWorkspaceResourceConfig();
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    let gasConnected = false;
+    let sheetsConnected = false;
+    let driveConnected = false;
+    let sheetsError: string | undefined;
+    let driveError: string | undefined;
+
+    if (gas.configured) {
+      const gTest = await testGasConnection();
+      gasConnected = gTest.connected;
+    }
+
+    if (wsCfg.spreadsheetId && isSheetsConfigured()) {
+      try {
+        await initializeDatabase();
+        const st = await testSheetsConnection();
+        sheetsConnected = st.connected;
+        if (!st.connected) sheetsError = st.error;
+        if (sheetsConnected && gas.configured) {
+          gas = await saveGasAdminConfig({
+            ...(gasWebAppUrl ? { webAppUrl: gasWebAppUrl } : {}),
+            ...(gasSharedSecret ? { sharedSecret: gasSharedSecret } : {}),
+          });
+        }
+      } catch (err) {
+        sheetsError = err instanceof Error ? err.message : 'Gagal menghubungkan Google Sheets';
+      }
+    }
+
+    if (wsCfg.rootFolderId && isDriveConfigured()) {
+      try {
+        const dt = await testDriveConnection();
+        driveConnected = dt.connected;
+        if (dt.connected) {
+          await createFolderStructure();
+        } else {
+          driveError = dt.error;
+        }
+      } catch (err) {
+        driveError = err instanceof Error ? err.message : 'Gagal menghubungkan Google Drive';
+      }
+    }
+
+    if (gas.configured && (wsCfg.spreadsheetId || wsCfg.rootFolderId)) {
+      try {
+        await persistWorkspaceConfigToCloud({
+          spreadsheetId: wsCfg.spreadsheetId,
+          rootFolderId: wsCfg.rootFolderId,
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    try {
+      await recordAdminLog(
+        req.userRecord!.firebase_uid,
+        'IMPORT_SYNC_BUNDLE',
+        `GAS=${gasConnected}, Sheets=${sheetsConnected}, Drive=${driveConnected}`
+      );
+    } catch {
+      // Non-fatal
+    }
+
+    res.json({
+      ok: true,
+      gas,
+      gasConnected,
+      sheetsConnected,
+      driveConnected,
+      ...(sheetsError ? { sheetsError } : {}),
+      ...(driveError ? { driveError } : {}),
+      restoredHints: {
+        gasWebAppUrl: gas.webAppUrl,
+        spreadsheetId: wsCfg.spreadsheetId,
+        rootFolderId: wsCfg.rootFolderId,
+      },
+      workspace: {
+        spreadsheetId: wsCfg.spreadsheetId,
+        rootFolderId: wsCfg.rootFolderId,
+        spreadsheetUrl: wsCfg.spreadsheetId ? `https://docs.google.com/spreadsheets/d/${wsCfg.spreadsheetId}/edit` : null,
+        rootFolderUrl: wsCfg.rootFolderId ? `https://drive.google.com/drive/folders/${wsCfg.rootFolderId}` : null,
+        sheetsConfigured: isSheetsConfigured(),
+        driveConfigured: isDriveConfigured(),
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memulihkan kunci sinkronisasi' });
   }
 });
 

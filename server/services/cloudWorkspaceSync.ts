@@ -1,9 +1,11 @@
 import { google, drive_v3, sheets_v4 } from 'googleapis';
 import {
   applyCloudHydratedWorkspaceConfig,
+  getWorkspaceResourceConfig,
   getWorkspaceResourceOverrideState,
   isGasBridgeConfigured,
 } from './workspaceContext.js';
+import { invalidateSheetCache } from './googleSheets.js';
 import { callGasWebApp } from './gasBridge.js';
 
 const APP_MARKER = 'jalenku-indonesia';
@@ -40,7 +42,8 @@ function getCloudClients(): { drive: drive_v3.Drive; sheets: sheets_v4.Sheets } 
 }
 
 export function invalidateCloudHydrationCache(): void {
-  lastHydratedAt = Date.now();
+  lastHydratedAt = 0;
+  hydrationInFlight = null;
 }
 
 async function upsertWorkspaceSettingsInSheet(
@@ -171,6 +174,8 @@ export async function persistWorkspaceConfigToCloud(params: {
 }
 
 async function performCloudHydration(): Promise<void> {
+  const prevSpreadsheetId = getWorkspaceResourceConfig().spreadsheetId;
+
   if (!hasServiceAccountCredentials() && isGasBridgeConfigured()) {
     try {
       const res = await callGasWebApp<{
@@ -181,13 +186,16 @@ async function performCloudHydration(): Promise<void> {
         rootFolderCleared?: boolean;
         updatedAt?: string;
       }>('getWorkspaceConfig');
-      applyCloudHydratedWorkspaceConfig({
+      const next = applyCloudHydratedWorkspaceConfig({
         spreadsheetId: res.spreadsheetCleared ? '' : res.spreadsheetId || undefined,
         rootFolderId: res.rootFolderCleared ? '' : res.rootFolderId || undefined,
         spreadsheetCleared: Boolean(res.spreadsheetCleared),
         rootFolderCleared: Boolean(res.rootFolderCleared),
         updatedAt: res.updatedAt || undefined,
       });
+      if (next.spreadsheetId !== prevSpreadsheetId) {
+        invalidateSheetCache();
+      }
     } catch {
       // Graceful no-op on transient GAS issues
     }
@@ -283,12 +291,10 @@ export async function ensureWorkspaceHydratedFromCloud(): Promise<void> {
   const overrides = getWorkspaceResourceOverrideState();
   const isVercel = Boolean(process.env.VERCEL);
 
-  if (!isVercel && lastHydratedAt > 0) return;
-  if (!isVercel && overrides.spreadsheetOverridden && overrides.rootFolderOverridden) {
-    lastHydratedAt = Date.now();
+  if (Date.now() - lastHydratedAt < HYDRATION_TTL_MS && lastHydratedAt > 0) {
     return;
   }
-  if (Date.now() - lastHydratedAt < HYDRATION_TTL_MS && lastHydratedAt > 0) {
+  if (!isVercel && lastHydratedAt > 0 && overrides.spreadsheetOverridden && overrides.rootFolderOverridden) {
     return;
   }
 

@@ -21,6 +21,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  KeyRound,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -175,6 +176,10 @@ export function AdminSystemSection({
     ok: boolean;
     message: string;
   } | null>(null);
+
+  const [syncKeyExported, setSyncKeyExported] = useState('');
+  const [syncKeyImportInput, setSyncKeyImportInput] = useState('');
+  const [showSyncKey, setShowSyncKey] = useState(false);
 
   const syncHintsFromStatus = useCallback(
     (ws: {
@@ -477,7 +482,12 @@ export function AdminSystemSection({
     try {
       const nextUrl = gasWebAppUrlInput.trim();
       const nextSecret = gasSharedSecretInput.trim();
-      const res = await apiRequest<{ ok: boolean; gas: GasConfigView }>('/api/admin/integrations/gas', {
+      const res = await apiRequest<{
+        ok: boolean;
+        gas: GasConfigView;
+        restoredFromCloud?: boolean;
+        workspace?: { spreadsheetId?: string; rootFolderId?: string };
+      }>('/api/admin/integrations/gas', {
         method: 'PUT',
         body: JSON.stringify({
           webAppUrl: nextUrl,
@@ -495,14 +505,122 @@ export function AdminSystemSection({
       setClearGasSharedSecret(false);
       await loadWorkspaceStatus(true);
       await refreshConfig();
+      if (res.restoredFromCloud) {
+        showToast(
+          'GAS tersimpan dan ID Spreadsheet & Folder Drive otomatis dipulihkan dari Google Apps Script!',
+          'success'
+        );
+      } else {
+        showToast(
+          res.gas.configured
+            ? 'Konfigurasi Google Apps Script (GAS) disimpan dan aktif untuk Email, Sheets & Drive.'
+            : 'Pengaturan GAS disimpan.',
+          'success'
+        );
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi GAS', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportSyncKey = async () => {
+    setBusy(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        syncKey: string;
+        summary: { hasGas: boolean; hasSpreadsheet: boolean; hasRootFolder: boolean };
+      }>('/api/admin/integrations/sync-bundle/export', { method: 'POST' });
+      setSyncKeyExported(res.syncKey);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(res.syncKey).catch(() => {});
+      }
       showToast(
-        res.gas.configured
-          ? 'Konfigurasi Google Apps Script (GAS) disimpan dan aktif untuk Email, Sheets & Drive.'
-          : 'Pengaturan GAS disimpan.',
+        'Kunci Sinkronisasi berhasil dibuat & disalin ke clipboard. Tempelkan di perangkat lain untuk memulihkan semua integrasi.',
         'success'
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi GAS', 'error');
+      showToast(err instanceof Error ? err.message : 'Gagal membuat kunci sinkronisasi', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const extractGasSecretFromSyncKey = (raw: string): string | undefined => {
+    try {
+      const trimmed = raw.trim();
+      let jsonText = trimmed;
+      if (trimmed.startsWith('JLK1.')) {
+        const b64 = trimmed.slice(5).replace(/-/g, '+').replace(/_/g, '/');
+        const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+        const bin = atob(b64 + pad);
+        const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+        jsonText = new TextDecoder().decode(bytes);
+      }
+      const parsed = JSON.parse(jsonText) as { gasSharedSecret?: unknown };
+      return typeof parsed.gasSharedSecret === 'string' && parsed.gasSharedSecret.trim()
+        ? parsed.gasSharedSecret.trim()
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const handleImportSyncKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = syncKeyImportInput.trim();
+    if (!trimmed) {
+      showToast('Tempelkan Kunci Sinkronisasi terlebih dahulu.', 'error');
+      return;
+    }
+    setBusy(true);
+    try {
+      const localSecretHint = extractGasSecretFromSyncKey(trimmed);
+      const res = await apiRequest<{
+        ok: boolean;
+        gas: GasConfigView;
+        gasConnected: boolean;
+        sheetsConnected: boolean;
+        driveConnected: boolean;
+        sheetsError?: string;
+        driveError?: string;
+        restoredHints: {
+          gasWebAppUrl: string;
+          spreadsheetId: string;
+          rootFolderId: string;
+        };
+      }>('/api/admin/integrations/sync-bundle/import', {
+        method: 'POST',
+        body: JSON.stringify({ syncKey: trimmed }),
+      });
+
+      setGasResourceHints(res.restoredHints.gasWebAppUrl || '', localSecretHint);
+      setWorkspaceResourceHints(
+        res.restoredHints.spreadsheetId || null,
+        res.restoredHints.rootFolderId || null
+      );
+      setGasView(res.gas);
+      setGasWebAppUrlInput(res.gas.webAppUrl || '');
+      setSpreadsheetIdInput(res.restoredHints.spreadsheetId || '');
+      setRootFolderIdInput(res.restoredHints.rootFolderId || '');
+      setSyncKeyImportInput('');
+      await Promise.all([loadWorkspaceStatus(true), refreshConfig()]);
+
+      if (res.gasConnected && res.sheetsConnected && res.driveConnected) {
+        showToast(
+          'Semua integrasi (GAS, Spreadsheet, Drive, Midtrans & Pengaturan Toko) berhasil dipulihkan dan terhubung!',
+          'success'
+        );
+      } else {
+        showToast(
+          res.sheetsError || res.driveError || 'Kunci sinkronisasi diterapkan. Sebagian koneksi masih perlu diperiksa.',
+          res.gasConnected || res.sheetsConnected || res.driveConnected ? 'info' : 'error'
+        );
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal memulihkan kunci sinkronisasi', 'error');
     } finally {
       setBusy(false);
     }
@@ -1771,6 +1889,112 @@ export function AdminSystemSection({
               <Mail className="w-3.5 h-3.5" />
               Kirim Email Uji (TEST)
             </button>
+          </div>
+        </div>
+
+        {/* Sinkronisasi Antar Perangkat (Multi-Device) */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0">
+                <KeyRound className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white font-display">
+                  Sinkronisasi Integrasi Antar Perangkat (Multi-Device)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                  Di deployment Vercel tanpa database tambahan, pengaturan di browser tersimpan secara lokal per perangkat.
+                  Salin <strong>Kunci Sinkronisasi</strong> untuk memulihkan GAS, Spreadsheet, Drive, Midtrans &amp; seluruh pengaturan toko dalam 1 klik di perangkat lain—atau simpan cukup{' '}
+                  <code className="font-mono font-semibold text-slate-700 dark:text-slate-300">GAS_WEB_APP_URL</code> &amp;{' '}
+                  <code className="font-mono font-semibold text-slate-700 dark:text-slate-300">GAS_SHARED_SECRET</code> di Environment Vercel agar otomatis aktif di semua perangkat &amp; seluruh pembeli.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/60 dark:bg-slate-950/40">
+              <div className="text-xs font-bold text-slate-900 dark:text-white">
+                1. Ekspor dari Perangkat Ini
+              </div>
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Buat satu token konfigurasi untuk disalin dan ditempel ke browser, laptop, atau HP lain saat Anda login sebagai Admin.
+              </p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleExportSyncKey()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-blue-700 hover:bg-slate-800 dark:hover:bg-blue-800 text-white text-xs font-semibold disabled:opacity-50"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Buat &amp; Salin Kunci Sinkronisasi
+              </button>
+
+              {syncKeyExported && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative flex-1">
+                      <input
+                        type={showSyncKey ? 'text' : 'password'}
+                        readOnly
+                        value={syncKeyExported}
+                        className="w-full pr-9 pl-3 py-2 text-[11px] font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSyncKey((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                        aria-label="Tampilkan kunci sinkronisasi"
+                      >
+                        {showSyncKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(syncKeyExported);
+                        showToast('Kunci Sinkronisasi disalin.', 'success');
+                      }}
+                      className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      title="Salin kunci"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-amber-600 dark:text-amber-400">
+                    Jaga kerahasiaan kunci ini karena memuat kredensial penghubung GAS toko Anda.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <form
+              onSubmit={handleImportSyncKey}
+              className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/60 dark:bg-slate-950/40"
+            >
+              <div className="text-xs font-bold text-slate-900 dark:text-white">
+                2. Pulihkan di Perangkat Baru
+              </div>
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Tempelkan Kunci Sinkronisasi (<code className="font-mono">JLK1....</code>) dari perangkat sebelumnya untuk langsung menghubungkan semua integrasi.
+              </p>
+              <input
+                type="password"
+                value={syncKeyImportInput}
+                onChange={(e) => setSyncKeyImportInput(e.target.value)}
+                placeholder="Tempel Kunci Sinkronisasi (JLK1....)"
+                className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+              <button
+                type="submit"
+                disabled={busy || !syncKeyImportInput.trim()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-50"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Pulihkan Semua Integrasi
+              </button>
+            </form>
           </div>
         </div>
       </div>

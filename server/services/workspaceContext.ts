@@ -481,3 +481,84 @@ export function applyCloudHydratedWorkspaceConfig(params: {
 
   return next;
 }
+
+export function syncVerifiedAdminHeadersToRuntime(): {
+  workspaceChanged: boolean;
+  gasChanged: boolean;
+} {
+  const store = workspaceAls.getStore();
+  if (!store) return { workspaceChanged: false, gasChanged: false };
+
+  const mem = ensureMemoryLoaded();
+  const envSheet = (process.env.GOOGLE_SPREADSHEET_ID || '').trim();
+  const envFolder = (process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || '').trim();
+  const envGasUrl = (process.env.GAS_WEB_APP_URL || '').trim();
+  const envGasSecret = (process.env.GAS_SHARED_SECRET || '').trim();
+
+  let workspaceChanged = false;
+  let gasChanged = false;
+
+  let nextSheet = mem.spreadsheetId;
+  let nextFolder = mem.rootFolderId;
+  let nextGasUrl = mem.gasWebAppUrl || '';
+  let nextGasSecret = mem.gasSharedSecret || '';
+
+  if (
+    store.gasWebAppUrlOverride &&
+    !explicitGasUrlOverride &&
+    !nextGasUrl.trim() &&
+    !envGasUrl
+  ) {
+    nextGasUrl = store.gasWebAppUrlOverride;
+    explicitGasUrlOverride = true;
+    gasChanged = true;
+  }
+
+  if (
+    store.gasSharedSecretOverride &&
+    !explicitGasSecretOverride &&
+    !nextGasSecret.trim() &&
+    !envGasSecret
+  ) {
+    nextGasSecret = store.gasSharedSecretOverride;
+    explicitGasSecretOverride = true;
+    gasChanged = true;
+  }
+
+  if (
+    store.spreadsheetIdOverride &&
+    !explicitSpreadsheetOverride &&
+    !nextSheet.trim() &&
+    !envSheet
+  ) {
+    nextSheet = store.spreadsheetIdOverride;
+    explicitSpreadsheetOverride = true;
+    workspaceChanged = true;
+  }
+
+  if (
+    store.rootFolderIdOverride &&
+    !explicitRootFolderOverride &&
+    !nextFolder.trim() &&
+    !envFolder
+  ) {
+    nextFolder = store.rootFolderIdOverride;
+    explicitRootFolderOverride = true;
+    workspaceChanged = true;
+  }
+
+  if (workspaceChanged || gasChanged) {
+    const next: WorkspaceResourceConfig = {
+      spreadsheetId: nextSheet,
+      rootFolderId: nextFolder,
+      gasWebAppUrl: nextGasUrl,
+      gasSharedSecret: nextGasSecret,
+      updatedAt: new Date().toISOString(),
+    };
+    memoryResourceConfig = next;
+    writeDiskConfig(next);
+  }
+
+  return { workspaceChanged, gasChanged };
+}
+
