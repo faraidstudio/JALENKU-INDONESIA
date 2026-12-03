@@ -25,6 +25,7 @@ import {
   ScrollText,
   ArrowLeft,
   LogOut,
+  Code2,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { StoreLogo } from '../components/StoreLogo';
@@ -56,6 +57,7 @@ type AdminMenuKey =
   | 'reports'
   | 'drive'
   | 'integrations'
+  | 'gas-scripts'
   | 'app-settings'
   | 'logs';
 
@@ -126,6 +128,7 @@ export function AdminDashboard({
       items: [
         { id: 'drive', label: 'Google Drive', icon: HardDrive },
         { id: 'integrations', label: 'Integrasi Google', icon: PlugZap },
+        { id: 'gas-scripts', label: 'Kode Integrasi GAS', icon: Code2 },
         { id: 'app-settings', label: 'Pengaturan Aplikasi', icon: Sliders },
         { id: 'logs', label: 'Log Aktivitas', icon: ScrollText },
       ],
@@ -273,8 +276,14 @@ export function AdminDashboard({
           activeMenu === 'vouchers' ||
           activeMenu === 'drive' ||
           activeMenu === 'integrations' ||
+          activeMenu === 'gas-scripts' ||
           activeMenu === 'app-settings' ||
-          activeMenu === 'logs') && <AdminSystemSection tab={activeMenu} />}
+          activeMenu === 'logs') && (
+          <AdminSystemSection
+            tab={activeMenu}
+            onNavigateTab={(nextTab) => setActiveMenu(nextTab)}
+          />
+        )}
       </main>
     </div>
   );
