@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, Trash2, Send, Play, Save, RefreshCw, Download } from 'lucide-react';
+import { Plus, Trash2, Send, Play, Save, RefreshCw, Download, Code2 } from 'lucide-react';
 import { apiRequest, formatDateId, formatRupiah } from '../../services/api';
 import { useToast } from '../../contexts/ToastContext';
 import {
@@ -17,8 +17,10 @@ import type {
 
 export function AdminBillingEmailSection({
   tab,
+  onOpenGasScripts,
 }: {
   tab: 'billing' | 'billing-schedule' | 'email-logs' | 'email-settings';
+  onOpenGasScripts?: () => void;
 }) {
   const { showToast } = useToast();
   const [bills, setBills] = useState<BillingRecord[]>([]);
@@ -673,11 +675,23 @@ export function AdminBillingEmailSection({
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">Pengaturan Email & Template GAS</h2>
-        <p className="text-xs text-slate-500 mt-0.5">
-          URL Web App GAS &amp; Shared Secret diatur langsung pada menu Integrasi Google, Midtrans &amp; GAS tanpa perlu Env Vercel.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">Pengaturan Email &amp; Template GAS</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            URL Web App GAS &amp; Shared Secret diatur langsung pada menu Integrasi Google, Midtrans &amp; GAS tanpa perlu Env Vercel.
+          </p>
+        </div>
+        {onOpenGasScripts && (
+          <button
+            type="button"
+            onClick={onOpenGasScripts}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-blue-700 hover:bg-slate-800 dark:hover:bg-blue-800 text-white text-xs font-semibold"
+          >
+            <Code2 className="w-3.5 h-3.5" />
+            Lihat Kode GAS (6 File)
+          </button>
+        )}
       </div>
 
       <form

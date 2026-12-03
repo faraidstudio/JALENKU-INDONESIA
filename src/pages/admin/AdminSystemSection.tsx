@@ -1360,6 +1360,16 @@ export function AdminSystemSection({
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
+            {onNavigateTab && (
+              <button
+                type="button"
+                onClick={() => onNavigateTab('gas-scripts')}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold"
+              >
+                <Code2 className="w-3.5 h-3.5" />
+                Kode Integrasi GAS (6 File)
+              </button>
+            )}
             <button
               type="button"
               disabled={busy}

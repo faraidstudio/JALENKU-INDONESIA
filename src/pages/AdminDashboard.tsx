@@ -26,6 +26,8 @@ import {
   ArrowLeft,
   LogOut,
   Code2,
+  Menu,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { StoreLogo } from '../components/StoreLogo';
@@ -74,6 +76,12 @@ export function AdminDashboard({
   const [activeMenu, setActiveMenu] = useState<AdminMenuKey>(
     (initialMenu as AdminMenuKey) || 'overview'
   );
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  const selectMenu = (id: AdminMenuKey) => {
+    setActiveMenu(id);
+    setMobileNavOpen(false);
+  };
 
   const menuGroups: Array<{
     group: string;
@@ -190,7 +198,7 @@ export function AdminDashboard({
   return (
     <div className="min-h-[calc(100vh-4rem)] flex flex-col lg:flex-row w-full min-w-0 overflow-x-clip">
       {/* Sidebar */}
-      <aside className="w-full lg:w-[270px] shrink-0 min-w-0 bg-white dark:bg-[#091536] border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-blue-900/60 p-4 space-y-5">
+      <aside className="w-full lg:w-[270px] shrink-0 min-w-0 bg-white dark:bg-[#091536] border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-blue-900/60 p-4 space-y-4 lg:sticky lg:top-16 lg:max-h-[calc(100vh-4rem)] lg:overflow-y-auto">
         <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-blue-900/50">
           <div className="flex items-center gap-2.5 min-w-0">
             <StoreLogo src={appConfig?.logoUrl} alt="JALENKU" size="sm" />
@@ -222,20 +230,94 @@ export function AdminDashboard({
           </div>
         </div>
 
-        <nav className="flex lg:flex-col gap-4 w-full max-w-full overflow-x-auto lg:overflow-visible pb-2 lg:pb-0">
+        {/* Mobile / Tablet / Split-View Navigation Bar (< 1024px) */}
+        <div className="lg:hidden space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Pilih Menu Admin"
+              value={activeMenu}
+              onChange={(e) => selectMenu(e.target.value as AdminMenuKey)}
+              className="flex-1 min-w-[180px] px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-blue-800 bg-slate-50 dark:bg-blue-950/60 text-slate-900 dark:text-white"
+            >
+              {menuGroups.map((grp) => (
+                <optgroup key={grp.group} label={grp.group}>
+                  {grp.items.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => selectMenu('gas-scripts')}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                activeMenu === 'gas-scripts'
+                  ? 'bg-[#033EDD] text-white'
+                  : 'bg-slate-900 dark:bg-blue-900 text-white hover:bg-slate-800 dark:hover:bg-blue-800'
+              }`}
+            >
+              <Code2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Kode GAS</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-blue-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-blue-950/60"
+            >
+              {mobileNavOpen ? <X className="w-3.5 h-3.5" /> : <Menu className="w-3.5 h-3.5" />}
+              <span>{mobileNavOpen ? 'Tutup' : 'Semua Menu'}</span>
+            </button>
+          </div>
+
+          {mobileNavOpen && (
+            <nav className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100 dark:border-blue-900/50">
+              {menuGroups.map((grp) => (
+                <div key={grp.group} className="space-y-1">
+                  <div className="px-2 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                    {grp.group}
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    {grp.items.map((item) => {
+                      const active = activeMenu === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          onClick={() => selectMenu(item.id)}
+                          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-left transition-colors ${
+                            active
+                              ? 'bg-[#033EDD] text-white'
+                              : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-blue-950/60'
+                          }`}
+                        >
+                          <item.icon className="w-3.5 h-3.5 shrink-0" />
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </nav>
+          )}
+        </div>
+
+        {/* Desktop Sidebar Navigation (>= 1024px) */}
+        <nav className="hidden lg:flex lg:flex-col gap-3.5 w-full">
           {menuGroups.map((grp) => (
-            <div key={grp.group} className="shrink-0 lg:shrink space-y-1">
+            <div key={grp.group} className="space-y-1">
               <div className="px-2.5 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
                 {grp.group}
               </div>
-              <div className="flex lg:flex-col gap-1">
+              <div className="flex flex-col gap-0.5">
                 {grp.items.map((item) => {
                   const active = activeMenu === item.id;
                   return (
                     <button
                       key={item.id}
-                      onClick={() => setActiveMenu(item.id)}
-                      className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium whitespace-nowrap transition-colors text-left ${
+                      onClick={() => selectMenu(item.id)}
+                      className={`flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors text-left ${
                         active
                           ? 'bg-[#033EDD] text-white'
                           : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-blue-950/60'
@@ -271,7 +353,12 @@ export function AdminDashboard({
         {(activeMenu === 'billing' ||
           activeMenu === 'billing-schedule' ||
           activeMenu === 'email-logs' ||
-          activeMenu === 'email-settings') && <AdminBillingEmailSection tab={activeMenu} />}
+          activeMenu === 'email-settings') && (
+          <AdminBillingEmailSection
+            tab={activeMenu}
+            onOpenGasScripts={() => selectMenu('gas-scripts')}
+          />
+        )}
         {(activeMenu === 'points' ||
           activeMenu === 'vouchers' ||
           activeMenu === 'drive' ||
