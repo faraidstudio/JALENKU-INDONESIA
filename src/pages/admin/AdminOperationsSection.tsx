@@ -11,8 +11,10 @@ import {
   ShieldCheck,
   FileText,
   Download,
+  Trash2,
 } from 'lucide-react';
 import { apiRequest, formatDateId, formatRupiah } from '../../services/api';
+import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import {
   downloadExcelWorkbook,
@@ -37,7 +39,8 @@ export function AdminOperationsSection({
 }: {
   tab: 'orders-all' | 'orders-pending' | 'orders-success' | 'orders-processing' | 'customers' | 'subscriptions' | 'renewals';
 }) {
-  const { showToast } = useToast();
+  const { user: currentUser } = useAuth();
+  const { showToast, confirmAction } = useToast();
   const [orders, setOrders] = useState<AdminOrder[]>([]);
   const [customers, setCustomers] = useState<AdminCustomer[]>([]);
   const [subscriptions, setSubscriptions] = useState<SubscriptionRecord[]>([]);
@@ -399,6 +402,36 @@ export function AdminOperationsSection({
                     >
                       {c.status === 'AKTIF' ? 'Nonaktifkan' : 'Aktifkan'}
                     </button>
+                    <button
+                      type="button"
+                      disabled={currentUser?.user_id === c.user_id}
+                      title={
+                        currentUser?.user_id === c.user_id
+                          ? 'Akun Admin yang sedang login tidak dapat dihapus'
+                          : 'Hapus pelanggan'
+                      }
+                      onClick={async () => {
+                        const ok = await confirmAction({
+                          title: 'Hapus Data Pelanggan?',
+                          message: `Pelanggan "${c.nama}" (${c.email}) akan dihapus permanen dari database.`,
+                          danger: true,
+                          confirmLabel: 'Hapus',
+                        });
+                        if (!ok) return;
+                        try {
+                          await apiRequest(`/api/admin/customers/${encodeURIComponent(c.user_id)}`, {
+                            method: 'DELETE',
+                          });
+                          showToast('Data pelanggan dihapus.', 'success');
+                          await loadData();
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : 'Gagal menghapus pelanggan', 'error');
+                        }
+                      }}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 disabled:opacity-30 disabled:cursor-not-allowed align-middle"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </td>
                 </tr>
               ))}
@@ -483,12 +516,13 @@ export function AdminOperationsSection({
                 <th className="p-4">Periode</th>
                 <th className="p-4 text-right">Harga Perpanjangan</th>
                 <th className="p-4">Status</th>
+                <th className="p-4 text-right">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-blue-900/40">
               {subscriptions.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="p-8 text-center text-xs text-slate-500">
+                  <td colSpan={6} className="p-8 text-center text-xs text-slate-500">
                     Belum ada data langganan pelanggan.
                   </td>
                 </tr>
@@ -504,6 +538,33 @@ export function AdminOperationsSection({
                       {formatRupiah(s.harga_perpanjangan)}
                     </td>
                     <td className="p-4 text-xs font-semibold">{s.status_langganan}</td>
+                    <td className="p-4 text-right">
+                      <button
+                        type="button"
+                        title="Hapus langganan"
+                        onClick={async () => {
+                          const ok = await confirmAction({
+                            title: 'Hapus Data Langganan?',
+                            message: `Langganan "${s.subscription_id}" (${s.nama_produk}) akan dihapus permanen dari database.`,
+                            danger: true,
+                            confirmLabel: 'Hapus',
+                          });
+                          if (!ok) return;
+                          try {
+                            await apiRequest(`/api/admin/subscriptions/${encodeURIComponent(s.subscription_id)}`, {
+                              method: 'DELETE',
+                            });
+                            showToast('Data langganan dihapus.', 'success');
+                            await loadData();
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : 'Gagal menghapus langganan', 'error');
+                          }
+                        }}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </td>
                   </tr>
                 ))
               )}
@@ -972,6 +1033,31 @@ export function AdminOperationsSection({
                         <span>{o.payment_status === 'BERHASIL' ? 'Refund' : 'Batalkan'}</span>
                       </button>
                     )}
+                    <button
+                      type="button"
+                      title="Hapus transaksi"
+                      onClick={async () => {
+                        const ok = await confirmAction({
+                          title: 'Hapus Data Transaksi?',
+                          message: `Transaksi "${o.order_id}" atas nama ${o.nama_pelanggan} beserta item dan catatan pembayarannya akan dihapus permanen.`,
+                          danger: true,
+                          confirmLabel: 'Hapus Permanen',
+                        });
+                        if (!ok) return;
+                        try {
+                          await apiRequest(`/api/admin/orders/${encodeURIComponent(o.order_id)}`, {
+                            method: 'DELETE',
+                          });
+                          showToast(`Transaksi ${o.order_id} dihapus.`, 'success');
+                          await loadData();
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : 'Gagal menghapus transaksi', 'error');
+                        }
+                      }}
+                      className="p-1.5 rounded-lg border border-slate-200 dark:border-blue-900/70 text-slate-400 hover:text-rose-600 hover:border-rose-300 align-middle"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </td>
                 </tr>
               ))

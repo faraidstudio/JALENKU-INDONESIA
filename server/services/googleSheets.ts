@@ -1096,6 +1096,33 @@ export async function deleteSheetRow<T extends object>(
   });
 }
 
+export async function deleteSheetRowsWhere<T extends object>(
+  sheetName: keyof MemoryDatabase & string,
+  predicate: (row: T) => boolean
+): Promise<number> {
+  return withLock(`sheet:${sheetName}`, async () => {
+    const rows = await readSheet<T>(sheetName);
+    const remaining = rows.filter((r) => !predicate(r));
+    const removed = rows.length - remaining.length;
+    if (removed > 0) {
+      await writeAllSheetRows(sheetName, remaining);
+    }
+    return removed;
+  });
+}
+
+export async function clearSheetRows(
+  sheetName: keyof MemoryDatabase & string
+): Promise<number> {
+  return withLock(`sheet:${sheetName}`, async () => {
+    const rows = await readSheet(sheetName);
+    if (rows.length > 0) {
+      await writeAllSheetRows(sheetName, []);
+    }
+    return rows.length;
+  });
+}
+
 export async function initializeDatabase(): Promise<{
   mode: 'google_sheets' | 'memory_preview';
   createdSheets: string[];

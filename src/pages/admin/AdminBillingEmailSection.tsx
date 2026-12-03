@@ -22,7 +22,7 @@ export function AdminBillingEmailSection({
   tab: 'billing' | 'billing-schedule' | 'email-logs' | 'email-settings';
   onOpenGasScripts?: () => void;
 }) {
-  const { showToast } = useToast();
+  const { showToast, confirmAction } = useToast();
   const [bills, setBills] = useState<BillingRecord[]>([]);
   const [emailConfig, setEmailConfig] = useState<EmailConfigPayload | null>(null);
   const [emailLogs, setEmailLogs] = useState<EmailLogRecord[]>([]);
@@ -320,7 +320,7 @@ export function AdminBillingEmailSection({
                         <option value="DIBATALKAN">DIBATALKAN</option>
                       </select>
                     </td>
-                    <td className="p-4 text-right whitespace-nowrap">
+                    <td className="p-4 text-right whitespace-nowrap space-x-1.5">
                       <button
                         onClick={async () => {
                           await apiRequest(`/api/admin/billing/${b.billing_id}/remind`, { method: 'POST' });
@@ -331,6 +331,31 @@ export function AdminBillingEmailSection({
                       >
                         <Send className="w-3 h-3" />
                         Kirim Pengingat
+                      </button>
+                      <button
+                        type="button"
+                        title="Hapus tagihan"
+                        onClick={async () => {
+                          const ok = await confirmAction({
+                            title: 'Hapus Data Tagihan?',
+                            message: `Tagihan "${b.billing_id}" (${b.nama_tagihan}) beserta jadwal pengingatnya akan dihapus permanen.`,
+                            danger: true,
+                            confirmLabel: 'Hapus',
+                          });
+                          if (!ok) return;
+                          try {
+                            await apiRequest(`/api/admin/billing/${encodeURIComponent(b.billing_id)}`, {
+                              method: 'DELETE',
+                            });
+                            showToast(`Tagihan ${b.billing_id} dihapus.`, 'success');
+                            loadData();
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : 'Gagal menghapus tagihan', 'error');
+                          }
+                        }}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 align-middle"
+                      >
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </td>
                   </tr>
@@ -485,9 +510,18 @@ export function AdminBillingEmailSection({
                   </td>
                   <td className="p-4 text-right">
                     <button
-                      onClick={() => {
+                      type="button"
+                      title="Hapus jadwal"
+                      onClick={async () => {
+                        const ok = await confirmAction({
+                          title: 'Hapus Jadwal Jatuh Tempo?',
+                          message: `Aturan pengingat "${rule.label}" akan dihapus dari jadwal otomatis.`,
+                          danger: true,
+                          confirmLabel: 'Hapus',
+                        });
+                        if (!ok) return;
                         const filtered = emailConfig.billingScheduleRules.filter((r) => r.id !== rule.id);
-                        saveEmailConfigNow({ ...emailConfig, billingScheduleRules: filtered });
+                        await saveEmailConfigNow({ ...emailConfig, billingScheduleRules: filtered });
                       }}
                       className="p-1.5 text-slate-400 hover:text-rose-600"
                     >
@@ -584,7 +618,32 @@ export function AdminBillingEmailSection({
           <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">
             Riwayat & Antrean Email GAS
           </h2>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {emailLogs.length > 0 && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await confirmAction({
+                    title: 'Bersihkan Semua Riwayat Email?',
+                    message: `Seluruh ${emailLogs.length} catatan riwayat pengiriman email akan dihapus permanen dari Google Sheets.`,
+                    danger: true,
+                    confirmLabel: 'Hapus Semua',
+                  });
+                  if (!ok) return;
+                  try {
+                    await apiRequest('/api/admin/email-logs', { method: 'DELETE' });
+                    showToast('Seluruh riwayat email dibersihkan.', 'success');
+                    loadData();
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : 'Gagal membersihkan riwayat email', 'error');
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-xs font-semibold"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Hapus Semua
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void exportEmailLogsExcel()}
@@ -612,12 +671,13 @@ export function AdminBillingEmailSection({
                 <th className="p-4">Jenis</th>
                 <th className="p-4">Subjek</th>
                 <th className="p-4">Status</th>
+                <th className="p-4 text-right">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {emailLogs.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="p-8 text-center text-xs text-slate-500">
+                  <td colSpan={6} className="p-8 text-center text-xs text-slate-500">
                     Belum ada log email tercatat.
                   </td>
                 </tr>
@@ -632,6 +692,33 @@ export function AdminBillingEmailSection({
                     <td className="p-4 font-mono text-xs">{l.email_type}</td>
                     <td className="p-4 text-xs">{l.subject}</td>
                     <td className="p-4 text-xs font-semibold">{l.status}</td>
+                    <td className="p-4 text-right">
+                      <button
+                        type="button"
+                        title="Hapus riwayat email"
+                        onClick={async () => {
+                          const ok = await confirmAction({
+                            title: 'Hapus Riwayat Email?',
+                            message: `Catatan email ke "${l.recipient}" (${l.email_type}) akan dihapus.`,
+                            danger: true,
+                            confirmLabel: 'Hapus',
+                          });
+                          if (!ok) return;
+                          try {
+                            await apiRequest(`/api/admin/email-logs/${encodeURIComponent(l.email_id)}`, {
+                              method: 'DELETE',
+                            });
+                            showToast('Riwayat email dihapus.', 'success');
+                            loadData();
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : 'Gagal menghapus riwayat email', 'error');
+                          }
+                        }}
+                        className="p-1.5 text-slate-400 hover:text-rose-600"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </td>
                   </tr>
                 ))
               )}
@@ -644,23 +731,50 @@ export function AdminBillingEmailSection({
             <h3 className="text-sm font-bold">Antrean Retry Email ({emailQueue.length})</h3>
             <div className="space-y-2">
               {emailQueue.slice(0, 10).map((q) => (
-                <div key={q.queue_id} className="flex items-center justify-between text-xs p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                <div key={q.queue_id} className="flex items-center justify-between gap-2 text-xs p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
                   <div>
                     <span className="font-semibold">{q.recipient}</span> · {q.email_type} · Status: {q.status} (Percobaan {q.attempt_count})
                   </div>
-                  <button
-                    onClick={async () => {
-                      const res = await apiRequest<{ ok: boolean; error?: string }>(
-                        `/api/admin/email-queue/${q.queue_id}/retry`,
-                        { method: 'POST' }
-                      );
-                      showToast(res.ok ? 'Email berhasil dikirim ulang!' : res.error || 'Gagal', res.ok ? 'success' : 'error');
-                      loadData();
-                    }}
-                    className="px-3 py-1 rounded bg-blue-700 text-white font-semibold"
-                  >
-                    Kirim Ulang
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      onClick={async () => {
+                        const res = await apiRequest<{ ok: boolean; error?: string }>(
+                          `/api/admin/email-queue/${q.queue_id}/retry`,
+                          { method: 'POST' }
+                        );
+                        showToast(res.ok ? 'Email berhasil dikirim ulang!' : res.error || 'Gagal', res.ok ? 'success' : 'error');
+                        loadData();
+                      }}
+                      className="px-3 py-1 rounded bg-blue-700 text-white font-semibold"
+                    >
+                      Kirim Ulang
+                    </button>
+                    <button
+                      type="button"
+                      title="Hapus antrean email"
+                      onClick={async () => {
+                        const ok = await confirmAction({
+                          title: 'Hapus Antrean Email?',
+                          message: `Antrean email untuk "${q.recipient}" (${q.email_type}) akan dihapus.`,
+                          danger: true,
+                          confirmLabel: 'Hapus',
+                        });
+                        if (!ok) return;
+                        try {
+                          await apiRequest(`/api/admin/email-queue/${encodeURIComponent(q.queue_id)}`, {
+                            method: 'DELETE',
+                          });
+                          showToast('Antrean email dihapus.', 'success');
+                          loadData();
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : 'Gagal menghapus antrean email', 'error');
+                        }
+                      }}
+                      className="p-1.5 text-slate-400 hover:text-rose-600"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

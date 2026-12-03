@@ -125,7 +125,7 @@ export function AdminSystemSection({
   ) => void;
 }) {
   const { appConfig, refreshConfig } = useAuth();
-  const { showToast } = useToast();
+  const { showToast, confirmAction } = useToast();
 
   const [vouchers, setVouchers] = useState<VoucherRecord[]>([]);
   const [points, setPoints] = useState<PointRecord[]>([]);
@@ -874,12 +874,13 @@ export function AdminSystemSection({
                 <th className="p-4">Tipe</th>
                 <th className="p-4">Keterangan</th>
                 <th className="p-4 text-right">Jumlah</th>
+                <th className="p-4 text-right">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {points.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="p-8 text-center text-xs text-slate-500">Belum ada mutasi poin.</td>
+                  <td colSpan={6} className="p-8 text-center text-xs text-slate-500">Belum ada mutasi poin.</td>
                 </tr>
               ) : (
                 points.map((p) => (
@@ -889,6 +890,33 @@ export function AdminSystemSection({
                     <td className="p-4 text-xs font-semibold">{p.tipe}</td>
                     <td className="p-4 text-xs">{p.keterangan}</td>
                     <td className="p-4 text-right font-bold tabular-nums text-xs">{p.jumlah_poin}</td>
+                    <td className="p-4 text-right">
+                      <button
+                        type="button"
+                        title="Hapus mutasi poin"
+                        onClick={async () => {
+                          const ok = await confirmAction({
+                            title: 'Hapus Catatan Mutasi Poin?',
+                            message: `Catatan poin "${p.point_id}" (${p.keterangan || p.tipe}) akan dihapus dari Google Sheets.`,
+                            danger: true,
+                            confirmLabel: 'Hapus',
+                          });
+                          if (!ok) return;
+                          try {
+                            await apiRequest(`/api/admin/points/${encodeURIComponent(p.point_id)}`, {
+                              method: 'DELETE',
+                            });
+                            showToast('Catatan poin dihapus.', 'success');
+                            loadData();
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : 'Gagal menghapus catatan poin', 'error');
+                          }
+                        }}
+                        className="p-1.5 text-slate-400 hover:text-rose-600"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </td>
                   </tr>
                 ))
               )}
@@ -1062,9 +1090,25 @@ export function AdminSystemSection({
                   </td>
                   <td className="p-4 text-right">
                     <button
+                      type="button"
+                      title="Hapus voucher"
                       onClick={async () => {
-                        await apiRequest(`/api/admin/vouchers/${v.voucher_id}`, { method: 'DELETE' });
-                        loadData();
+                        const ok = await confirmAction({
+                          title: 'Hapus Voucher?',
+                          message: `Voucher "${v.kode_voucher}" (${v.nama_voucher}) akan dihapus dari Google Sheets.`,
+                          danger: true,
+                          confirmLabel: 'Hapus',
+                        });
+                        if (!ok) return;
+                        try {
+                          await apiRequest(`/api/admin/vouchers/${encodeURIComponent(v.voucher_id)}`, {
+                            method: 'DELETE',
+                          });
+                          showToast('Voucher dihapus.', 'success');
+                          loadData();
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : 'Gagal menghapus voucher', 'error');
+                        }
                       }}
                       className="p-1.5 text-slate-400 hover:text-rose-600"
                     >
@@ -2224,14 +2268,41 @@ export function AdminSystemSection({
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">Log Aktivitas Admin (Audit Trail)</h2>
-          <button
-            type="button"
-            onClick={() => void exportLogsExcel()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm"
-          >
-            <Download className="w-4 h-4" />
-            Unduh Excel (.xlsx)
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {logs.length > 0 && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await confirmAction({
+                    title: 'Bersihkan Semua Log Aktivitas?',
+                    message: `Seluruh catatan log aktivitas (${logs.length} baris) akan dihapus permanen dari Google Sheets.`,
+                    danger: true,
+                    confirmLabel: 'Hapus Semua Log',
+                  });
+                  if (!ok) return;
+                  try {
+                    await apiRequest('/api/admin/logs', { method: 'DELETE' });
+                    showToast('Seluruh log aktivitas dihapus.', 'success');
+                    loadData();
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : 'Gagal membersihkan log aktivitas', 'error');
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-xs font-semibold"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Hapus Semua Log
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void exportLogsExcel()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm"
+            >
+              <Download className="w-4 h-4" />
+              Unduh Excel (.xlsx)
+            </button>
+          </div>
         </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
           <table className="w-full text-left text-sm">
@@ -2241,12 +2312,13 @@ export function AdminSystemSection({
                 <th className="p-4">Admin UID</th>
                 <th className="p-4">Aktivitas</th>
                 <th className="p-4">Detail</th>
+                <th className="p-4 text-right">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {logs.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="p-8 text-center text-xs text-slate-500">Belum ada log aktivitas.</td>
+                  <td colSpan={5} className="p-8 text-center text-xs text-slate-500">Belum ada log aktivitas.</td>
                 </tr>
               ) : (
                 logs.map((l) => (
@@ -2255,6 +2327,33 @@ export function AdminSystemSection({
                     <td className="p-4 font-mono text-xs">{l.admin_uid}</td>
                     <td className="p-4 text-xs font-semibold">{l.aktivitas}</td>
                     <td className="p-4 text-xs">{l.detail}</td>
+                    <td className="p-4 text-right">
+                      <button
+                        type="button"
+                        title="Hapus log"
+                        onClick={async () => {
+                          const ok = await confirmAction({
+                            title: 'Hapus Log Aktivitas?',
+                            message: `Log "${l.aktivitas}" akan dihapus dari riwayat audit.`,
+                            danger: true,
+                            confirmLabel: 'Hapus',
+                          });
+                          if (!ok) return;
+                          try {
+                            await apiRequest(`/api/admin/logs/${encodeURIComponent(l.log_id)}`, {
+                              method: 'DELETE',
+                            });
+                            showToast('Log aktivitas dihapus.', 'success');
+                            loadData();
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : 'Gagal menghapus log', 'error');
+                          }
+                        }}
+                        className="p-1.5 text-slate-400 hover:text-rose-600"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </td>
                   </tr>
                 ))
               )}

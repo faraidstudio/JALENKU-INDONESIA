@@ -272,9 +272,26 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
                       <Edit2 className="w-4 h-4" />
                     </button>
                     <button
+                      type="button"
+                      title="Hapus kategori"
                       onClick={async () => {
-                        await apiRequest(`/api/admin/categories/${c.kategori_id}`, { method: 'DELETE' });
-                        loadData();
+                        const ok = await confirmAction({
+                          title: 'Hapus Kategori?',
+                          message: `Kategori "${c.nama_kategori}" akan dihapus dari Google Sheets.`,
+                          danger: true,
+                          confirmLabel: 'Hapus',
+                        });
+                        if (!ok) return;
+                        try {
+                          await apiRequest(`/api/admin/categories/${encodeURIComponent(c.kategori_id)}`, {
+                            method: 'DELETE',
+                          });
+                          invalidateStorefrontCache();
+                          showToast('Kategori dihapus.', 'success');
+                          loadData();
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : 'Gagal menghapus kategori', 'error');
+                        }
                       }}
                       className="p-1.5 text-slate-500 hover:text-rose-600"
                     >
@@ -349,9 +366,26 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
                   <td className="p-4 font-mono text-xs">{s.order_id || '-'}</td>
                   <td className="p-4 text-right">
                     <button
+                      type="button"
+                      title="Hapus stok digital"
                       onClick={async () => {
-                        await apiRequest(`/api/admin/stock/${s.kode_id}`, { method: 'DELETE' });
-                        loadData();
+                        const ok = await confirmAction({
+                          title: 'Hapus Stok Digital?',
+                          message: `Kode stok "${s.kode_id}" akan dihapus dari Google Sheets.`,
+                          danger: true,
+                          confirmLabel: 'Hapus',
+                        });
+                        if (!ok) return;
+                        try {
+                          await apiRequest(`/api/admin/stock/${encodeURIComponent(s.kode_id)}`, {
+                            method: 'DELETE',
+                          });
+                          invalidateStorefrontCache();
+                          showToast('Stok digital dihapus.', 'success');
+                          loadData();
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : 'Gagal menghapus stok', 'error');
+                        }
                       }}
                       className="p-1.5 text-slate-400 hover:text-rose-600"
                     >
@@ -397,16 +431,31 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
                       {formatRupiah(v.harga_promo)} · Masa aktif {v.masa_aktif} hari
                     </div>
                     <button
+                      type="button"
                       onClick={async () => {
-                        const filtered = (selectedProduct.variasi || []).filter((x) => x.id !== v.id);
-                        await apiRequest('/api/admin/products', {
-                          method: 'POST',
-                          body: JSON.stringify({ ...selectedProduct, variasi: filtered }),
+                        const ok = await confirmAction({
+                          title: 'Hapus Variasi Produk?',
+                          message: `Variasi "${v.nama}" akan dihapus dari produk "${selectedProduct.nama_produk}".`,
+                          danger: true,
+                          confirmLabel: 'Hapus',
                         });
-                        loadData();
+                        if (!ok) return;
+                        try {
+                          const filtered = (selectedProduct.variasi || []).filter((x) => x.id !== v.id);
+                          await apiRequest('/api/admin/products', {
+                            method: 'POST',
+                            body: JSON.stringify({ ...selectedProduct, variasi: filtered }),
+                          });
+                          invalidateStorefrontCache();
+                          showToast('Variasi produk dihapus.', 'success');
+                          loadData();
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : 'Gagal menghapus variasi', 'error');
+                        }
                       }}
-                      className="text-rose-600 hover:underline"
+                      className="inline-flex items-center gap-1 text-rose-600 hover:underline font-semibold"
                     >
+                      <Trash2 className="w-3.5 h-3.5" />
                       Hapus
                     </button>
                   </div>

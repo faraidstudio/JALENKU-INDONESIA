@@ -3,7 +3,9 @@ import multer from 'multer';
 import { requireAdmin, type AuthedRequest } from '../middleware/auth.js';
 import {
   appendSheetRow,
+  clearSheetRows,
   deleteSheetRow,
+  deleteSheetRowsWhere,
   enrichProductsWithMetadata,
   getActiveSpreadsheetId,
   getEmailConfig,
@@ -74,12 +76,14 @@ import { createNotification, recordAdminLog } from '../services/notifications.js
 import type {
   AdminLogRecord,
   BillingRecord,
+  BillingReminderRecord,
   CategoryRecord,
   DigitalStockRecord,
   EmailLogRecord,
   EmailQueueRecord,
   OrderItemRecord,
   OrderRecord,
+  PaymentRecord,
   PointRecord,
   ProductRecord,
   SettingRecord,
@@ -390,7 +394,13 @@ adminRouter.post('/admin/stock', async (req: AuthedRequest, res) => {
 });
 
 adminRouter.delete('/admin/stock/:id', async (req: AuthedRequest, res) => {
-  const ok = await deleteSheetRow<DigitalStockRecord>('Digital_Stock', 'kode_id', String(req.params.id));
+  const id = sanitizeText(req.params.id, 80);
+  const ok = await deleteSheetRow<DigitalStockRecord>('Digital_Stock', 'kode_id', id);
+  if (!ok) {
+    res.status(404).json({ error: 'Stok digital tidak ditemukan.' });
+    return;
+  }
+  await recordAdminLog(req.userRecord!.firebase_uid, 'HAPUS_STOK_DIGITAL', id);
   res.json({ ok });
 });
 
@@ -557,6 +567,25 @@ async function handleAdminOrderCancelOrRefund(req: AuthedRequest, res: import('e
 adminRouter.post('/admin/orders/:id/refund', handleAdminOrderCancelOrRefund);
 adminRouter.post('/admin/orders/:id/cancel', handleAdminOrderCancelOrRefund);
 
+adminRouter.delete('/admin/orders/:id', async (req: AuthedRequest, res) => {
+  const id = sanitizeText(req.params.id, 80);
+  if (!id) {
+    res.status(400).json({ error: 'ID order tidak valid.' });
+    return;
+  }
+  const ok = await deleteSheetRow<OrderRecord>('Orders', 'order_id', id);
+  if (!ok) {
+    res.status(404).json({ error: 'Transaksi tidak ditemukan.' });
+    return;
+  }
+  await Promise.all([
+    deleteSheetRowsWhere<OrderItemRecord>('Order_Items', (item) => item.order_id === id),
+    deleteSheetRowsWhere<PaymentRecord>('Payments', (pay) => pay.order_id === id),
+  ]);
+  await recordAdminLog(req.userRecord!.firebase_uid, 'HAPUS_ORDER', id);
+  res.json({ ok: true });
+});
+
 // 6. Customers Management
 adminRouter.get('/admin/customers', async (_req, res) => {
   await prefetchSheets(['Users', 'Orders', 'Subscriptions', 'Billing', 'Points']);
@@ -619,6 +648,25 @@ adminRouter.post('/admin/customers/:id/notify', async (req: AuthedRequest, res) 
   res.json({ ok: true });
 });
 
+adminRouter.delete('/admin/customers/:id', async (req: AuthedRequest, res) => {
+  const id = sanitizeText(req.params.id, 80);
+  if (!id) {
+    res.status(400).json({ error: 'ID pelanggan tidak valid.' });
+    return;
+  }
+  if (req.userRecord && (req.userRecord.user_id === id || req.userRecord.firebase_uid === id)) {
+    res.status(400).json({ error: 'Tidak dapat menghapus akun Admin yang sedang aktif login.' });
+    return;
+  }
+  const ok = await deleteSheetRow<UserRecord>('Users', 'user_id', id);
+  if (!ok) {
+    res.status(404).json({ error: 'Pelanggan tidak ditemukan.' });
+    return;
+  }
+  await recordAdminLog(req.userRecord!.firebase_uid, 'HAPUS_PELANGGAN', id);
+  res.json({ ok: true });
+});
+
 // 7. Subscriptions Management
 adminRouter.get('/admin/subscriptions', async (_req, res) => {
   const subs = await readSheet<SubscriptionRecord>('Subscriptions');
@@ -644,6 +692,21 @@ adminRouter.post('/admin/subscriptions', async (req: AuthedRequest, res) => {
   await upsertSheetRow<SubscriptionRecord>('Subscriptions', 'subscription_id', sub);
   await recordAdminLog(req.userRecord!.firebase_uid, 'SIMPAN_LANGGANAN', sub.subscription_id);
   res.json({ subscription: sub });
+});
+
+adminRouter.delete('/admin/subscriptions/:id', async (req: AuthedRequest, res) => {
+  const id = sanitizeText(req.params.id, 80);
+  if (!id) {
+    res.status(400).json({ error: 'ID langganan tidak valid.' });
+    return;
+  }
+  const ok = await deleteSheetRow<SubscriptionRecord>('Subscriptions', 'subscription_id', id);
+  if (!ok) {
+    res.status(404).json({ error: 'Langganan tidak ditemukan.' });
+    return;
+  }
+  await recordAdminLog(req.userRecord!.firebase_uid, 'HAPUS_LANGGANAN', id);
+  res.json({ ok: true });
 });
 
 // 8. Billing & Due Date Automation
@@ -750,6 +813,22 @@ adminRouter.post('/admin/billing/run-scheduler', async (req: AuthedRequest, res)
   res.json(result);
 });
 
+adminRouter.delete('/admin/billing/:id', async (req: AuthedRequest, res) => {
+  const id = sanitizeText(req.params.id, 80);
+  if (!id) {
+    res.status(400).json({ error: 'ID tagihan tidak valid.' });
+    return;
+  }
+  const ok = await deleteSheetRow<BillingRecord>('Billing', 'billing_id', id);
+  if (!ok) {
+    res.status(404).json({ error: 'Tagihan tidak ditemukan.' });
+    return;
+  }
+  await deleteSheetRowsWhere<BillingReminderRecord>('Billing_Reminders', (r) => r.billing_id === id);
+  await recordAdminLog(req.userRecord!.firebase_uid, 'HAPUS_TAGIHAN', id);
+  res.json({ ok: true });
+});
+
 // 9. Email Settings, Logs & Queue
 adminRouter.get('/admin/email-settings', async (_req, res) => {
   const config = await getEmailConfig();
@@ -778,6 +857,42 @@ adminRouter.post('/admin/email-queue/:id/retry', async (req: AuthedRequest, res)
   const result = await retryEmailQueueItem(String(req.params.id));
   await recordAdminLog(req.userRecord!.firebase_uid, 'RETRY_EMAIL', String(req.params.id));
   res.json(result);
+});
+
+adminRouter.delete('/admin/email-logs/:id', async (req: AuthedRequest, res) => {
+  const id = sanitizeText(req.params.id, 80);
+  if (!id) {
+    res.status(400).json({ error: 'ID riwayat email tidak valid.' });
+    return;
+  }
+  const ok = await deleteSheetRow<EmailLogRecord>('Email_Logs', 'email_id', id);
+  if (!ok) {
+    res.status(404).json({ error: 'Riwayat email tidak ditemukan.' });
+    return;
+  }
+  await recordAdminLog(req.userRecord!.firebase_uid, 'HAPUS_EMAIL_LOG', id);
+  res.json({ ok: true });
+});
+
+adminRouter.delete('/admin/email-logs', async (req: AuthedRequest, res) => {
+  const clearedCount = await clearSheetRows('Email_Logs');
+  await recordAdminLog(req.userRecord!.firebase_uid, 'BERSIHKAN_EMAIL_LOGS', `${clearedCount} baris dihapus`);
+  res.json({ ok: true, clearedCount });
+});
+
+adminRouter.delete('/admin/email-queue/:id', async (req: AuthedRequest, res) => {
+  const id = sanitizeText(req.params.id, 80);
+  if (!id) {
+    res.status(400).json({ error: 'ID antrean email tidak valid.' });
+    return;
+  }
+  const ok = await deleteSheetRow<EmailQueueRecord>('Email_Queue', 'queue_id', id);
+  if (!ok) {
+    res.status(404).json({ error: 'Antrean email tidak ditemukan.' });
+    return;
+  }
+  await recordAdminLog(req.userRecord!.firebase_uid, 'HAPUS_EMAIL_QUEUE', id);
+  res.json({ ok: true });
 });
 
 // 10. Vouchers & Points Rules
@@ -812,8 +927,29 @@ adminRouter.post('/admin/vouchers', async (req: AuthedRequest, res) => {
 });
 
 adminRouter.delete('/admin/vouchers/:id', async (req: AuthedRequest, res) => {
-  const ok = await deleteSheetRow<VoucherRecord>('Vouchers', 'voucher_id', String(req.params.id));
+  const id = sanitizeText(req.params.id, 80);
+  const ok = await deleteSheetRow<VoucherRecord>('Vouchers', 'voucher_id', id);
+  if (!ok) {
+    res.status(404).json({ error: 'Voucher tidak ditemukan.' });
+    return;
+  }
+  await recordAdminLog(req.userRecord!.firebase_uid, 'HAPUS_VOUCHER', id);
   res.json({ ok });
+});
+
+adminRouter.delete('/admin/points/:id', async (req: AuthedRequest, res) => {
+  const id = sanitizeText(req.params.id, 80);
+  if (!id) {
+    res.status(400).json({ error: 'ID riwayat poin tidak valid.' });
+    return;
+  }
+  const ok = await deleteSheetRow<PointRecord>('Points', 'point_id', id);
+  if (!ok) {
+    res.status(404).json({ error: 'Riwayat poin tidak ditemukan.' });
+    return;
+  }
+  await recordAdminLog(req.userRecord!.firebase_uid, 'HAPUS_POIN', id);
+  res.json({ ok: true });
 });
 
 // 11. Settings & Admin Logs
@@ -842,6 +978,25 @@ adminRouter.get('/admin/settings', async (_req, res) => {
   ]);
   const settings = filterPublicAdminSettings(rawSettings);
   res.json({ settings, logs: logs.sort((a, b) => b.waktu.localeCompare(a.waktu)).slice(0, 100) });
+});
+
+adminRouter.delete('/admin/logs/:id', async (req, res) => {
+  const id = sanitizeText(req.params.id, 80);
+  if (!id) {
+    res.status(400).json({ error: 'ID log tidak valid.' });
+    return;
+  }
+  const ok = await deleteSheetRow<AdminLogRecord>('Admin_Logs', 'log_id', id);
+  if (!ok) {
+    res.status(404).json({ error: 'Log aktivitas tidak ditemukan.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+adminRouter.delete('/admin/logs', async (_req, res) => {
+  const clearedCount = await clearSheetRows('Admin_Logs');
+  res.json({ ok: true, clearedCount });
 });
 
 adminRouter.put('/admin/settings', async (req: AuthedRequest, res) => {
