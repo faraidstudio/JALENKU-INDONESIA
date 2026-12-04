@@ -15,7 +15,7 @@ export default defineConfig(() => {
         injectRegister: 'auto',
         devOptions: {
           enabled: true,
-          type: 'module',
+          type: 'classic',
         },
         workbox: {
           importScripts: ['/push-sw.js'],

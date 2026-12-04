@@ -66,7 +66,7 @@ const STORE_STATUS_META: Record<
 
 export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
   const { user, appConfig, authBusy, quickLogin } = useAuth();
-  const { totalItems, openDrawer } = useCart();
+  const { totalItems, drawerOpen, openDrawer, closeDrawer } = useCart();
   const { theme, toggleTheme } = useTheme();
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
 
@@ -81,6 +81,7 @@ export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
 
   const handleLink = (route: AppRoute, params?: Record<string, string>) => {
     setMobileMenuOpen(false);
+    closeDrawer();
     if (route === 'dashboard' && !user) {
       void quickLogin();
       return;
@@ -308,11 +309,13 @@ export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
       </header>
 
       {/* Mobile Bottom Navigation */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 w-full h-14 bg-white/95 dark:bg-[#050C24]/95 backdrop-blur-md border-t border-slate-200 dark:border-blue-950/70 flex items-center justify-around px-1">
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-[46] w-full h-14 bg-white/95 dark:bg-[#050C24]/95 backdrop-blur-md border-t border-slate-200 dark:border-blue-950/70 flex items-center justify-around px-1">
         <button
           onClick={() => handleLink('home')}
           className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium px-2 py-1 min-w-0 ${
-            currentRoute === 'home' ? 'text-[#033EDD] dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
+            !drawerOpen && currentRoute === 'home'
+              ? 'text-[#033EDD] dark:text-blue-400'
+              : 'text-slate-500 dark:text-slate-400'
           }`}
         >
           <Home className="w-4 h-4" />
@@ -321,15 +324,19 @@ export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
         <button
           onClick={() => handleLink('products')}
           className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium px-2 py-1 min-w-0 ${
-            currentRoute === 'products' ? 'text-[#033EDD] dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
+            !drawerOpen && (currentRoute === 'products' || currentRoute === 'categories')
+              ? 'text-[#033EDD] dark:text-blue-400'
+              : 'text-slate-500 dark:text-slate-400'
           }`}
         >
           <LayoutGrid className="w-4 h-4" />
           <span>Produk</span>
         </button>
         <button
-          onClick={openDrawer}
-          className="relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium px-2 py-1 min-w-0 text-slate-500 dark:text-slate-400"
+          onClick={() => (drawerOpen ? closeDrawer() : openDrawer())}
+          className={`relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium px-2 py-1 min-w-0 ${
+            drawerOpen ? 'text-[#033EDD] dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
+          }`}
         >
           <ShoppingBag className="w-4 h-4" />
           <span>Keranjang</span>
@@ -342,15 +349,28 @@ export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
         <button
           onClick={() => handleLink('dashboard', { tab: 'orders' })}
           className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium px-2 py-1 min-w-0 ${
-            currentRoute === 'dashboard' ? 'text-[#033EDD] dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
+            !drawerOpen && currentRoute === 'dashboard'
+              ? 'text-[#033EDD] dark:text-blue-400'
+              : 'text-slate-500 dark:text-slate-400'
           }`}
         >
           <History className="w-4 h-4" />
           <span>Transaksi</span>
         </button>
         <button
-          onClick={() => (user ? handleLink(user.role === 'admin' ? 'admin' : 'dashboard') : void quickLogin())}
-          className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium px-2 py-1 min-w-0 text-slate-500 dark:text-slate-400"
+          onClick={() => {
+            closeDrawer();
+            if (user) {
+              handleLink(user.role === 'admin' ? 'admin' : 'dashboard');
+            } else {
+              void quickLogin();
+            }
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium px-2 py-1 min-w-0 ${
+            !drawerOpen && currentRoute === 'admin'
+              ? 'text-[#033EDD] dark:text-blue-400'
+              : 'text-slate-500 dark:text-slate-400'
+          }`}
         >
           <User className="w-4 h-4" />
           <span>{user ? 'Akun' : 'Masuk'}</span>
@@ -421,9 +441,8 @@ export function Footer({ onNavigate }: { onNavigate: (route: AppRoute) => void }
           </ul>
         </div>
       </div>
-      <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-14 mt-10 pt-6 border-t border-blue-900/60 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-blue-200/70 text-center sm:text-left">
+      <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-14 mt-10 pt-6 border-t border-blue-900/60 flex items-center justify-center sm:justify-start text-xs text-blue-200/70 text-center sm:text-left">
         <span>© {new Date().getFullYear()} JALENKU INDONESIA. Seluruh hak cipta dilindungi.</span>
-        <span>Jam Operasional: {operationalHours}</span>
       </div>
     </footer>
   );

@@ -23,7 +23,7 @@ export function CartDrawer({ onCheckout }: CartDrawerProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-[#020B2B]/70 backdrop-blur-md"
+      className="fixed top-0 inset-x-0 bottom-14 md:bottom-0 z-[45] flex justify-end bg-[#020B2B]/70 backdrop-blur-md"
       onClick={(e) => {
         if (e.target === e.currentTarget) closeDrawer();
       }}

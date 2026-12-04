@@ -30,6 +30,32 @@ async function startServer() {
       },
       appType: 'spa',
     });
+
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const transformed = await vite.transformRequest('/@vite/client');
+        if (!transformed?.code) {
+          next();
+          return;
+        }
+        let code = transformed.code.replace(
+          'ws.send(JSON.stringify(data));',
+          'if (ws && ws.readyState === 1) ws.send(JSON.stringify(data));'
+        );
+        if (process.env.DISABLE_HMR === 'true') {
+          code = code
+            .replace('let isConnected = !invokeableTransport.connect;', 'let isConnected = true;')
+            .replace('transport.connect(createHMRHandler(handleMessage));', '/* HMR disabled */')
+            .replace('setupForwardConsoleHandler(transport, forwardConsole);', '/* console forward disabled */');
+        }
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(code);
+      } catch {
+        next();
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
