@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Plus, Trash2, Edit2, Save, Download } from 'lucide-react';
 import { apiRequest, formatRupiah } from '../../services/api';
+import { fetchAdminCached, invalidateAdminCache } from '../../services/adminCache';
 import { invalidateStorefrontCache } from '../../services/storeCache';
 import { useToast } from '../../contexts/ToastContext';
 import { downloadExcelWorkbook, getWibFileDate, getWibStampLabel } from '../../utils/excelExport';
@@ -37,25 +38,65 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
     stok: 50,
   });
 
-  const loadData = useCallback(async () => {
-    try {
-      const [pRes, cRes, sRes] = await Promise.all([
-        apiRequest<{ products: ProductRecord[] }>('/api/admin/products'),
-        apiRequest<{ categories: CategoryRecord[] }>('/api/admin/categories'),
-        apiRequest<{ stock: DigitalStockRecord[] }>('/api/admin/stock'),
-      ]);
-      setProducts(pRes.products);
-      setCategories(cRes.categories);
-      setStock(sRes.stock);
-      if (!stockProductId && pRes.products.length > 0) setStockProductId(pRes.products[0].product_id);
-      if (!varProdId && pRes.products.length > 0) setVarProdId(pRes.products[0].product_id);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal memuat katalog admin', 'error');
-    }
-  }, [showToast, stockProductId, varProdId]);
+  const loadData = useCallback(
+    async (force = false) => {
+      try {
+        const applyProducts = (list: ProductRecord[]) => {
+          setProducts(list);
+          if (list.length > 0) {
+            setStockProductId((prev) => prev || list[0].product_id);
+            setVarProdId((prev) => prev || list[0].product_id);
+          }
+        };
+
+        if (tab === 'categories') {
+          await fetchAdminCached<{ categories: CategoryRecord[] }>('/api/admin/categories', {
+            force,
+            onImmediate: (res) => setCategories(res.categories),
+            onFresh: (res) => setCategories(res.categories),
+          });
+        } else if (tab === 'variations') {
+          await fetchAdminCached<{ products: ProductRecord[] }>('/api/admin/products', {
+            force,
+            onImmediate: (res) => applyProducts(res.products),
+            onFresh: (res) => applyProducts(res.products),
+          });
+        } else if (tab === 'stock') {
+          await Promise.all([
+            fetchAdminCached<{ products: ProductRecord[] }>('/api/admin/products', {
+              force,
+              onImmediate: (res) => applyProducts(res.products),
+              onFresh: (res) => applyProducts(res.products),
+            }),
+            fetchAdminCached<{ stock: DigitalStockRecord[] }>('/api/admin/stock', {
+              force,
+              onImmediate: (res) => setStock(res.stock),
+              onFresh: (res) => setStock(res.stock),
+            }),
+          ]);
+        } else {
+          await Promise.all([
+            fetchAdminCached<{ products: ProductRecord[] }>('/api/admin/products', {
+              force,
+              onImmediate: (res) => applyProducts(res.products),
+              onFresh: (res) => applyProducts(res.products),
+            }),
+            fetchAdminCached<{ categories: CategoryRecord[] }>('/api/admin/categories', {
+              force,
+              onImmediate: (res) => setCategories(res.categories),
+              onFresh: (res) => setCategories(res.categories),
+            }),
+          ]);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Gagal memuat katalog admin', 'error');
+      }
+    },
+    [tab, showToast]
+  );
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
 
   const handleSaveProduct = async (e: React.FormEvent) => {
@@ -68,8 +109,10 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
       });
       showToast('Produk berhasil disimpan.', 'success');
       invalidateStorefrontCache();
+      invalidateAdminCache('/api/admin/products');
+      invalidateAdminCache('/api/admin/stats');
       setEditingProd(null);
-      loadData();
+      void loadData(true);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal menyimpan produk', 'error');
     }
@@ -85,8 +128,10 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
     if (!ok) return;
     await apiRequest(`/api/admin/products/${id}`, { method: 'DELETE' });
     invalidateStorefrontCache();
+    invalidateAdminCache('/api/admin/products');
+    invalidateAdminCache('/api/admin/stats');
     showToast('Produk dihapus.', 'success');
-    loadData();
+    void loadData(true);
   };
 
   const handleSaveCategory = async (e: React.FormEvent) => {
@@ -98,9 +143,10 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
         body: JSON.stringify(editingCat),
       });
       invalidateStorefrontCache();
+      invalidateAdminCache('/api/admin/categories');
       showToast('Kategori berhasil disimpan.', 'success');
       setEditingCat(null);
-      loadData();
+      void loadData(true);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal menyimpan kategori', 'error');
     }
@@ -114,9 +160,11 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
         body: JSON.stringify({ product_id: stockProductId, codes: stockCodesInput }),
       });
       invalidateStorefrontCache();
+      invalidateAdminCache('/api/admin/stock');
+      invalidateAdminCache('/api/admin/products');
       showToast(`${res.addedCount} kode digital berhasil ditambahkan.`, 'success');
       setStockCodesInput('');
-      loadData();
+      void loadData(true);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal menambah stok', 'error');
     }
@@ -135,9 +183,10 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
       body: JSON.stringify({ ...target, variasi: updatedVars }),
     });
     invalidateStorefrontCache();
+    invalidateAdminCache('/api/admin/products');
     showToast('Variasi produk ditambahkan.', 'success');
     setNewVar({ id: '', nama: '', harga_normal: 0, harga_jual: 0, harga_promo: 0, masa_aktif: 30, harga_perpanjangan: 0, stok: 50 });
-    loadData();
+    void loadData(true);
   };
 
   if (tab === 'categories') {
@@ -287,8 +336,9 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
                             method: 'DELETE',
                           });
                           invalidateStorefrontCache();
+                          invalidateAdminCache('/api/admin/categories');
                           showToast('Kategori dihapus.', 'success');
-                          loadData();
+                          void loadData(true);
                         } catch (err) {
                           showToast(err instanceof Error ? err.message : 'Gagal menghapus kategori', 'error');
                         }
@@ -381,8 +431,10 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
                             method: 'DELETE',
                           });
                           invalidateStorefrontCache();
+                          invalidateAdminCache('/api/admin/stock');
+                          invalidateAdminCache('/api/admin/products');
                           showToast('Stok digital dihapus.', 'success');
-                          loadData();
+                          void loadData(true);
                         } catch (err) {
                           showToast(err instanceof Error ? err.message : 'Gagal menghapus stok', 'error');
                         }
@@ -447,8 +499,9 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
                             body: JSON.stringify({ ...selectedProduct, variasi: filtered }),
                           });
                           invalidateStorefrontCache();
+                          invalidateAdminCache('/api/admin/products');
                           showToast('Variasi produk dihapus.', 'success');
-                          loadData();
+                          void loadData(true);
                         } catch (err) {
                           showToast(err instanceof Error ? err.message : 'Gagal menghapus variasi', 'error');
                         }

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Plus, Trash2, Send, Play, Save, RefreshCw, Download, Code2 } from 'lucide-react';
 import { apiRequest, formatDateId, formatRupiah } from '../../services/api';
+import { fetchAdminCached, invalidateAdminCache } from '../../services/adminCache';
 import { useToast } from '../../contexts/ToastContext';
 import {
   downloadExcelWorkbook,
@@ -48,24 +49,43 @@ export function AdminBillingEmailSection({
   const [tplSubject, setTplSubject] = useState('');
   const [tplBody, setTplBody] = useState('');
 
-  const loadData = useCallback(async () => {
-    try {
-      const [bRes, eCfg, eLog] = await Promise.all([
-        apiRequest<{ billing: BillingRecord[] }>('/api/admin/billing'),
-        apiRequest<{ config: EmailConfigPayload }>('/api/admin/email-settings'),
-        apiRequest<{ logs: EmailLogRecord[]; queue: EmailQueueRecord[] }>('/api/admin/email-logs'),
-      ]);
-      setBills(bRes.billing);
-      setEmailConfig(eCfg.config);
-      setEmailLogs(eLog.logs);
-      setEmailQueue(eLog.queue);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal memuat data tagihan & email', 'error');
-    }
-  }, [showToast]);
+  const loadData = useCallback(
+    async (force = false) => {
+      try {
+        if (tab === 'billing') {
+          await fetchAdminCached<{ billing: BillingRecord[] }>('/api/admin/billing', {
+            force,
+            onImmediate: (bRes) => setBills(bRes.billing),
+            onFresh: (bRes) => setBills(bRes.billing),
+          });
+        } else if (tab === 'billing-schedule' || tab === 'email-settings') {
+          await fetchAdminCached<{ config: EmailConfigPayload }>('/api/admin/email-settings', {
+            force,
+            onImmediate: (eCfg) => setEmailConfig(eCfg.config),
+            onFresh: (eCfg) => setEmailConfig(eCfg.config),
+          });
+        } else {
+          await fetchAdminCached<{ logs: EmailLogRecord[]; queue: EmailQueueRecord[] }>('/api/admin/email-logs', {
+            force,
+            onImmediate: (eLog) => {
+              setEmailLogs(eLog.logs);
+              setEmailQueue(eLog.queue);
+            },
+            onFresh: (eLog) => {
+              setEmailLogs(eLog.logs);
+              setEmailQueue(eLog.queue);
+            },
+          });
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Gagal memuat data tagihan & email', 'error');
+      }
+    },
+    [tab, showToast]
+  );
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
 
   useEffect(() => {
@@ -83,6 +103,7 @@ export function AdminBillingEmailSection({
       method: 'PUT',
       body: JSON.stringify({ config: next }),
     });
+    invalidateAdminCache('/api/admin/email-settings');
     setEmailConfig(res.config);
     showToast('Pengaturan email & jatuh tempo disimpan.', 'success');
   };
@@ -161,8 +182,10 @@ export function AdminBillingEmailSection({
                 const res = await apiRequest<{ createdCount: number }>('/api/admin/billing/generate-from-subs', {
                   method: 'POST',
                 });
+                invalidateAdminCache('/api/admin/billing');
+                invalidateAdminCache('/api/admin/stats');
                 showToast(`${res.createdCount} tagihan dibuat dari langganan.`, 'success');
-                loadData();
+                void loadData(true);
               }}
               className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
             >
@@ -186,9 +209,12 @@ export function AdminBillingEmailSection({
                 method: 'POST',
                 body: JSON.stringify(newBill),
               });
+              invalidateAdminCache('/api/admin/billing');
+              invalidateAdminCache('/api/admin/email-logs');
+              invalidateAdminCache('/api/admin/stats');
               showToast('Tagihan berhasil dibuat dan email dikirim.', 'success');
               setShowBillForm(false);
-              loadData();
+              void loadData(true);
             }}
             className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
           >
@@ -294,8 +320,9 @@ export function AdminBillingEmailSection({
                             method: 'POST',
                             body: JSON.stringify({ ...b, tanggal_jatuh_tempo: e.target.value }),
                           });
+                          invalidateAdminCache('/api/admin/billing');
                           showToast('Tanggal jatuh tempo diperbarui.', 'success');
-                          loadData();
+                          void loadData(true);
                         }}
                         className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-transparent text-xs"
                       />
@@ -308,7 +335,9 @@ export function AdminBillingEmailSection({
                             method: 'POST',
                             body: JSON.stringify({ ...b, status_tagihan: e.target.value }),
                           });
-                          loadData();
+                          invalidateAdminCache('/api/admin/billing');
+                          invalidateAdminCache('/api/admin/stats');
+                          void loadData(true);
                         }}
                         className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold"
                       >
@@ -324,8 +353,10 @@ export function AdminBillingEmailSection({
                       <button
                         onClick={async () => {
                           await apiRequest(`/api/admin/billing/${b.billing_id}/remind`, { method: 'POST' });
+                          invalidateAdminCache('/api/admin/billing');
+                          invalidateAdminCache('/api/admin/email-logs');
                           showToast(`Pengingat email dikirim ke ${b.email}.`, 'success');
-                          loadData();
+                          void loadData(true);
                         }}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-700 text-white text-xs font-semibold"
                       >
@@ -347,8 +378,10 @@ export function AdminBillingEmailSection({
                             await apiRequest(`/api/admin/billing/${encodeURIComponent(b.billing_id)}`, {
                               method: 'DELETE',
                             });
+                            invalidateAdminCache('/api/admin/billing');
+                            invalidateAdminCache('/api/admin/stats');
                             showToast(`Tagihan ${b.billing_id} dihapus.`, 'success');
-                            loadData();
+                            void loadData(true);
                           } catch (err) {
                             showToast(err instanceof Error ? err.message : 'Gagal menghapus tagihan', 'error');
                           }
@@ -417,7 +450,10 @@ export function AdminBillingEmailSection({
                   `Scheduler selesai: ${res.checkedBills} tagihan diperiksa, ${res.sentCount} email dipicu, ${res.overdueMarked} ditandai terlambat.`,
                   'success'
                 );
-                loadData();
+                invalidateAdminCache('/api/admin/billing');
+                invalidateAdminCache('/api/admin/email-logs');
+                invalidateAdminCache('/api/admin/stats');
+                void loadData(true);
               }}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-700 text-white text-xs font-semibold"
             >
@@ -632,8 +668,10 @@ export function AdminBillingEmailSection({
                   if (!ok) return;
                   try {
                     await apiRequest('/api/admin/email-logs', { method: 'DELETE' });
+                    invalidateAdminCache('/api/admin/email-logs');
+                    invalidateAdminCache('/api/admin/stats');
                     showToast('Seluruh riwayat email dibersihkan.', 'success');
-                    loadData();
+                    void loadData(true);
                   } catch (err) {
                     showToast(err instanceof Error ? err.message : 'Gagal membersihkan riwayat email', 'error');
                   }
@@ -653,7 +691,7 @@ export function AdminBillingEmailSection({
               Unduh Excel (.xlsx)
             </button>
             <button
-              onClick={loadData}
+              onClick={() => void loadData(true)}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
             >
               <RefreshCw className="w-3.5 h-3.5" />
@@ -708,8 +746,10 @@ export function AdminBillingEmailSection({
                             await apiRequest(`/api/admin/email-logs/${encodeURIComponent(l.email_id)}`, {
                               method: 'DELETE',
                             });
+                            invalidateAdminCache('/api/admin/email-logs');
+                            invalidateAdminCache('/api/admin/stats');
                             showToast('Riwayat email dihapus.', 'success');
-                            loadData();
+                            void loadData(true);
                           } catch (err) {
                             showToast(err instanceof Error ? err.message : 'Gagal menghapus riwayat email', 'error');
                           }
@@ -742,8 +782,9 @@ export function AdminBillingEmailSection({
                           `/api/admin/email-queue/${q.queue_id}/retry`,
                           { method: 'POST' }
                         );
+                        invalidateAdminCache('/api/admin/email-logs');
                         showToast(res.ok ? 'Email berhasil dikirim ulang!' : res.error || 'Gagal', res.ok ? 'success' : 'error');
-                        loadData();
+                        void loadData(true);
                       }}
                       className="px-3 py-1 rounded bg-blue-700 text-white font-semibold"
                     >
@@ -764,8 +805,9 @@ export function AdminBillingEmailSection({
                           await apiRequest(`/api/admin/email-queue/${encodeURIComponent(q.queue_id)}`, {
                             method: 'DELETE',
                           });
+                          invalidateAdminCache('/api/admin/email-logs');
                           showToast('Antrean email dihapus.', 'success');
-                          loadData();
+                          void loadData(true);
                         } catch (err) {
                           showToast(err instanceof Error ? err.message : 'Gagal menghapus antrean email', 'error');
                         }
@@ -901,7 +943,7 @@ export function AdminBillingEmailSection({
                 className="w-12 h-12 object-contain rounded-lg"
               />
             </div>
-            <div className="text-sm font-extrabold tracking-wide mt-2">JALENKU INDONESIA</div>
+            <div className="text-sm font-black tracking-wide mt-2"><strong>JALENKU INDONESIA</strong></div>
             <div className="text-xs text-blue-100 mt-0.5">Pusat Produk Digital Terpercaya</div>
           </div>
         </div>

@@ -91,7 +91,8 @@ function sendBillingReminder(bill, rule, cfg, todayWib, overrideSpreadsheetId) {
     recipientType: 'CUSTOMER',
     emailType: 'BILLING_REMINDER',
     relatedId: bill.billing_id,
-    subject: '[JALENKU INDONESIA] Pengingat (' + rule.label + '): ' + bill.nama_tagihan,
+    recipientName: bill.nama_pelanggan,
+    subject: '𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pengingat (' + rule.label + '): ' + bill.nama_tagihan,
     htmlBody: html,
     scheduledDate: todayWib,
     uniqueKey: uniqueKey,
@@ -128,7 +129,8 @@ function sendOverdueReminder(bill, rule, cfg, todayWib, overrideSpreadsheetId) {
     recipientType: 'CUSTOMER',
     emailType: 'BILLING_OVERDUE',
     relatedId: bill.billing_id,
-    subject: '[JALENKU INDONESIA] Tagihan TERLAMBAT (' + rule.label + '): ' + bill.billing_id,
+    recipientName: bill.nama_pelanggan,
+    subject: '𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Tagihan TERLAMBAT (' + rule.label + '): ' + bill.billing_id,
     htmlBody: html,
     scheduledDate: todayWib,
     uniqueKey: uniqueKey,
@@ -153,8 +155,8 @@ function sendAdminBillingEventNotification(bill, rule, cfg, isOverdue, todayWib,
     emailType: isOverdue ? 'BILLING_OVERDUE' : 'BILLING_UPCOMING',
     relatedId: bill.billing_id,
     subject: isOverdue
-      ? '[ADMIN JALENKU] Tagihan Terlambat (' + rule.label + '): ' + bill.billing_id
-      : '[ADMIN JALENKU] Pengingat Tagihan (' + rule.label + '): ' + bill.billing_id,
+      ? 'Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Tagihan Terlambat (' + rule.label + '): ' + bill.billing_id
+      : 'Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pengingat Tagihan (' + rule.label + '): ' + bill.billing_id,
     title: isOverdue ? 'Tagihan Pelanggan Melewati Jatuh Tempo' : 'Tagihan Pelanggan Mendekati Jatuh Tempo',
     recipientName: 'Admin JALENKU',
     bodyLines: [
@@ -212,27 +214,31 @@ function processScheduledReminders(overrideSpreadsheetId) {
         ? sendOverdueReminder(bill, rule, cfg, nowWib.dateStr, overrideSpreadsheetId)
         : sendBillingReminder(bill, rule, cfg, nowWib.dateStr, overrideSpreadsheetId);
 
-      if (res && res.ok && !res.skipped) {
-        sent++;
-        try {
-          var ss = getDatabaseSpreadsheet(overrideSpreadsheetId);
-          var rSheet = ss.getSheetByName('Billing_Reminders');
-          if (rSheet) {
-            rSheet.appendRow([
-              'RMD-' + new Date().getTime().toString(36).toUpperCase(),
-              bill.billing_id,
-              bill.user_id,
-              -Number(rule.offsetDays),
-              nowWib.dateStr,
-              String(rule.hour) + ':' + String(rule.minute),
-              'SENT',
-              res.emailId || '',
-              'REMINDER:' + bill.billing_id + ':' + rule.label + ':' + bill.tanggal_jatuh_tempo
-            ]);
-          }
-        } catch (e) {}
+      if (res && res.ok) {
+        if (!res.skipped) {
+          sent++;
+          try {
+            var ss = getDatabaseSpreadsheet(overrideSpreadsheetId);
+            var rSheet = ss.getSheetByName('Billing_Reminders');
+            if (rSheet) {
+              rSheet.appendRow([
+                'RMD-' + new Date().getTime().toString(36).toUpperCase(),
+                bill.billing_id,
+                bill.user_id,
+                -Number(rule.offsetDays),
+                nowWib.dateStr,
+                String(rule.hour) + ':' + String(rule.minute),
+                'SENT',
+                res.emailId || '',
+                'REMINDER:' + bill.billing_id + ':' + rule.label + ':' + bill.tanggal_jatuh_tempo
+              ]);
+            }
+          } catch (e) {}
+        }
 
-        sendAdminBillingEventNotification(bill, rule, cfg, isOverdue, nowWib.dateStr, overrideSpreadsheetId);
+        if (!res.skipped || res.reason === 'CUSTOMER_RECIPIENT_MATCHES_ADMIN') {
+          sendAdminBillingEventNotification(bill, rule, cfg, isOverdue, nowWib.dateStr, overrideSpreadsheetId);
+        }
       }
     }
   }

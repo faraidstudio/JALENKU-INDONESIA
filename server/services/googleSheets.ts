@@ -23,6 +23,7 @@ import type {
   PaymentRecord,
   PointRecord,
   ProductRecord,
+  PushSubscriptionRecord,
   SettingRecord,
   SubscriptionRecord,
   UserRecord,
@@ -99,6 +100,10 @@ export const SHEETS_SCHEMA: Record<string, string[]> = {
     'scheduled_time', 'status', 'email_log_id', 'unique_key',
   ],
   Email_Settings: ['setting_key', 'setting_value', 'description'],
+  Push_Subscriptions: [
+    'sub_id', 'user_id', 'role', 'endpoint', 'p256dh', 'auth',
+    'device_label', 'status', 'created_at', 'updated_at',
+  ],
 };
 
 export const DEFAULT_EMAIL_CONFIG: EmailConfigPayload = {
@@ -457,6 +462,9 @@ const INITIAL_SETTINGS: SettingRecord[] = [
   { setting_key: 'email_admin', setting_value: 'admin@jalenku.id', deskripsi: 'Email Admin Utama' },
   { setting_key: 'announcement', setting_value: 'Selamat datang di JALENKU INDONESIA! Belanja produk digital favoritmu dengan harga terjangkau, proses terverifikasi, dan konfirmasi admin cepat.', deskripsi: 'Pengumuman toko' },
   { setting_key: 'maintenance_mode', setting_value: 'false', deskripsi: 'Mode pemeliharaan' },
+  { setting_key: 'store_status', setting_value: 'BUKA', deskripsi: 'Status operasional toko (BUKA/SIBUK/TUTUP/MAINTENANCE)' },
+  { setting_key: 'store_status_note', setting_value: 'Toko buka normal. Pesanan diproses otomatis & manual dengan cepat.', deskripsi: 'Pesan singkat status operasional toko' },
+  { setting_key: 'store_status_updated_at', setting_value: '', deskripsi: 'Waktu terakhir pembaruan status toko' },
   { setting_key: 'primary_color', setting_value: '#033EDD', deskripsi: 'Warna utama tema' },
   { setting_key: 'point_rate_percent', setting_value: '1', deskripsi: 'Persentase poin setiap transaksi berhasil (%)' },
   { setting_key: 'point_fixed_bonus', setting_value: '0', deskripsi: 'Bonus poin tetap per transaksi' },
@@ -488,6 +496,7 @@ export interface MemoryDatabase {
   Email_Queue: EmailQueueRecord[];
   Billing_Reminders: BillingReminderRecord[];
   Email_Settings: EmailSettingRecord[];
+  Push_Subscriptions: PushSubscriptionRecord[];
   _adminPasswordHash?: string;
 }
 
@@ -517,6 +526,7 @@ const memoryDb: MemoryDatabase = {
       description: 'Konfigurasi utama email otomatis dan jadwal pengingat tagihan H-/H+',
     },
   ],
+  Push_Subscriptions: [],
 };
 
 // Seed product metadata JSON in INITIAL_SETTINGS
@@ -598,19 +608,74 @@ function getSheetsClient(): sheets_v4.Sheets {
   return cachedServiceAccountSheetsClient;
 }
 
-// TTL cache for Sheets reads (60 seconds — explicitly invalidated on every write), keyed by spreadsheetId:sheetName
+// TTL cache for Sheets reads (180 seconds — kept fresh via write-through updates on every write)
 const sheetCache = new Map<string, { data: unknown[]; expiresAt: number }>();
 const inFlightSheetReads = new Map<string, Promise<unknown[]>>();
 const initializedSpreadsheets = new Set<string>();
 let enrichedProductsCache: { spreadsheetId: string; data: ProductRecord[]; expiresAt: number } | null = null;
 let gasBatchUnsupportedUntil = 0;
+let gasBatchAppendUnsupportedUntil = 0;
 let gasUpsertUnsupportedUntil = 0;
-const CACHE_TTL_MS = 60_000;
+const CACHE_TTL_MS = 180_000;
 
 const PRODUCT_ENRICHMENT_DEPS = new Set(['Products', 'Settings', 'Digital_Stock', 'Orders', 'Order_Items']);
 
 function getSheetCacheKey(spreadsheetId: string, sheetName: string): string {
   return `${spreadsheetId || 'memory'}:${sheetName}`;
+}
+
+function invalidateEnrichedProductsIfDep(sheetName: string): void {
+  if (PRODUCT_ENRICHMENT_DEPS.has(sheetName)) {
+    enrichedProductsCache = null;
+  }
+}
+
+function writeThroughReplace<T extends object>(
+  spreadsheetId: string,
+  sheetName: string,
+  records: T[]
+): void {
+  const key = getSheetCacheKey(spreadsheetId, sheetName);
+  sheetCache.set(key, {
+    data: structuredClone(records),
+    expiresAt: Date.now() + CACHE_TTL_MS,
+  });
+  invalidateEnrichedProductsIfDep(sheetName);
+}
+
+function writeThroughAppend<T extends object>(
+  spreadsheetId: string,
+  sheetName: string,
+  added: T[]
+): void {
+  const key = getSheetCacheKey(spreadsheetId, sheetName);
+  const existing = sheetCache.get(key);
+  if (existing) {
+    existing.data.push(...structuredClone(added));
+    existing.expiresAt = Date.now() + CACHE_TTL_MS;
+  }
+  invalidateEnrichedProductsIfDep(sheetName);
+}
+
+function writeThroughUpsert<T extends object>(
+  spreadsheetId: string,
+  sheetName: string,
+  idKey: keyof T & string,
+  record: T
+): void {
+  const key = getSheetCacheKey(spreadsheetId, sheetName);
+  const existing = sheetCache.get(key);
+  if (existing) {
+    const list = existing.data as T[];
+    const idx = list.findIndex((r) => String(r[idKey]) === String(record[idKey]));
+    if (idx >= 0) {
+      list[idx] = structuredClone(record);
+    } else {
+      list.push(structuredClone(record));
+    }
+    existing.expiresAt = Date.now() + CACHE_TTL_MS;
+  }
+  invalidateEnrichedProductsIfDep(sheetName);
 }
 
 export function invalidateSheetCache(sheetName?: string): void {
@@ -621,9 +686,7 @@ export function invalidateSheetCache(sheetName?: string): void {
         sheetCache.delete(key);
       }
     }
-    if (PRODUCT_ENRICHMENT_DEPS.has(sheetName)) {
-      enrichedProductsCache = null;
-    }
+    invalidateEnrichedProductsIfDep(sheetName);
   } else {
     sheetCache.clear();
     initializedSpreadsheets.clear();
@@ -930,25 +993,59 @@ export async function appendSheetRow<T extends object>(
   sheetName: keyof MemoryDatabase & string,
   record: T
 ): Promise<T> {
+  await appendSheetRows(sheetName, [record]);
+  return record;
+}
+
+export async function appendSheetRows<T extends object>(
+  sheetName: keyof MemoryDatabase & string,
+  records: T[]
+): Promise<T[]> {
+  if (records.length === 0) return records;
+
   if (!isSheetsConfigured()) {
-    (memoryDb[sheetName] as unknown as T[]).push(structuredClone(record));
-    return record;
+    (memoryDb[sheetName] as unknown as T[]).push(...structuredClone(records));
+    invalidateEnrichedProductsIfDep(sheetName);
+    return records;
   }
 
   const spreadsheetId = getActiveSpreadsheetId();
   const headers = SHEETS_SCHEMA[sheetName];
-  const row = serializeRow(headers, record as Record<string, unknown>);
+  const serializedRows = records.map((rec) => serializeRow(headers, rec as Record<string, unknown>));
 
   if (shouldUseGasSheetsBridge()) {
-    await callGasWebApp('appendRow', {
-      spreadsheetId,
-      sheetName,
-      headers,
-      row,
-    });
-    (memoryDb[sheetName] as unknown as T[]).push(structuredClone(record));
-    invalidateSheetCache(sheetName);
-    return record;
+    if (records.length > 1 && Date.now() >= gasBatchAppendUnsupportedUntil) {
+      try {
+        await callGasWebApp('appendRowsBatch', {
+          spreadsheetId,
+          sheetName,
+          headers,
+          rows: serializedRows,
+        });
+        (memoryDb[sheetName] as unknown as T[]).push(...structuredClone(records));
+        writeThroughAppend(spreadsheetId, sheetName, records);
+        return records;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (msg.includes('unknown action')) {
+          gasBatchAppendUnsupportedUntil = Date.now() + 5 * 60_000;
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    for (const row of serializedRows) {
+      await callGasWebApp('appendRow', {
+        spreadsheetId,
+        sheetName,
+        headers,
+        row,
+      });
+    }
+    (memoryDb[sheetName] as unknown as T[]).push(...structuredClone(records));
+    writeThroughAppend(spreadsheetId, sheetName, records);
+    return records;
   }
 
   const client = getSheetsClient();
@@ -957,7 +1054,7 @@ export async function appendSheetRow<T extends object>(
       spreadsheetId,
       range: `${sheetName}!A1`,
       valueInputOption: 'RAW',
-      requestBody: { values: [row] },
+      requestBody: { values: serializedRows },
     });
   } catch (err) {
     if (isMissingSheetRangeError(err)) {
@@ -966,16 +1063,16 @@ export async function appendSheetRow<T extends object>(
         spreadsheetId,
         range: `${sheetName}!A1`,
         valueInputOption: 'RAW',
-        requestBody: { values: [row] },
+        requestBody: { values: serializedRows },
       });
     } else {
       throw err;
     }
   }
 
-  (memoryDb[sheetName] as unknown as T[]).push(structuredClone(record));
-  invalidateSheetCache(sheetName);
-  return record;
+  (memoryDb[sheetName] as unknown as T[]).push(...structuredClone(records));
+  writeThroughAppend(spreadsheetId, sheetName, records);
+  return records;
 }
 
 export async function writeAllSheetRows<T extends object>(
@@ -984,6 +1081,7 @@ export async function writeAllSheetRows<T extends object>(
 ): Promise<void> {
   if (!isSheetsConfigured()) {
     (memoryDb[sheetName] as unknown as T[]) = structuredClone(records);
+    invalidateEnrichedProductsIfDep(sheetName);
     return;
   }
 
@@ -1001,7 +1099,7 @@ export async function writeAllSheetRows<T extends object>(
       values,
     });
     (memoryDb[sheetName] as unknown as T[]) = structuredClone(records);
-    invalidateSheetCache(sheetName);
+    writeThroughReplace(spreadsheetId, sheetName, records);
     return;
   }
 
@@ -1032,7 +1130,7 @@ export async function writeAllSheetRows<T extends object>(
   }
 
   (memoryDb[sheetName] as unknown as T[]) = structuredClone(records);
-  invalidateSheetCache(sheetName);
+  writeThroughReplace(spreadsheetId, sheetName, records);
 }
 
 export async function upsertSheetRow<T extends object>(
@@ -1058,7 +1156,7 @@ export async function upsertSheetRow<T extends object>(
         const idx = memList.findIndex((r) => String(r[idKey]) === String(record[idKey]));
         if (idx >= 0) memList[idx] = structuredClone(record);
         else memList.push(structuredClone(record));
-        invalidateSheetCache(sheetName);
+        writeThroughUpsert(spreadsheetId, sheetName, idKey, record);
         return record;
       } catch (err) {
         const msg = err instanceof Error ? err.message.toLowerCase() : '';
@@ -1321,6 +1419,7 @@ export async function createStoreSpreadsheet(options?: {
     'Email_Logs',
     'Email_Queue',
     'Billing_Reminders',
+    'Push_Subscriptions',
   ];
   const extraBatchData: sheets_v4.Schema$ValueRange[] = [];
   for (const name of extraSheets) {

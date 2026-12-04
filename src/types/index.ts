@@ -1,5 +1,6 @@
 export type UserRole = 'customer' | 'admin';
 export type AccountStatus = 'AKTIF' | 'NONAKTIF' | 'DIBEKUKAN';
+export type StoreStatus = 'BUKA' | 'TUTUP' | 'MAINTENANCE' | 'SIBUK';
 
 export interface UserRecord {
   user_id: string;
@@ -220,6 +221,19 @@ export interface NotificationRecord {
   tanggal: string;
 }
 
+export interface PushSubscriptionRecord {
+  sub_id: string;
+  user_id: string;
+  role: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  device_label: string;
+  status: 'AKTIF' | 'NONAKTIF' | 'KEDALUWARSA';
+  created_at: string;
+  updated_at: string;
+}
+
 export type BillingStatus =
   | 'DRAFT'
   | 'BELUM DIBAYAR'
@@ -359,6 +373,10 @@ export interface PublicAppConfig {
   announcement: string;
   operationalHours?: string;
   maintenanceMode: boolean;
+  storeStatus: StoreStatus;
+  storeStatusNote: string;
+  storeStatusUpdatedAt?: string;
+  vapidPublicKey?: string;
   primaryColor: string;
   pointValueRupiah: number;
   firebaseWeb: {

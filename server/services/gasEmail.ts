@@ -276,6 +276,33 @@ function resolveEmailLogoUrl(rawUrl?: string): string {
   return resolveEmailLogoPayload(rawUrl).resolvedUrl;
 }
 
+export const BOLD_BRAND_SUBJECT = '𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔';
+
+export function formatEmailSubject(rawSubject: string): string {
+  let clean = String(rawSubject || '').trim();
+  clean = clean
+    .replace(/^\s*\[JALENKU INDONESIA\]\s*/i, `${BOLD_BRAND_SUBJECT} — `)
+    .replace(/^\s*\[ADMIN JALENKU\]\s*/i, `Admin ${BOLD_BRAND_SUBJECT} — `)
+    .replace(/^\s*\[KONFIRMASI ADMIN\]\s*/i, `Konfirmasi Admin ${BOLD_BRAND_SUBJECT} — `)
+    .replace(/^\s*\[TEST\]\s*/i, '')
+    .replace(/[\[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  clean = clean
+    .replace(/ADMIN JALENKU(?:\s+INDONESIA)?/gi, `Admin ${BOLD_BRAND_SUBJECT}`)
+    .replace(/JALENKU INDONESIA/gi, BOLD_BRAND_SUBJECT);
+
+  return clean || BOLD_BRAND_SUBJECT;
+}
+
+function highlightBrandHtml(escapedText: string, colorHex = '#0F172A'): string {
+  return escapedText.replace(
+    /JALENKU INDONESIA/gi,
+    `<strong style="font-weight:800;color:${colorHex};">JALENKU INDONESIA</strong>`
+  );
+}
+
 export function renderEmailHtml(params: {
   title: string;
   recipientName: string;
@@ -311,18 +338,18 @@ export function renderEmailHtml(params: {
   <div style="max-width:600px;margin:0 auto;background:#FFFFFF;border-radius:12px;overflow:hidden;border:1px solid #E2E8F0;">
     <div style="background:${color};padding:24px 28px;text-align:center;color:#FFFFFF;">
       ${logoHtml}
-      <div style="font-size:15px;font-weight:800;letter-spacing:0.02em;color:#FFFFFF;margin-top:8px;">JALENKU INDONESIA</div>
+      <div style="font-size:16px;font-weight:900;letter-spacing:0.03em;color:#FFFFFF;margin-top:8px;"><strong style="font-weight:900;">JALENKU INDONESIA</strong></div>
       <div style="font-size:12px;color:#DBEAFE;margin-top:3px;">Pusat Produk Digital Terpercaya</div>
     </div>
     <div style="padding:28px;">
-      <h2 style="margin:0 0 12px;font-size:20px;color:#0F172A;">${escapeHtml(params.title)}</h2>
+      <h2 style="margin:0 0 12px;font-size:20px;color:#0F172A;">${highlightBrandHtml(escapeHtml(params.title))}</h2>
       <p style="margin:0 0 16px;font-size:14px;color:#334155;">Halo ${escapeHtml(params.recipientName)},</p>
-      ${params.bodyLines.map((l) => `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#334155;">${escapeHtml(l)}</p>`).join('')}
+      ${params.bodyLines.map((l) => `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#334155;">${highlightBrandHtml(escapeHtml(l), '#0F172A')}</p>`).join('')}
       ${rowsHtml ? `<table style="width:100%;border-collapse:collapse;margin:18px 0;">${rowsHtml}</table>` : ''}
       ${ctaHtml}
     </div>
     <div style="background:#F8FAFC;padding:18px 28px;border-top:1px solid #E2E8F0;font-size:12px;color:#64748B;">
-      ${escapeHtml(params.footerText || 'JALENKU INDONESIA — Pusat Pembelian Produk Digital Murah, Mudah, Cepat, dan Terpercaya.')}
+      ${highlightBrandHtml(escapeHtml(params.footerText || 'JALENKU INDONESIA — Pusat Pembelian Produk Digital Murah, Mudah, Cepat, dan Terpercaya.'), '#334155')}
     </div>
   </div>
 </body>
@@ -335,6 +362,44 @@ function escapeHtml(str: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function isValidEmailAddress(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
+function resolveAdminInbox(
+  emailConfig: { adminEmail?: string },
+  settings: Record<string, string>
+): { resolvedAdminEmail: string; adminInboxSet: Set<string> } {
+  const PLACEHOLDER = 'admin@jalenku.id';
+  const cfgAdmin = String(emailConfig.adminEmail || '').trim();
+  const settingAdmin = String(settings.email_admin || '').trim();
+
+  let resolvedAdminEmail = '';
+  if (isValidEmailAddress(cfgAdmin) && cfgAdmin.toLowerCase() !== PLACEHOLDER) {
+    resolvedAdminEmail = cfgAdmin;
+  } else if (isValidEmailAddress(settingAdmin) && settingAdmin.toLowerCase() !== PLACEHOLDER) {
+    resolvedAdminEmail = settingAdmin;
+  } else if (isValidEmailAddress(cfgAdmin)) {
+    resolvedAdminEmail = cfgAdmin;
+  } else if (isValidEmailAddress(settingAdmin)) {
+    resolvedAdminEmail = settingAdmin;
+  }
+
+  const adminInboxSet = new Set<string>();
+  const hasRealAdmin =
+    (isValidEmailAddress(cfgAdmin) && cfgAdmin.toLowerCase() !== PLACEHOLDER) ||
+    (isValidEmailAddress(settingAdmin) && settingAdmin.toLowerCase() !== PLACEHOLDER);
+
+  for (const candidate of [resolvedAdminEmail, cfgAdmin, settingAdmin]) {
+    const clean = candidate.trim().toLowerCase();
+    if (!clean || !isValidEmailAddress(clean)) continue;
+    if (hasRealAdmin && clean === PLACEHOLDER) continue;
+    adminInboxSet.add(clean);
+  }
+
+  return { resolvedAdminEmail, adminInboxSet };
 }
 
 export async function dispatchEmail(params: {
@@ -353,16 +418,86 @@ export async function dispatchEmail(params: {
   scheduledDate?: string;
   forceResend?: boolean;
 }): Promise<{ ok: boolean; status: EmailLogRecord['status']; emailId: string; error?: string }> {
-  const [config, gasCfg] = await Promise.all([getEmailConfig(), getGasRuntimeConfig()]);
+  const [config, gasCfg, settings] = await Promise.all([
+    getEmailConfig(),
+    getGasRuntimeConfig(),
+    getSettingsMap().catch(() => ({} as Record<string, string>)),
+  ]);
 
   if (!config.autoEmailEnabled && !params.forceResend) {
     return { ok: false, status: 'SKIPPED_DUPLICATE', emailId: '', error: 'Email otomatis dinonaktifkan' };
   }
-  if (params.recipientType === 'CUSTOMER' && !config.customerEmailEnabled && !params.forceResend) {
-    return { ok: false, status: 'SKIPPED_DUPLICATE', emailId: '', error: 'Email pelanggan dinonaktifkan' };
+  if (params.recipientType === 'CUSTOMER') {
+    if (!config.customerEmailEnabled && !params.forceResend) {
+      return { ok: false, status: 'SKIPPED_DUPLICATE', emailId: '', error: 'Email pelanggan dinonaktifkan' };
+    }
+    if (
+      !params.forceResend &&
+      Array.isArray(config.enabledCustomerTypes) &&
+      config.enabledCustomerTypes.length > 0 &&
+      !config.enabledCustomerTypes.includes(params.emailType)
+    ) {
+      return {
+        ok: false,
+        status: 'SKIPPED_DUPLICATE',
+        emailId: '',
+        error: `Jenis email pelanggan ${params.emailType} dinonaktifkan`,
+      };
+    }
   }
-  if (params.recipientType === 'ADMIN' && !config.adminEmailEnabled && !params.forceResend) {
-    return { ok: false, status: 'SKIPPED_DUPLICATE', emailId: '', error: 'Email admin dinonaktifkan' };
+  if (params.recipientType === 'ADMIN') {
+    if (!config.adminEmailEnabled && !params.forceResend) {
+      return { ok: false, status: 'SKIPPED_DUPLICATE', emailId: '', error: 'Email admin dinonaktifkan' };
+    }
+    if (
+      !params.forceResend &&
+      Array.isArray(config.enabledAdminTypes) &&
+      config.enabledAdminTypes.length > 0 &&
+      !config.enabledAdminTypes.includes(params.emailType)
+    ) {
+      return {
+        ok: false,
+        status: 'SKIPPED_DUPLICATE',
+        emailId: '',
+        error: `Jenis email admin ${params.emailType} dinonaktifkan`,
+      };
+    }
+  }
+
+  const { resolvedAdminEmail, adminInboxSet } = resolveAdminInbox(config, settings);
+  let targetRecipient = String(params.recipient || '').trim();
+
+  if (params.recipientType === 'ADMIN') {
+    targetRecipient = resolvedAdminEmail || targetRecipient;
+    if (!isValidEmailAddress(targetRecipient)) {
+      return {
+        ok: false,
+        status: 'FAILED',
+        emailId: '',
+        error: 'Alamat email admin tidak valid atau belum dikonfigurasi.',
+      };
+    }
+  } else {
+    if (!isValidEmailAddress(targetRecipient)) {
+      return {
+        ok: false,
+        status: 'FAILED',
+        emailId: '',
+        error: 'Alamat email pelanggan tidak valid.',
+      };
+    }
+    if (
+      params.emailType !== 'TEST_EMAIL' &&
+      params.emailType !== 'ADMIN_MESSAGE' &&
+      adminInboxSet.has(targetRecipient.toLowerCase())
+    ) {
+      return {
+        ok: true,
+        status: 'SKIPPED_DUPLICATE',
+        emailId: '',
+        error: 'Email pelanggan dilewati karena alamat penerima sama dengan email Admin.',
+      };
+    }
   }
 
   if (!params.forceResend) {
@@ -376,8 +511,11 @@ export async function dispatchEmail(params: {
   }
 
   const logoPayload = resolveEmailLogoPayload(config.emailLogoUrl);
-  const customTpl = config.customTemplates?.[params.emailType];
-  const finalSubject = customTpl?.subject || params.subject;
+  const customTpl =
+    params.recipientType === 'ADMIN'
+      ? config.customTemplates?.[`ADMIN_${params.emailType}`]
+      : config.customTemplates?.[params.emailType];
+  const finalSubject = formatEmailSubject(customTpl?.subject || params.subject);
   const htmlBody = customTpl?.bodyHtml
     ? customTpl.bodyHtml
         .replace(/\{\{nama\}\}/g, escapeHtml(params.recipientName))
@@ -402,7 +540,7 @@ export async function dispatchEmail(params: {
   if (!gasCfg.configured) {
     const previewLog: EmailLogRecord = {
       email_id: emailId,
-      recipient: params.recipient,
+      recipient: targetRecipient,
       recipient_type: params.recipientType,
       email_type: params.emailType,
       related_id: params.relatedId,
@@ -416,7 +554,7 @@ export async function dispatchEmail(params: {
     await appendSheetRow<EmailLogRecord>('Email_Logs', previewLog);
     await appendSheetRow<EmailQueueRecord>('Email_Queue', {
       queue_id: generateId('QUE'),
-      recipient: params.recipient,
+      recipient: targetRecipient,
       recipient_type: params.recipientType,
       email_type: params.emailType,
       related_id: params.relatedId,
@@ -437,7 +575,7 @@ export async function dispatchEmail(params: {
       {
         spreadsheetId: getActiveSpreadsheetId() || '',
         appUrl: getAppBaseUrl(),
-        recipient: params.recipient,
+        recipient: targetRecipient,
         recipientType: params.recipientType,
         emailType: params.emailType,
         relatedId: params.relatedId,
@@ -463,7 +601,7 @@ export async function dispatchEmail(params: {
 
     await appendSheetRow<EmailLogRecord>('Email_Logs', {
       email_id: emailId,
-      recipient: params.recipient,
+      recipient: targetRecipient,
       recipient_type: params.recipientType,
       email_type: params.emailType,
       related_id: params.relatedId,
@@ -479,7 +617,7 @@ export async function dispatchEmail(params: {
     const errMsg = err instanceof Error ? err.message : 'Gagal mengirim ke GAS';
     await appendSheetRow<EmailLogRecord>('Email_Logs', {
       email_id: emailId,
-      recipient: params.recipient,
+      recipient: targetRecipient,
       recipient_type: params.recipientType,
       email_type: params.emailType,
       related_id: params.relatedId,
@@ -492,7 +630,7 @@ export async function dispatchEmail(params: {
     });
     await appendSheetRow<EmailQueueRecord>('Email_Queue', {
       queue_id: generateId('QUE'),
-      recipient: params.recipient,
+      recipient: targetRecipient,
       recipient_type: params.recipientType,
       email_type: params.emailType,
       related_id: params.relatedId,
@@ -548,7 +686,7 @@ export async function retryEmailQueueItem(queueId: string): Promise<{ ok: boolea
         recipientType: item.recipient_type,
         emailType: item.email_type,
         relatedId: item.related_id,
-        subject: item.subject,
+        subject: formatEmailSubject(item.subject),
         htmlBody,
         emailLogoUrl: config.emailLogoUrl || logoPayload.resolvedUrl,
         logoBase64: logoPayload.logoBase64,

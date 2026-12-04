@@ -9,6 +9,7 @@ import {
 import { dispatchEmail } from './gasEmail.js';
 import { getAppBaseUrl } from './workspaceContext.js';
 import { createNotification } from './notifications.js';
+import { sendAdminPushNotification, sendUserPushNotification } from './webPush.js';
 import { activateOrRenewSubscriptionForOrder } from './subscriptions.js';
 import type {
   BillingRecord,
@@ -534,7 +535,7 @@ export async function processMidtransNotification(payload: {
             recipientType: 'CUSTOMER',
             emailType: 'BILLING_PAID',
             relatedId: bill.billing_id,
-            subject: `[JALENKU INDONESIA] Tagihan Lunas ${bill.billing_id}`,
+            subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Tagihan Lunas ${bill.billing_id}`,
             title: 'Konfirmasi Pembayaran Tagihan Lunas',
             recipientName: bill.nama_pelanggan,
             bodyLines: [`Terima kasih, tagihan ${bill.nama_tagihan} (${bill.billing_id}) telah kami terima dan berstatus LUNAS.`],
@@ -545,19 +546,27 @@ export async function processMidtransNotification(payload: {
             ],
             uniqueKey: `BILL_PAID:${bill.billing_id}`,
           });
-          if (emailConfig.adminBillingEvents.onPaid && emailConfig.adminEmail) {
+            if (emailConfig.adminBillingEvents.onPaid && emailConfig.adminEmail) {
             await dispatchEmail({
               recipient: emailConfig.adminEmail,
               recipientType: 'ADMIN',
               emailType: 'BILLING_PAID',
               relatedId: bill.billing_id,
-              subject: `[ADMIN JALENKU] Tagihan Lunas ${bill.billing_id}`,
+              subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Tagihan Lunas ${bill.billing_id}`,
               title: 'Tagihan Telah Dibayar',
               recipientName: 'Admin JALENKU',
               bodyLines: [`Tagihan ${bill.billing_id} atas nama ${bill.nama_pelanggan} telah dibayar.`],
               uniqueKey: `ADMIN_BILL_PAID:${bill.billing_id}`,
             });
           }
+          void sendUserPushNotification({
+            userId: bill.user_id,
+            title: `Tagihan ${bill.billing_id} Lunas`,
+            body: `Pembayaran untuk ${bill.nama_tagihan} senilai Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')} telah diterima.`,
+            url: '/dashboard?tab=billing',
+            tag: `bill-paid-${bill.billing_id}`,
+            statusType: 'BILLING_PAID',
+          });
         }
       }
 
@@ -646,7 +655,7 @@ export async function processMidtransNotification(payload: {
         recipientType: 'CUSTOMER',
         emailType: 'PAYMENT_SUCCESS',
         relatedId: orderId,
-        subject: `[JALENKU INDONESIA] Pembayaran Berhasil — ${orderId}`,
+        subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pembayaran Berhasil — ${orderId}`,
         title: 'Pembayaran Anda Berhasil Diterima',
         recipientName: order.nama_pelanggan,
         bodyLines: [
@@ -672,7 +681,7 @@ export async function processMidtransNotification(payload: {
           recipientType: 'ADMIN',
           emailType: 'MANUAL_ORDER_REQUIRED',
           relatedId: orderId,
-          subject: `[KONFIRMASI ADMIN] Pesanan Baru ${orderId}`,
+          subject: `Konfirmasi Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pesanan Baru ${orderId}`,
           title: 'Pesanan Baru Menunggu Konfirmasi Admin',
           recipientName: 'Admin JALENKU',
           bodyLines: [
@@ -683,6 +692,25 @@ export async function processMidtransNotification(payload: {
           uniqueKey: `ADMIN_PAY_SUCCESS:${orderId}`,
         });
       }
+
+      // Web Push status-bar notifications (Customer + Admin)
+      void Promise.all([
+        sendUserPushNotification({
+          userId: order.user_id,
+          title: `Pembayaran Berhasil — ${orderId}`,
+          body: `Pembayaran Rp ${Number(order.total_bayar || 0).toLocaleString('id-ID')} diterima. Pesanan menunggu konfirmasi Admin.`,
+          url: `/dashboard?tab=orders&order=${orderId}`,
+          tag: `order-${orderId}`,
+          statusType: 'PAYMENT_SUCCESS',
+        }),
+        sendAdminPushNotification({
+          title: `Pembayaran Masuk — ${orderId}`,
+          body: `${order.nama_pelanggan} membayar Rp ${Number(order.total_bayar || 0).toLocaleString('id-ID')}. Segera proses di Admin.`,
+          url: '/admin?tab=orders-pending',
+          tag: `admin-pay-${orderId}`,
+          statusType: 'MANUAL_ORDER_REQUIRED',
+        }),
+      ]);
 
       return {
         ok: true,
@@ -713,11 +741,32 @@ export async function processMidtransNotification(payload: {
         recipientType: 'CUSTOMER',
         emailType: 'PAYMENT_EXPIRED',
         relatedId: orderId,
-        subject: `[JALENKU INDONESIA] Pembayaran ${nextStatus} — ${orderId}`,
+        subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pembayaran ${nextStatus} — ${orderId}`,
         title: `Status Pembayaran: ${nextStatus}`,
         recipientName: order.nama_pelanggan,
         bodyLines: [`Pesanan ${orderId} berstatus ${nextStatus}. Anda dapat membuat pesanan baru kapan saja.`],
         uniqueKey: `PAY_${nextStatus}:${orderId}`,
+      });
+      if (emailConfig.adminEmail) {
+        await dispatchEmail({
+          recipient: emailConfig.adminEmail,
+          recipientType: 'ADMIN',
+          emailType: 'PAYMENT_FAILED',
+          relatedId: orderId,
+          subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pembayaran ${nextStatus}: ${orderId}`,
+          title: `Transaksi Pelanggan ${nextStatus}`,
+          recipientName: 'Admin JALENKU',
+          bodyLines: [`Pesanan ${orderId} oleh ${order.nama_pelanggan} (${order.email}) berstatus ${nextStatus}.`],
+          uniqueKey: `ADMIN_PAY_${nextStatus}:${orderId}`,
+        });
+      }
+      void sendUserPushNotification({
+        userId: order.user_id,
+        title: `Pembayaran ${nextStatus} — ${orderId}`,
+        body: `Transaksi ${orderId} berstatus ${nextStatus}. Anda dapat membuat pesanan baru kapan saja.`,
+        url: `/dashboard?tab=orders&order=${orderId}`,
+        tag: `order-${orderId}`,
+        statusType: 'PAYMENT_EXPIRED',
       });
       return { ok: true, orderStatus: nextStatus, message: `Transaksi ${nextStatus}` };
     }
@@ -754,6 +803,14 @@ export async function processMidtransNotification(payload: {
           }
         }
       }
+      void sendUserPushNotification({
+        userId: order.user_id,
+        title: `Transaksi ${orderId} Direfund`,
+        body: `Status pengembalian dana untuk pesanan ${orderId} telah diperbarui.`,
+        url: `/dashboard?tab=orders&order=${orderId}`,
+        tag: `order-${orderId}`,
+        statusType: 'ORDER_REFUNDED',
+      });
       return { ok: true, orderStatus: 'REFUND', message: 'Refund dicatat' };
     }
 
@@ -974,7 +1031,7 @@ export async function cancelOrRefundOrderViaMidtrans(params: {
         recipientType: 'CUSTOMER',
         emailType: 'ORDER_REFUNDED',
         relatedId: orderId,
-        subject: `[JALENKU INDONESIA] Pembatalan & Refund Otomatis — ${orderId}`,
+        subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pembatalan & Refund Otomatis — ${orderId}`,
         title: 'Transaksi Dibatalkan & Pengembalian Dana Diproses',
         recipientName: order.nama_pelanggan,
         bodyLines: [
@@ -995,6 +1052,15 @@ export async function cancelOrRefundOrderViaMidtrans(params: {
         ctaUrl: `${appUrl}/dashboard?tab=orders&order=${orderId}`,
         uniqueKey: `ORDER_REFUND:${orderId}:${refundKey}`,
         forceResend: true,
+      });
+
+      void sendUserPushNotification({
+        userId: order.user_id,
+        title: `Transaksi ${orderId} Dibatalkan & Direfund`,
+        body: `Dana sebesar Rp ${Number(order.total_bayar || 0).toLocaleString('id-ID')} sedang/telah direfund. Alasan: ${cleanReason}`,
+        url: `/dashboard?tab=orders&order=${orderId}`,
+        tag: `order-${orderId}`,
+        statusType: 'ORDER_REFUNDED',
       });
 
       return {
@@ -1062,7 +1128,7 @@ export async function cancelOrRefundOrderViaMidtrans(params: {
       recipientType: 'CUSTOMER',
       emailType: 'ORDER_CANCELLED',
       relatedId: orderId,
-      subject: `[JALENKU INDONESIA] Pesanan Dibatalkan — ${orderId}`,
+      subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pesanan Dibatalkan — ${orderId}`,
       title: 'Pesanan Anda Telah Dibatalkan',
       recipientName: order.nama_pelanggan,
       bodyLines: [
@@ -1078,6 +1144,15 @@ export async function cancelOrRefundOrderViaMidtrans(params: {
       ctaUrl: `${appUrl}/products`,
       uniqueKey: `ORDER_CANCEL:${orderId}:${Date.now()}`,
       forceResend: true,
+    });
+
+    void sendUserPushNotification({
+      userId: order.user_id,
+      title: `Pesanan ${orderId} Dibatalkan`,
+      body: `Pesanan ${orderId} telah dibatalkan oleh Admin. Alasan: ${cleanReason}`,
+      url: `/dashboard?tab=orders&order=${orderId}`,
+      tag: `order-${orderId}`,
+      statusType: 'ORDER_CANCELLED',
     });
 
     return {

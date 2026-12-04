@@ -1,0 +1,271 @@
+import React, { useEffect, useState } from 'react';
+import { Bell, BellOff, BellRing, Download, Share, Smartphone, WifiOff, X } from 'lucide-react';
+import { usePWAInstall } from '../hooks/usePWAInstall';
+import { usePushNotifications } from '../hooks/usePushNotifications';
+import { useToast } from '../contexts/ToastContext';
+
+export function PWAInstallButton({
+  compact = false,
+  className = '',
+}: {
+  compact?: boolean;
+  className?: string;
+}) {
+  const { shouldShowInstall, isIOS, install } = usePWAInstall();
+  const { showToast } = useToast();
+  const [showIOSGuide, setShowIOSGuide] = useState(false);
+
+  if (!shouldShowInstall) return null;
+
+  const handleClick = async () => {
+    const result = await install();
+    if (result === 'ios-manual') {
+      setShowIOSGuide(true);
+    } else if (result === 'accepted') {
+      showToast('Aplikasi JALENKU berhasil dipasang di perangkat Anda.', 'success');
+    }
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => void handleClick()}
+        title={isIOS ? 'Pasang ke Layar Utama (iPhone/iPad)' : 'Install Aplikasi JALENKU'}
+        aria-label="Pasang aplikasi JALENKU"
+        className={`inline-flex items-center gap-1.5 rounded-lg border border-blue-200 dark:border-blue-800/80 bg-blue-50/90 dark:bg-blue-950/60 text-[#033EDD] dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors whitespace-nowrap shrink-0 ${
+          compact ? 'px-2.5 py-1.5 text-xs font-semibold' : 'px-3.5 py-2 text-xs font-semibold'
+        } ${className}`}
+      >
+        <Download className="w-3.5 h-3.5 shrink-0" />
+        <span>{compact ? 'Install' : 'Pasang Aplikasi'}</span>
+      </button>
+
+      {showIOSGuide && (
+        <div
+          className="fixed inset-0 z-[120] bg-[#020B2B]/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowIOSGuide(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="animate-modal-in bg-white dark:bg-[#091536] border border-slate-200 dark:border-blue-800/60 rounded-2xl max-w-sm w-full p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950 text-[#033EDD] dark:text-blue-400 flex items-center justify-center shrink-0">
+                  <Smartphone className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-[#041954] dark:text-white font-display">
+                    Pasang di iPhone / iPad
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Agar notifikasi bilah status iOS aktif penuh
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowIOSGuide(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <ol className="text-xs text-slate-600 dark:text-slate-300 space-y-2.5 bg-slate-50 dark:bg-[#050C24] border border-slate-200 dark:border-blue-900/50 rounded-xl p-3.5">
+              <li className="flex items-start gap-2">
+                <span className="font-bold text-[#033EDD] dark:text-blue-400">1.</span>
+                <span>
+                  Ketuk ikon <Share className="inline w-3.5 h-3.5 mx-0.5 text-[#033EDD]" /> <strong>Bagikan (Share)</strong> di bilah Safari.
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="font-bold text-[#033EDD] dark:text-blue-400">2.</span>
+                <span>
+                  Pilih menu <strong>Tambah ke Layar Utama (Add to Home Screen)</strong> lalu ketuk <strong>Tambah</strong>.
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="font-bold text-[#033EDD] dark:text-blue-400">3.</span>
+                <span>
+                  Buka aplikasi dari ikon JALENKU di Layar Utama, lalu masuk dengan akun Google agar notifikasi aktif otomatis.
+                </span>
+              </li>
+            </ol>
+
+            <button
+              type="button"
+              onClick={() => setShowIOSGuide(false)}
+              className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#033EDD] to-[#041954] text-white text-xs font-semibold"
+            >
+              Mengerti
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+export function PushNotificationButton({
+  variant = 'icon',
+  label,
+}: {
+  variant?: 'icon' | 'banner';
+  label?: string;
+}) {
+  const { supported, permission, subscribed, busy, enablePush, disablePush } = usePushNotifications();
+  const { isIOS, isInstalled } = usePWAInstall();
+  const { showToast } = useToast();
+
+  if (!supported && variant === 'icon') {
+    return null;
+  }
+
+  const handleToggle = async () => {
+    if (!supported) {
+      if (isIOS && !isInstalled) {
+        showToast(
+          'Di iPhone/iPad, pasang dulu aplikasi lewat menu Bagikan → Tambah ke Layar Utama agar notifikasi popup aktif.',
+          'info'
+        );
+      } else {
+        showToast('Browser pada perangkat ini belum mendukung notifikasi bilah status.', 'info');
+      }
+      return;
+    }
+
+    if (subscribed) {
+      await disablePush();
+      showToast('Notifikasi bilah status perangkat ini dinonaktifkan.', 'info');
+      return;
+    }
+
+    const res = await enablePush();
+    if (res.ok) {
+      showToast(
+        'Notifikasi bilah status aktif! Anda akan menerima popup saat toko buka, maintenance, atau status pesanan berubah.',
+        'success'
+      );
+    } else {
+      showToast(res.reason || 'Izin notifikasi belum diaktifkan.', 'error');
+    }
+  };
+
+  if (variant === 'banner') {
+    return (
+      <div className="rounded-xl border border-blue-200/80 dark:border-blue-800/60 bg-blue-50/70 dark:bg-blue-950/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left">
+        <div className="flex items-start gap-3">
+          <div
+            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+              subscribed
+                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
+                : 'bg-[#033EDD] text-white'
+            }`}
+          >
+            {subscribed ? <BellRing className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs sm:text-sm font-bold text-[#041954] dark:text-white">
+              {subscribed
+                ? 'Notifikasi Bilah Status Perangkat Aktif'
+                : label || 'Aktifkan Popup Notifikasi Bilah Status HP / Perangkat'}
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+              {subscribed
+                ? 'Perangkat ini akan menampilkan popup di bilah status saat toko buka, tutup, maintenance, maupun pembaruan pesanan.'
+                : permission === 'denied'
+                  ? 'Notifikasi saat ini diblokir di browser. Buka pengaturan situs browser lalu ubah ke Izinkan.'
+                  : 'Terima pemberitahuan langsung di bilah status HP atau desktop meskipun halaman web sedang ditutup.'}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleToggle()}
+          className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
+            subscribed
+              ? 'border border-slate-300 dark:border-blue-800 bg-white dark:bg-[#050C24] text-slate-700 dark:text-slate-200 hover:bg-slate-100'
+              : 'bg-gradient-to-r from-[#033EDD] to-[#022488] text-white hover:from-[#0334BA] hover:to-[#021C6D]'
+          }`}
+        >
+          {busy
+            ? 'Memproses...'
+            : subscribed
+              ? 'Nonaktifkan Notif'
+              : 'Aktifkan Notif'}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      disabled={busy}
+      onClick={() => void handleToggle()}
+      aria-label={subscribed ? 'Notifikasi bilah status aktif' : 'Aktifkan notifikasi bilah status'}
+      title={
+        subscribed
+          ? 'Notifikasi bilah status aktif (klik untuk nonaktifkan)'
+          : 'Aktifkan popup notifikasi ke bilah status perangkat ini'
+      }
+      className={`relative p-2 rounded-lg transition-colors ${
+        subscribed
+          ? 'text-[#033EDD] dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60'
+          : permission === 'denied'
+            ? 'text-slate-400 hover:bg-slate-100 dark:hover:bg-blue-950/60'
+            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-blue-950/60'
+      }`}
+    >
+      {permission === 'denied' ? (
+        <BellOff className="w-4 h-4" />
+      ) : subscribed ? (
+        <BellRing className="w-4 h-4" />
+      ) : (
+        <Bell className="w-4 h-4" />
+      )}
+      {subscribed && (
+        <span
+          aria-hidden="true"
+          className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500"
+        />
+      )}
+    </button>
+  );
+}
+
+export function OfflineIndicator() {
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine
+  );
+
+  useEffect(() => {
+    const goOnline = () => setIsOnline(true);
+    const goOffline = () => setIsOnline(false);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
+  if (isOnline) return null;
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-16 md:bottom-4 left-1/2 -translate-x-1/2 z-[115] px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-semibold shadow-lg flex items-center gap-2 whitespace-nowrap"
+    >
+      <WifiOff className="w-3.5 h-3.5 shrink-0" />
+      <span>Anda sedang offline — menampilkan data tersimpan sementara.</span>
+    </div>
+  );
+}

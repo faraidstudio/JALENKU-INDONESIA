@@ -16,6 +16,7 @@ import {
   processMidtransNotification,
 } from '../services/midtrans.js';
 import { dispatchEmail } from '../services/gasEmail.js';
+import { sendAdminPushNotification, sendUserPushNotification } from '../services/webPush.js';
 import { getAppBaseUrl } from '../services/workspaceContext.js';
 import type {
   CategoryRecord,
@@ -43,7 +44,8 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
   const itemsInput = Array.isArray(req.body.items) ? (req.body.items as CheckoutLineInput[]) : [];
   const namaPelanggan = sanitizeText(req.body.namaPelanggan, 100) || user.nama;
   const emailInput = sanitizeText(req.body.email, 120);
-  const email = emailInput || user.email;
+  const isValidEmailInput = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput);
+  const email = isValidEmailInput ? emailInput : user.email;
   const phoneNumber = sanitizeText(req.body.phoneNumber, 30);
   const whatsappInput = sanitizeText(req.body.whatsapp, 30);
   const whatsapp = phoneNumber || whatsappInput || user.whatsapp || '';
@@ -292,7 +294,7 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
         recipientType: 'CUSTOMER',
         emailType: 'ORDER_CREATED',
         relatedId: orderId,
-        subject: `[JALENKU INDONESIA] Konfirmasi Pesanan ${orderId}`,
+        subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Konfirmasi Pesanan ${orderId}`,
         title: 'Pesanan Anda Telah Dibuat',
         recipientName: namaPelanggan,
         bodyLines: [
@@ -315,13 +317,39 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
           recipientType: 'ADMIN',
           emailType: 'NEW_ORDER',
           relatedId: orderId,
-          subject: `[ADMIN JALENKU] Pesanan Baru ${orderId}`,
+          subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pesanan Baru ${orderId}`,
           title: 'Pesanan Baru Masuk',
           recipientName: 'Admin JALENKU',
-          bodyLines: [`Pelanggan ${namaPelanggan} membuat pesanan ${orderId} senilai Rp ${totalBayar.toLocaleString('id-ID')}.`],
+          bodyLines: [`Pelanggan ${namaPelanggan} (${email}) membuat pesanan ${orderId} senilai Rp ${totalBayar.toLocaleString('id-ID')}.`],
+          details: [
+            { label: 'Nomor Order', value: orderId },
+            { label: 'Pelanggan', value: `${namaPelanggan} (${email})` },
+            { label: 'Total Pembayaran', value: `Rp ${totalBayar.toLocaleString('id-ID')}` },
+          ],
+          ctaLabel: 'Lihat Pesanan di Admin',
+          ctaUrl: `${appUrl}/admin?tab=orders-all`,
           uniqueKey: `ADMIN_NEW_ORDER:${orderId}`,
         });
       }
+
+      // Web Push status-bar notifications (best-effort non-blocking)
+      void Promise.all([
+        sendUserPushNotification({
+          userId: user.user_id,
+          title: `Pesanan ${orderId} Dibuat`,
+          body: `Total Rp ${totalBayar.toLocaleString('id-ID')}. Selesaikan pembayaran untuk memproses pesanan.`,
+          url: `/dashboard?tab=orders&order=${orderId}`,
+          tag: `order-${orderId}`,
+          statusType: 'ORDER_CREATED',
+        }),
+        sendAdminPushNotification({
+          title: `Pesanan Baru Masuk (${orderId})`,
+          body: `${namaPelanggan} membuat pesanan senilai Rp ${totalBayar.toLocaleString('id-ID')}.`,
+          url: '/admin?tab=orders-all',
+          tag: `admin-order-${orderId}`,
+          statusType: 'NEW_ORDER',
+        }),
+      ]);
 
       return {
         order: orderRecord,

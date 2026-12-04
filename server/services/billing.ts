@@ -7,6 +7,7 @@ import {
 import { dispatchEmail } from './gasEmail.js';
 import { getAppBaseUrl } from './workspaceContext.js';
 import { createNotification } from './notifications.js';
+import { sendAdminPushNotification, sendUserPushNotification } from './webPush.js';
 import type {
   BillingRecord,
   BillingReminderRecord,
@@ -55,12 +56,21 @@ export async function createBillingRecord(params: {
       jenis: 'TAGIHAN',
     });
 
+    void sendUserPushNotification({
+      userId: bill.user_id,
+      title: `Tagihan Baru: ${bill.nama_tagihan}`,
+      body: `Tagihan ${bill.billing_id} senilai Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')} jatuh tempo ${bill.tanggal_jatuh_tempo}.`,
+      url: `/dashboard?tab=billing&pay=${bill.billing_id}`,
+      tag: `bill-${bill.billing_id}`,
+      statusType: 'BILLING_NEW',
+    });
+
     await dispatchEmail({
       recipient: bill.email,
       recipientType: 'CUSTOMER',
       emailType: 'BILLING_NEW',
       relatedId: bill.billing_id,
-      subject: `[JALENKU INDONESIA] Tagihan Baru ${bill.billing_id} — ${bill.nama_tagihan}`,
+      subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Tagihan Baru ${bill.billing_id} — ${bill.nama_tagihan}`,
       title: 'Tagihan Baru Anda Telah Terbit',
       recipientName: bill.nama_pelanggan,
       bodyLines: [
@@ -84,7 +94,7 @@ export async function createBillingRecord(params: {
         recipientType: 'ADMIN',
         emailType: 'BILLING_NEW',
         relatedId: bill.billing_id,
-        subject: `[ADMIN JALENKU] Tagihan Baru ${bill.billing_id}`,
+        subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Tagihan Baru ${bill.billing_id}`,
         title: 'Notifikasi Tagihan Baru',
         recipientName: 'Admin JALENKU',
         bodyLines: [`Tagihan baru diterbitkan untuk pelanggan ${bill.nama_pelanggan} (${bill.email}).`],
@@ -201,7 +211,7 @@ export async function runBillingReminderScheduler(forceIgnoreTimeWindow = false)
         recipientType: 'CUSTOMER',
         emailType,
         relatedId: bill.billing_id,
-        subject: `[JALENKU INDONESIA] ${statusLabel}: ${bill.nama_tagihan} (${bill.billing_id})`,
+        subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — ${statusLabel}: ${bill.nama_tagihan} (${bill.billing_id})`,
         title: isOverdue ? 'Pemberitahuan Tagihan Melewati Jatuh Tempo' : 'Pengingat Jatuh Tempo Tagihan',
         recipientName: bill.nama_pelanggan,
         bodyLines: [
@@ -238,6 +248,20 @@ export async function runBillingReminderScheduler(forceIgnoreTimeWindow = false)
           unique_key: uniqueKey,
         });
 
+        void sendUserPushNotification({
+          userId: bill.user_id,
+          title: `${statusLabel}: ${bill.nama_tagihan}`,
+          body: `Tagihan ${bill.billing_id} sebesar Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')} (jatuh tempo ${bill.tanggal_jatuh_tempo}).`,
+          url: `/dashboard?tab=billing&pay=${bill.billing_id}`,
+          tag: `bill-remind-${bill.billing_id}`,
+          statusType: emailType,
+        });
+      }
+
+      if (
+        res.status !== 'SKIPPED_DUPLICATE' ||
+        (res.error && res.error.includes('sama dengan email Admin'))
+      ) {
         // Admin alert for upcoming or overdue
         const notifyAdmin =
           (isOverdue && config.adminBillingEvents.onOverdue) ||
@@ -248,7 +272,7 @@ export async function runBillingReminderScheduler(forceIgnoreTimeWindow = false)
             recipientType: 'ADMIN',
             emailType: isOverdue ? 'BILLING_OVERDUE' : 'BILLING_UPCOMING',
             relatedId: bill.billing_id,
-            subject: `[ADMIN JALENKU] ${statusLabel}: ${bill.nama_pelanggan}`,
+            subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — ${statusLabel}: ${bill.nama_pelanggan}`,
             title: `Notifikasi Admin — ${statusLabel}`,
             recipientName: 'Admin JALENKU',
             bodyLines: [`Pelanggan ${bill.nama_pelanggan} (${bill.email}) memiliki tagihan ${bill.billing_id}.`],
@@ -259,6 +283,13 @@ export async function runBillingReminderScheduler(forceIgnoreTimeWindow = false)
             ],
             uniqueKey: `ADMIN_${uniqueKey}`,
             scheduledDate: todayWib,
+          });
+          void sendAdminPushNotification({
+            title: `Tagihan ${statusLabel}: ${bill.billing_id}`,
+            body: `${bill.nama_pelanggan} — ${bill.nama_tagihan} (Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')}).`,
+            url: '/admin?tab=billing',
+            tag: `admin-bill-${bill.billing_id}`,
+            statusType: isOverdue ? 'BILLING_OVERDUE' : 'BILLING_UPCOMING',
           });
         }
       }

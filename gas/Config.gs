@@ -3,10 +3,13 @@
  *
  * Cara atur di Google Apps Script:
  * Project Settings -> Script Properties:
- *   - SHARED_SECRET : Wajib sama persis dengan GAS Shared Secret di Panel Admin
- *   - APP_URL       : URL website aplikasi Anda (contoh: https://jalenkuindonesia.vercel.app)
- *   - SPREADSHEET_ID: (Otomatis diisi saat Admin menyimpan ID Spreadsheet di aplikasi)
- *   - ROOT_FOLDER_ID: (Otomatis diisi saat Admin menyimpan ID Folder Drive di aplikasi)
+ *   - SHARED_SECRET    : Wajib sama persis dengan GAS Shared Secret di Panel Admin
+ *   - APP_URL          : URL website aplikasi Anda (contoh: https://jalenkuindonesia.vercel.app)
+ *   - SPREADSHEET_ID   : (Otomatis diisi saat Admin menyimpan ID Spreadsheet di aplikasi)
+ *   - ROOT_FOLDER_ID   : (Otomatis diisi saat Admin menyimpan ID Folder Drive di aplikasi)
+ *   - VAPID_PUBLIC_KEY : (Otomatis disinkronkan dari aplikasi / Admin Panel untuk Web Push)
+ *   - VAPID_PRIVATE_KEY: (Otomatis disinkronkan dari aplikasi / Admin Panel untuk Web Push)
+ *   - VAPID_SUBJECT    : (Contoh: mailto:admin@jalenku.id — otomatis terisi jika kosong)
  */
 
 var TIMEZONE = 'Asia/Jakarta';
@@ -32,7 +35,10 @@ function getScriptConfig() {
     rootFolderId: rawFolderId === '__CLEARED__' ? '' : rawFolderId,
     rootFolderCleared: rawFolderId === '__CLEARED__',
     sharedSecret: String(all.SHARED_SECRET || '').trim(),
-    appUrl: String(all.APP_URL || 'https://jalenkuindonesia.vercel.app').trim().replace(/\/+$/, '')
+    appUrl: String(all.APP_URL || 'https://jalenkuindonesia.vercel.app').trim().replace(/\/+$/, ''),
+    vapidPublicKey: String(all.VAPID_PUBLIC_KEY || '').trim(),
+    vapidPrivateKey: String(all.VAPID_PRIVATE_KEY || '').trim(),
+    vapidSubject: String(all.VAPID_SUBJECT || '').trim()
   };
 }
 

@@ -145,12 +145,17 @@ export function formatDateId(isoOrYmd: string): string {
   }).format(d);
 }
 
+export interface ApiRequestOptions extends RequestInit {
+  silent?: boolean;
+}
+
 export async function apiRequest<T>(
   path: string,
-  options: RequestInit = {}
+  options: ApiRequestOptions = {}
 ): Promise<T> {
-  const headers = new Headers(options.headers || {});
-  if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
+  const { silent, ...fetchOptions } = options;
+  const headers = new Headers(fetchOptions.headers || {});
+  if (!(fetchOptions.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
   if (memoryBearerToken) {
@@ -171,13 +176,15 @@ export async function apiRequest<T>(
     }
   }
 
-  activeApiRequestCount += 1;
-  notifyApiActivity();
+  if (!silent) {
+    activeApiRequestCount += 1;
+    notifyApiActivity();
+  }
 
   try {
-    let res = await fetch(path, { ...options, headers });
+    let res = await fetch(path, { ...fetchOptions, headers });
 
-    const method = (options.method || 'GET').toUpperCase();
+    const method = (fetchOptions.method || 'GET').toUpperCase();
     const firstType = res.headers.get('content-type') || '';
     if (
       method === 'GET' &&
@@ -185,7 +192,7 @@ export async function apiRequest<T>(
       !firstType.includes('application/json')
     ) {
       await new Promise((r) => setTimeout(r, 650));
-      res = await fetch(path, { ...options, headers });
+      res = await fetch(path, { ...fetchOptions, headers });
     }
 
     if (res.status === 401 && tokenRefreshFn) {
@@ -193,7 +200,7 @@ export async function apiRequest<T>(
       if (refreshed) {
         memoryBearerToken = refreshed;
         headers.set('Authorization', `Bearer ${refreshed}`);
-        res = await fetch(path, { ...options, headers });
+        res = await fetch(path, { ...fetchOptions, headers });
       }
     }
 
@@ -216,7 +223,9 @@ export async function apiRequest<T>(
 
     return data as T;
   } finally {
-    activeApiRequestCount = Math.max(0, activeApiRequestCount - 1);
-    notifyApiActivity();
+    if (!silent) {
+      activeApiRequestCount = Math.max(0, activeApiRequestCount - 1);
+      notifyApiActivity();
+    }
   }
 }

@@ -8,6 +8,7 @@ import { AuthModal } from './components/AuthModal';
 import { CartDrawer } from './components/CartDrawer';
 import { WhatsAppSupportBubble } from './components/WhatsAppSupportBubble';
 import { ButtonClickSpinner } from './components/ButtonClickSpinner';
+import { OfflineIndicator, PWAInstallButton, PushNotificationButton } from './components/PWAPushControls';
 import { HomePage } from './pages/HomePage';
 import { CatalogPage } from './pages/CatalogPage';
 import { ProductDetailPage } from './pages/ProductDetailPage';
@@ -110,7 +111,7 @@ function parseLocationState(pathname: string, search: string): {
 }
 
 function AppShell() {
-  const { appConfig, user } = useAuth();
+  const { appConfig, user, openAuthModal } = useAuth();
   const initialLoc = React.useMemo(
     () => parseLocationState(window.location.pathname, window.location.search),
     []
@@ -125,10 +126,10 @@ function AppShell() {
   const routeRef = useRef<AppRoute>(route);
   routeRef.current = route;
 
-  // Keep browser favicon synchronized with store logo (default or configured logoUrl)
+  // Keep browser favicon synchronized with store logo (preserve static apple-touch-icon PNG)
   useEffect(() => {
     const iconUrl = (appConfig?.logoUrl || '').trim() || DEFAULT_LOGO_PATH;
-    ['app-favicon', 'app-shortcut-icon', 'app-apple-icon'].forEach((id) => {
+    ['app-favicon', 'app-shortcut-icon'].forEach((id) => {
       const el = document.getElementById(id) as HTMLLinkElement | null;
       if (el && el.href !== iconUrl) {
         el.href = iconUrl;
@@ -267,19 +268,46 @@ function AppShell() {
   }, []);
 
   if (appConfig?.maintenanceMode && user?.role !== 'admin') {
+    const maintenanceNote = (appConfig?.storeStatusNote || '').trim();
     return (
       <>
         <ButtonClickSpinner />
+        <OfflineIndicator />
         <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50 dark:bg-slate-950">
-          <div className="max-w-md w-full bg-white dark:bg-[#091536] border border-slate-200 dark:border-blue-900/60 rounded-2xl p-8 text-center">
-            <h1 className="text-xl font-bold text-[#041954] dark:text-white font-display">
-              JALENKU INDONESIA — Pemeliharaan Sistem
-            </h1>
-            <p className="text-sm text-slate-500 mt-2">
-              Toko sedang dalam pembaruan berkala. Silakan kembali beberapa saat lagi.
-            </p>
+          <div className="max-w-md w-full bg-white dark:bg-[#091536] border border-slate-200 dark:border-blue-900/60 rounded-2xl p-7 text-center space-y-5 shadow-xl">
+            <img
+              src={(appConfig?.logoUrl || '').trim() || DEFAULT_LOGO_PATH}
+              alt={appConfig?.appName || 'JALENKU INDONESIA'}
+              className="w-14 h-14 rounded-2xl mx-auto object-cover border border-slate-200 dark:border-blue-800/60"
+            />
+            <div>
+              <h1 className="text-xl font-bold text-[#041954] dark:text-white font-display">
+                JALENKU INDONESIA — Pemeliharaan Sistem
+              </h1>
+              <p className="text-sm text-slate-600 dark:text-slate-300 mt-2 leading-relaxed">
+                {maintenanceNote ||
+                  'Toko sedang dalam pembaruan berkala. Silakan aktifkan notifikasi agar langsung mendapat popup saat toko kembali buka.'}
+              </p>
+            </div>
+
+            <PushNotificationButton
+              variant="banner"
+              label="Aktifkan Notif Saat Toko Buka Kembali"
+            />
+
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <PWAInstallButton />
+              <button
+                type="button"
+                onClick={openAuthModal}
+                className="text-xs font-semibold text-slate-500 hover:text-[#033EDD] dark:text-slate-400 dark:hover:text-blue-300 underline-offset-4 hover:underline"
+              >
+                Masuk sebagai Admin
+              </button>
+            </div>
           </div>
         </div>
+        <AuthModal />
       </>
     );
   }
@@ -290,6 +318,7 @@ function AppShell() {
   return (
     <>
       <ButtonClickSpinner />
+      <OfflineIndicator />
       <div
         className={`min-h-screen w-full min-w-0 overflow-x-clip flex flex-col bg-slate-50 dark:bg-[#050C24] text-slate-900 dark:text-slate-100 ${
           route !== 'admin' ? 'jalenku-bg-ornament' : ''

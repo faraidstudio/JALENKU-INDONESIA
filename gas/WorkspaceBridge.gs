@@ -9,11 +9,161 @@ var PRIVATE_DRIVE_FOLDERS = {
   'Transaction Documents': true
 };
 
-var GAS_SHEET_CACHE_TTL_SEC = 60;
-var GAS_MAX_CACHE_VALUE_CHARS = 90000;
+var GAS_SHEET_CACHE_TTL_SEC = 300;
+var GAS_MAX_CACHE_VALUE_CHARS = 85000;
+var GAS_MAX_CACHE_CHUNKS = 12;
+var GAS_RAM_SHEET_CACHE = {};
 
 function gasSheetCacheKey(ssId, sheetName) {
   return 'JLKS:' + String(ssId || '') + ':' + String(sheetName || '');
+}
+
+function getGasSheetCached(ssId, sheetName) {
+  var key = gasSheetCacheKey(ssId, sheetName);
+  if (Object.prototype.hasOwnProperty.call(GAS_RAM_SHEET_CACHE, key)) {
+    return GAS_RAM_SHEET_CACHE[key];
+  }
+  try {
+    var cache = CacheService.getScriptCache();
+    var metaRaw = cache.get(key + ':M');
+    if (metaRaw) {
+      var chunkCount = Number(metaRaw);
+      if (chunkCount > 0 && chunkCount <= GAS_MAX_CACHE_CHUNKS) {
+        var chunkKeys = [];
+        for (var i = 0; i < chunkCount; i++) {
+          chunkKeys.push(key + ':C' + i);
+        }
+        var map = cache.getAll(chunkKeys);
+        var parts = [];
+        for (var j = 0; j < chunkCount; j++) {
+          var part = map[chunkKeys[j]];
+          if (part === undefined || part === null) return null;
+          parts.push(part);
+        }
+        var parsedChunked = JSON.parse(parts.join(''));
+        GAS_RAM_SHEET_CACHE[key] = parsedChunked;
+        return parsedChunked;
+      }
+    }
+    var direct = cache.get(key);
+    if (direct) {
+      var parsed = JSON.parse(direct);
+      GAS_RAM_SHEET_CACHE[key] = parsed;
+      return parsed;
+    }
+  } catch (e) {}
+  return null;
+}
+
+function getGasSheetsBatchCached(ssId, cleanNames) {
+  var sheetsData = {};
+  var missing = [];
+  var cache = CacheService.getScriptCache();
+  var singleKeys = [];
+  var metaKeys = [];
+  var pendingNames = [];
+
+  for (var i = 0; i < cleanNames.length; i++) {
+    var name = cleanNames[i];
+    var key = gasSheetCacheKey(ssId, name);
+    if (Object.prototype.hasOwnProperty.call(GAS_RAM_SHEET_CACHE, key)) {
+      sheetsData[name] = GAS_RAM_SHEET_CACHE[key];
+      continue;
+    }
+    pendingNames.push(name);
+    singleKeys.push(key);
+    metaKeys.push(key + ':M');
+  }
+
+  if (pendingNames.length === 0) {
+    return { sheetsData: sheetsData, missing: [] };
+  }
+
+  try {
+    var cachedMap = cache.getAll(singleKeys.concat(metaKeys));
+    var chunkedFetchNames = [];
+    var allChunkKeys = [];
+
+    for (var j = 0; j < pendingNames.length; j++) {
+      var pName = pendingNames[j];
+      var pKey = gasSheetCacheKey(ssId, pName);
+      var directHit = cachedMap[pKey];
+      if (directHit) {
+        var parsedDirect = JSON.parse(directHit);
+        GAS_RAM_SHEET_CACHE[pKey] = parsedDirect;
+        sheetsData[pName] = parsedDirect;
+        continue;
+      }
+      var metaHit = cachedMap[pKey + ':M'];
+      var chunkCount = metaHit ? Number(metaHit) : 0;
+      if (chunkCount > 0 && chunkCount <= GAS_MAX_CACHE_CHUNKS) {
+        chunkedFetchNames.push({ name: pName, key: pKey, count: chunkCount });
+        for (var c = 0; c < chunkCount; c++) {
+          allChunkKeys.push(pKey + ':C' + c);
+        }
+      } else {
+        missing.push(pName);
+      }
+    }
+
+    if (chunkedFetchNames.length > 0) {
+      var chunksMap = cache.getAll(allChunkKeys);
+      for (var k = 0; k < chunkedFetchNames.length; k++) {
+        var item = chunkedFetchNames[k];
+        var parts = [];
+        var okAll = true;
+        for (var ci = 0; ci < item.count; ci++) {
+          var part = chunksMap[item.key + ':C' + ci];
+          if (part === undefined || part === null) {
+            okAll = false;
+            break;
+          }
+          parts.push(part);
+        }
+        if (okAll) {
+          var parsedChunks = JSON.parse(parts.join(''));
+          GAS_RAM_SHEET_CACHE[item.key] = parsedChunks;
+          sheetsData[item.name] = parsedChunks;
+        } else {
+          missing.push(item.name);
+        }
+      }
+    }
+  } catch (e) {
+    return { sheetsData: {}, missing: cleanNames.slice() };
+  }
+
+  return { sheetsData: sheetsData, missing: missing };
+}
+
+function buildGasCacheEntries(ssId, sheetName, values) {
+  var entries = {};
+  var key = gasSheetCacheKey(ssId, sheetName);
+  GAS_RAM_SHEET_CACHE[key] = values;
+  try {
+    var json = JSON.stringify(values);
+    if (json.length <= GAS_MAX_CACHE_VALUE_CHARS) {
+      entries[key] = json;
+      return entries;
+    }
+    var chunkCount = Math.ceil(json.length / GAS_MAX_CACHE_VALUE_CHARS);
+    if (chunkCount <= GAS_MAX_CACHE_CHUNKS) {
+      entries[key + ':M'] = String(chunkCount);
+      for (var i = 0; i < chunkCount; i++) {
+        entries[key + ':C' + i] = json.slice(i * GAS_MAX_CACHE_VALUE_CHARS, (i + 1) * GAS_MAX_CACHE_VALUE_CHARS);
+      }
+    }
+  } catch (e) {}
+  return entries;
+}
+
+function putGasSheetCached(ssId, sheetName, values) {
+  var entries = buildGasCacheEntries(ssId, sheetName, values);
+  try {
+    if (Object.keys(entries).length > 0) {
+      CacheService.getScriptCache().putAll(entries, GAS_SHEET_CACHE_TTL_SEC);
+    }
+  } catch (e) {}
 }
 
 function invalidateGasSheetCache(ssId, sheetNames) {
@@ -22,7 +172,12 @@ function invalidateGasSheetCache(ssId, sheetNames) {
     var cache = CacheService.getScriptCache();
     var keys = [];
     for (var i = 0; i < sheetNames.length; i++) {
-      keys.push(gasSheetCacheKey(ssId, sheetNames[i]));
+      var key = gasSheetCacheKey(ssId, sheetNames[i]);
+      delete GAS_RAM_SHEET_CACHE[key];
+      keys.push(key, key + ':M');
+      for (var c = 0; c < GAS_MAX_CACHE_CHUNKS; c++) {
+        keys.push(key + ':C' + c);
+      }
     }
     cache.removeAll(keys);
   } catch (e) {}
@@ -56,7 +211,12 @@ function normalizeSheetCellValue(val) {
 }
 
 function readNormalizedSheetValues(sheet) {
-  var raw = sheet.getDataRange().getValues();
+  var lastRow = sheet.getLastRow();
+  if (lastRow === 0) return [];
+  var lastCol = sheet.getLastColumn();
+  if (lastCol === 0) return [];
+
+  var raw = sheet.getRange(1, 1, lastRow, lastCol).getValues();
   if (!raw || raw.length === 0 || (raw.length === 1 && raw[0].length === 1 && raw[0][0] === '')) {
     return [];
   }
@@ -65,7 +225,8 @@ function readNormalizedSheetValues(sheet) {
     var row = raw[r];
     var outRow = [];
     for (var c = 0; c < row.length; c++) {
-      outRow.push(normalizeSheetCellValue(row[c]));
+      var cell = row[c];
+      outRow.push(typeof cell === 'string' ? cell : normalizeSheetCellValue(cell));
     }
     values.push(outRow);
   }
@@ -243,13 +404,10 @@ function readSheetBridge(payload) {
     throw new Error('ID Spreadsheet belum diisi di Panel Admin.');
   }
 
-  var cacheKey = gasSheetCacheKey(ssId, sheetName);
-  try {
-    var cachedRaw = CacheService.getScriptCache().get(cacheKey);
-    if (cachedRaw) {
-      return { ok: true, values: JSON.parse(cachedRaw), fromGasCache: true };
-    }
-  } catch (e) {}
+  var cachedValues = getGasSheetCached(ssId, sheetName);
+  if (cachedValues !== null) {
+    return { ok: true, values: cachedValues, fromGasCache: true };
+  }
 
   var ss = openExplicitSpreadsheet(ssId);
   var headers = Array.isArray(payload.headers) ? payload.headers : [];
@@ -276,12 +434,7 @@ function readSheetBridge(payload) {
   }
 
   var values = readNormalizedSheetValues(sheet);
-  try {
-    var json = JSON.stringify(values);
-    if (json.length <= GAS_MAX_CACHE_VALUE_CHARS) {
-      CacheService.getScriptCache().put(cacheKey, json, GAS_SHEET_CACHE_TTL_SEC);
-    }
-  } catch (e) {}
+  putGasSheetCached(ssId, sheetName, values);
 
   return { ok: true, values: values };
 }
@@ -302,28 +455,9 @@ function readSheetsBatchBridge(payload) {
     return { ok: true, sheetsData: {} };
   }
 
-  var sheetsData = {};
-  var missingFromCache = [];
-  var cache = CacheService.getScriptCache();
-
-  try {
-    var keys = [];
-    for (var c = 0; c < cleanNames.length; c++) {
-      keys.push(gasSheetCacheKey(ssId, cleanNames[c]));
-    }
-    var cachedMap = cache.getAll(keys);
-    for (var m = 0; m < cleanNames.length; m++) {
-      var name = cleanNames[m];
-      var hit = cachedMap[gasSheetCacheKey(ssId, name)];
-      if (hit) {
-        sheetsData[name] = JSON.parse(hit);
-      } else {
-        missingFromCache.push(name);
-      }
-    }
-  } catch (e) {
-    missingFromCache = cleanNames.slice();
-  }
+  var batchCache = getGasSheetsBatchCached(ssId, cleanNames);
+  var sheetsData = batchCache.sheetsData;
+  var missingFromCache = batchCache.missing;
 
   if (missingFromCache.length === 0) {
     return { ok: true, sheetsData: sheetsData, fromGasCache: true };
@@ -379,17 +513,17 @@ function readSheetsBatchBridge(payload) {
     }
     var values = readNormalizedSheetValues(sheet);
     sheetsData[sName] = values;
-    try {
-      var encoded = JSON.stringify(values);
-      if (encoded.length <= GAS_MAX_CACHE_VALUE_CHARS) {
-        toPutCache[gasSheetCacheKey(ssId, sName)] = encoded;
+    var cacheEntries = buildGasCacheEntries(ssId, sName, values);
+    for (var ck in cacheEntries) {
+      if (Object.prototype.hasOwnProperty.call(cacheEntries, ck)) {
+        toPutCache[ck] = cacheEntries[ck];
       }
-    } catch (e) {}
+    }
   }
 
   try {
     if (Object.keys(toPutCache).length > 0) {
-      cache.putAll(toPutCache, GAS_SHEET_CACHE_TTL_SEC);
+      CacheService.getScriptCache().putAll(toPutCache, GAS_SHEET_CACHE_TTL_SEC);
     }
   } catch (e) {}
 
@@ -397,13 +531,22 @@ function readSheetsBatchBridge(payload) {
 }
 
 function appendRowBridge(payload) {
+  return appendRowsBatchBridge({
+    spreadsheetId: payload.spreadsheetId,
+    sheetName: payload.sheetName,
+    headers: payload.headers,
+    rows: Array.isArray(payload.row) ? [payload.row] : []
+  });
+}
+
+function appendRowsBatchBridge(payload) {
   var lock = LockService.getScriptLock();
   lock.waitLock(25000);
   try {
     var ss = openExplicitSpreadsheet(payload.spreadsheetId);
     var sheetName = String(payload.sheetName || '');
     var headers = Array.isArray(payload.headers) ? payload.headers : [];
-    var row = Array.isArray(payload.row) ? payload.row : [];
+    var rows = Array.isArray(payload.rows) ? payload.rows : [];
     var sheet = ss.getSheetByName(sheetName);
 
     if (!sheet) {
@@ -413,19 +556,26 @@ function appendRowBridge(payload) {
       writeRangeAsText(sheet, [headers]);
     }
 
-    var targetRow = sheet.getLastRow() + 1;
-    var numCols = row.length;
-    if (numCols > 0) {
-      var strRow = row.map(function (v) {
-        return v === null || v === undefined ? '' : String(v);
-      });
-      var range = sheet.getRange(targetRow, 1, 1, numCols);
+    if (rows.length > 0 && rows[0] && rows[0].length > 0) {
+      var targetRow = sheet.getLastRow() + 1;
+      var numCols = rows[0].length;
+      var strRows = [];
+      for (var r = 0; r < rows.length; r++) {
+        var cur = rows[r] || [];
+        var out = [];
+        for (var c = 0; c < numCols; c++) {
+          var v = cur[c];
+          out.push(v === null || v === undefined ? '' : String(v));
+        }
+        strRows.push(out);
+      }
+      var range = sheet.getRange(targetRow, 1, strRows.length, numCols);
       range.setNumberFormat('@');
-      range.setValues([strRow]);
+      range.setValues(strRows);
     }
 
     invalidateGasSheetCache(ss.getId(), [sheetName]);
-    return { ok: true };
+    return { ok: true, appendedCount: rows.length };
   } finally {
     lock.releaseLock();
   }
@@ -800,4 +950,177 @@ function deleteDriveFileBridge(payload) {
   var file = DriveApp.getFileById(fileId);
   file.setTrashed(true);
   return { ok: true };
+}
+
+/**
+ * Mengirim perintah popup notifikasi ke bilah status HP/perangkat yang login/aktif
+ * melalui endpoint webhook aplikasi (/api/webhooks/gas-push).
+ * Dapat dipanggil oleh trigger GAS atau langsung oleh Admin dari Script Editor.
+ */
+function sendDevicePushWebhook(payload) {
+  var cfg = getScriptConfig();
+  if (!cfg.appUrl || !cfg.sharedSecret) {
+    return {
+      ok: false,
+      error: 'APP_URL atau SHARED_SECRET belum diatur di Script Properties Google Apps Script.'
+    };
+  }
+
+  var targetEndpoint = cfg.appUrl.replace(/\/+$/, '') + '/api/webhooks/gas-push';
+  var bodyObj = {
+    audience: String(payload && payload.audience ? payload.audience : 'all'),
+    userId: payload && payload.userId ? String(payload.userId) : '',
+    title: payload && payload.title ? String(payload.title) : '',
+    body: payload && payload.body ? String(payload.body) : '',
+    url: payload && payload.url ? String(payload.url) : '/',
+    statusType: payload && payload.statusType ? String(payload.statusType) : '',
+    storeStatus: payload && payload.storeStatus ? String(payload.storeStatus) : '',
+    note: payload && payload.note ? String(payload.note) : '',
+    recordInApp: !(payload && payload.recordInApp === false)
+  };
+
+  var res = UrlFetchApp.fetch(targetEndpoint, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: {
+      'X-Gas-Secret': cfg.sharedSecret
+    },
+    payload: JSON.stringify(bodyObj),
+    muteHttpExceptions: true
+  });
+
+  var code = res.getResponseCode();
+  var text = res.getContentText() || '{}';
+  try {
+    var parsed = JSON.parse(text);
+    if (code >= 200 && code < 300) {
+      return parsed;
+    }
+    return { ok: false, statusCode: code, error: parsed.error || text };
+  } catch (e) {
+    return { ok: code >= 200 && code < 300, statusCode: code, raw: text };
+  }
+}
+
+function notifyStoreStatusToDevices(storeStatus, note, customTitle, audience) {
+  var cleanStatus = String(storeStatus || 'BUKA').toUpperCase();
+  return sendDevicePushWebhook({
+    storeStatus: cleanStatus,
+    note: String(note || ''),
+    title: customTitle ? String(customTitle) : '',
+    audience: audience ? String(audience) : 'all',
+    url: '/',
+    recordInApp: true
+  });
+}
+
+function resolveDefaultVapidSubjectGas(overrideSpreadsheetId) {
+  try {
+    var emailCfg = getEmailSettingsConfig(overrideSpreadsheetId);
+    var adminMail = String((emailCfg && emailCfg.adminEmail) || '').trim();
+    if (adminMail && adminMail.indexOf('@') > 0) {
+      return 'mailto:' + adminMail;
+    }
+  } catch (e) {}
+  return 'mailto:admin@jalenku.id';
+}
+
+function getVapidConfigBridge(payload) {
+  var props = PropertiesService.getScriptProperties();
+  var all = props.getProperties();
+  var publicKey = String(all.VAPID_PUBLIC_KEY || '').trim();
+  var privateKey = String(all.VAPID_PRIVATE_KEY || '').trim();
+  var subject = String(all.VAPID_SUBJECT || '').trim();
+  var ssOverride = payload && payload.spreadsheetId ? String(payload.spreadsheetId).trim() : '';
+
+  if ((!publicKey || !privateKey) && (ssOverride || (all.SPREADSHEET_ID && all.SPREADSHEET_ID !== '__CLEARED__'))) {
+    try {
+      var ss = getDatabaseSpreadsheet(ssOverride);
+      var settingsSheet = ss.getSheetByName('Settings');
+      if (settingsSheet && settingsSheet.getLastRow() > 1) {
+        var vals = readNormalizedSheetValues(settingsSheet);
+        var updates = {};
+        for (var i = 1; i < vals.length; i++) {
+          var k = String(vals[i][0] || '').trim();
+          var v = String(vals[i][1] || '').trim();
+          if (k === 'vapid_public_key' && v && !publicKey) {
+            publicKey = v;
+            updates.VAPID_PUBLIC_KEY = v;
+          }
+          if (k === 'vapid_private_key' && v && !privateKey) {
+            privateKey = v;
+            updates.VAPID_PRIVATE_KEY = v;
+          }
+        }
+        if (Object.keys(updates).length > 0) {
+          props.setProperties(updates, false);
+        }
+      }
+    } catch (e) {}
+  }
+
+  if (!subject) {
+    subject = resolveDefaultVapidSubjectGas(ssOverride);
+    if (payload && payload.syncSubjectIfMissing) {
+      props.setProperty('VAPID_SUBJECT', subject);
+    }
+  }
+
+  return {
+    ok: true,
+    publicKey: publicKey,
+    privateKey: privateKey,
+    subject: subject
+  };
+}
+
+function saveVapidConfigBridge(payload) {
+  var props = PropertiesService.getScriptProperties();
+  var publicKey = String((payload && payload.publicKey) || '').trim();
+  var privateKey = String((payload && payload.privateKey) || '').trim();
+  var subject = String((payload && payload.subject) || '').trim();
+  var ssOverride = payload && payload.spreadsheetId ? String(payload.spreadsheetId).trim() : '';
+
+  if (!subject || !/^(mailto:|https:\/\/)/i.test(subject)) {
+    subject = resolveDefaultVapidSubjectGas(ssOverride);
+  }
+
+  var updates = { VAPID_SUBJECT: subject };
+  if (publicKey) updates.VAPID_PUBLIC_KEY = publicKey;
+  if (privateKey) updates.VAPID_PRIVATE_KEY = privateKey;
+  props.setProperties(updates, false);
+
+  if (ssOverride || (props.getProperty('SPREADSHEET_ID') && props.getProperty('SPREADSHEET_ID') !== '__CLEARED__')) {
+    try {
+      var ss = getDatabaseSpreadsheet(ssOverride);
+      var headers = ['setting_key', 'setting_value', 'deskripsi'];
+      if (publicKey) {
+        upsertRowBridge({
+          spreadsheetId: ss.getId(),
+          sheetName: 'Settings',
+          idKey: 'setting_key',
+          idValue: 'vapid_public_key',
+          headers: headers,
+          row: ['vapid_public_key', publicKey, 'VAPID Public Key untuk Web Push Notifikasi Bilah Status']
+        });
+      }
+      if (privateKey) {
+        upsertRowBridge({
+          spreadsheetId: ss.getId(),
+          sheetName: 'Settings',
+          idKey: 'setting_key',
+          idValue: 'vapid_private_key',
+          headers: headers,
+          row: ['vapid_private_key', privateKey, 'VAPID Private Key Web Push (rahasia server)']
+        });
+      }
+    } catch (e) {}
+  }
+
+  return {
+    ok: true,
+    publicKey: publicKey || String(props.getProperty('VAPID_PUBLIC_KEY') || ''),
+    privateKey: privateKey || String(props.getProperty('VAPID_PRIVATE_KEY') || ''),
+    subject: subject
+  };
 }

@@ -190,6 +190,21 @@ function applyEmailLogoToHtml(htmlBody, hasInlineBlob, fallbackLogoUrl) {
   return html;
 }
 
+function getSettingsAdminEmailGas(overrideSpreadsheetId) {
+  try {
+    var ss = getDatabaseSpreadsheet(overrideSpreadsheetId);
+    var sheet = ss.getSheetByName('Settings');
+    if (!sheet) return '';
+    var rows = sheet.getDataRange().getValues();
+    for (var i = 1; i < rows.length; i++) {
+      if (String(rows[i][0] || '').trim() === 'email_admin') {
+        return String(rows[i][1] || '').trim();
+      }
+    }
+  } catch (e) {}
+  return '';
+}
+
 function sendTransactionalEmail(payload) {
   var ssId = payload.spreadsheetId || '';
   var forceResend = Boolean(payload.forceResend);
@@ -203,9 +218,25 @@ function sendTransactionalEmail(payload) {
 
   var cfg = getEmailSettingsConfig(ssId);
   var recipientType = String(payload.recipientType || 'CUSTOMER').toUpperCase();
+  var emailType = String(payload.emailType || '');
+
+  var cfgAdmin = String(cfg.adminEmail || '').trim();
+  var settingsAdmin = getSettingsAdminEmailGas(ssId);
+  var PLACEHOLDER = 'admin@jalenku.id';
+  var resolvedAdmin = '';
+  if (cfgAdmin && cfgAdmin.indexOf('@') !== -1 && cfgAdmin.toLowerCase() !== PLACEHOLDER) {
+    resolvedAdmin = cfgAdmin;
+  } else if (settingsAdmin && settingsAdmin.indexOf('@') !== -1 && settingsAdmin.toLowerCase() !== PLACEHOLDER) {
+    resolvedAdmin = settingsAdmin;
+  } else if (cfgAdmin && cfgAdmin.indexOf('@') !== -1) {
+    resolvedAdmin = cfgAdmin;
+  } else if (settingsAdmin && settingsAdmin.indexOf('@') !== -1) {
+    resolvedAdmin = settingsAdmin;
+  }
+
   var recipient = String(payload.recipient || '').trim();
-  if (!recipient && recipientType === 'ADMIN') {
-    recipient = String(cfg.adminEmail || '').trim();
+  if (recipientType === 'ADMIN') {
+    recipient = resolvedAdmin || recipient;
   }
   if (!recipient || recipient.indexOf('@') === -1) {
     return { ok: false, error: 'Alamat email penerima tidak valid.' };
@@ -215,16 +246,39 @@ function sendTransactionalEmail(payload) {
     if (cfg.autoEmailEnabled === false) {
       return { ok: false, skipped: true, error: 'Email otomatis dinonaktifkan di pengaturan.' };
     }
-    if (recipientType === 'CUSTOMER' && cfg.customerEmailEnabled === false) {
-      return { ok: false, skipped: true, error: 'Email pelanggan dinonaktifkan di pengaturan.' };
+    if (recipientType === 'CUSTOMER') {
+      if (cfg.customerEmailEnabled === false) {
+        return { ok: false, skipped: true, error: 'Email pelanggan dinonaktifkan di pengaturan.' };
+      }
+      if (Array.isArray(cfg.enabledCustomerTypes) && cfg.enabledCustomerTypes.length > 0 && emailType && cfg.enabledCustomerTypes.indexOf(emailType) === -1) {
+        return { ok: false, skipped: true, error: 'Jenis email pelanggan ' + emailType + ' dinonaktifkan.' };
+      }
+      var hasRealAdmin =
+        (cfgAdmin && cfgAdmin.indexOf('@') !== -1 && cfgAdmin.toLowerCase() !== PLACEHOLDER) ||
+        (settingsAdmin && settingsAdmin.indexOf('@') !== -1 && settingsAdmin.toLowerCase() !== PLACEHOLDER);
+      var recLower = recipient.toLowerCase();
+      var matchesAdmin =
+        (resolvedAdmin && recLower === resolvedAdmin.toLowerCase() && (!hasRealAdmin || recLower !== PLACEHOLDER)) ||
+        (cfgAdmin && recLower === cfgAdmin.toLowerCase() && (!hasRealAdmin || recLower !== PLACEHOLDER)) ||
+        (settingsAdmin && recLower === settingsAdmin.toLowerCase() && (!hasRealAdmin || recLower !== PLACEHOLDER));
+      if (emailType !== 'TEST_EMAIL' && emailType !== 'ADMIN_MESSAGE' && matchesAdmin) {
+        return { ok: true, skipped: true, reason: 'CUSTOMER_RECIPIENT_MATCHES_ADMIN' };
+      }
     }
-    if (recipientType === 'ADMIN' && cfg.adminEmailEnabled === false) {
-      return { ok: false, skipped: true, error: 'Email admin dinonaktifkan di pengaturan.' };
+    if (recipientType === 'ADMIN') {
+      if (cfg.adminEmailEnabled === false) {
+        return { ok: false, skipped: true, error: 'Email admin dinonaktifkan di pengaturan.' };
+      }
+      if (Array.isArray(cfg.enabledAdminTypes) && cfg.enabledAdminTypes.length > 0 && emailType && cfg.enabledAdminTypes.indexOf(emailType) === -1) {
+        return { ok: false, skipped: true, error: 'Jenis email admin ' + emailType + ' dinonaktifkan.' };
+      }
     }
   }
 
   var resolved = resolveEmailContentByType(payload, cfg);
-  var subject = resolved.subject;
+  var subject = typeof formatEmailSubjectGas === 'function'
+    ? formatEmailSubjectGas(resolved.subject)
+    : resolved.subject;
   var rawLogoSetting = (payload && payload.emailLogoUrl) || (cfg && cfg.emailLogoUrl) || '';
   var fallbackLogoUrl = resolveGasLogoUrl(rawLogoSetting, payload && payload.appUrl);
   var logoBlob = resolveEmailLogoBlob(payload, cfg, fallbackLogoUrl);

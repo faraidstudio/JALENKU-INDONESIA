@@ -28,22 +28,39 @@ import {
   verifyRequestAuth,
   verifyRequestAuthDetailed,
 } from '../services/firebaseAdmin.js';
+import crypto from 'node:crypto';
 import { getMidtransPublicConfig } from '../services/midtrans.js';
 import { dispatchEmail, isGasConfigured } from '../services/gasEmail.js';
-import type { CategoryRecord, ProductRecord, UserRecord, VoucherRecord, VoucherUsageRecord } from '../../src/types/index.js';
+import { getRuntimeGasCredentials } from '../services/workspaceContext.js';
+import {
+  broadcastStoreStatusNotification,
+  getVapidConfig,
+  registerDevicePushSubscription,
+  sendPushToTarget,
+  unregisterDevicePushSubscription,
+} from '../services/webPush.js';
+import type { CategoryRecord, ProductRecord, StoreStatus, UserRecord, VoucherRecord, VoucherUsageRecord } from '../../src/types/index.js';
 import { formatWibDateOnly, generateId, nowWibIso, sanitizeText, signSessionToken } from '../utils/crypto.js';
 import { resolveCheckoutFormType } from '../../src/utils/checkoutForm.js';
 
 export const publicRouter = Router();
 
 async function buildPublicConfigPayload() {
-  const [settings, adminHash, midtransPublic, gasConfigured] = await Promise.all([
+  const [settings, adminHash, midtransPublic, gasConfigured, vapid] = await Promise.all([
     getSettingsMap(),
     getStoredPreviewAdminHash(),
     getMidtransPublicConfig(),
     isGasConfigured(),
+    getVapidConfig().catch(() => null),
   ]);
   const firebaseWeb = getFirebaseWebConfig();
+  const maintenanceMode = settings.maintenance_mode === 'true';
+  const rawStoreStatus = String(settings.store_status || '').trim().toUpperCase();
+  const storeStatus: StoreStatus = maintenanceMode
+    ? 'MAINTENANCE'
+    : rawStoreStatus === 'TUTUP' || rawStoreStatus === 'MAINTENANCE' || rawStoreStatus === 'SIBUK'
+      ? (rawStoreStatus as StoreStatus)
+      : 'BUKA';
 
   return {
     appName: settings.app_name || 'JALENKU INDONESIA',
@@ -57,7 +74,19 @@ async function buildPublicConfigPayload() {
     operationalHours:
       settings.operational_hours ||
       'Senin – Minggu, 08:00 – 22:00 WIB',
-    maintenanceMode: settings.maintenance_mode === 'true',
+    maintenanceMode,
+    storeStatus,
+    storeStatusNote:
+      settings.store_status_note ??
+      (storeStatus === 'MAINTENANCE'
+        ? 'Sistem sedang dalam pemeliharaan berkala. Silakan kembali beberapa saat lagi.'
+        : storeStatus === 'TUTUP'
+          ? 'Toko sedang tutup sementara di luar jam operasional.'
+          : storeStatus === 'SIBUK'
+            ? 'Toko buka dengan antrean pesanan tinggi. Estimasi proses sedikit lebih lama.'
+            : 'Toko buka normal. Pesanan diproses otomatis & manual dengan cepat.'),
+    storeStatusUpdatedAt: settings.store_status_updated_at || '',
+    vapidPublicKey: vapid?.publicKey || '',
     primaryColor: settings.primary_color || '#033EDD',
     pointValueRupiah: Number(settings.point_value_rupiah || 100),
     firebaseWeb,
@@ -275,14 +304,14 @@ publicRouter.post('/auth/sync', async (req, res) => {
           : 'Google Sheets belum siap atau belum dapat diakses.';
     }
 
-    if (isNew && user.email) {
+    if (isNew && user.email && user.role !== 'admin') {
       const emailConfig = await getEmailConfig();
       await dispatchEmail({
         recipient: user.email,
         recipientType: 'CUSTOMER',
         emailType: 'WELCOME',
         relatedId: user.user_id,
-        subject: 'Selamat Datang di JALENKU INDONESIA!',
+        subject: 'Selamat Datang di 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔!',
         title: 'Akun Anda Berhasil Terdaftar',
         recipientName: user.nama,
         bodyLines: [
@@ -296,7 +325,7 @@ publicRouter.post('/auth/sync', async (req, res) => {
           recipientType: 'ADMIN',
           emailType: 'NEW_CUSTOMER',
           relatedId: user.user_id,
-          subject: `[ADMIN JALENKU] Pelanggan Baru: ${user.nama}`,
+          subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pelanggan Baru: ${user.nama}`,
           title: 'Registrasi Pelanggan Baru',
           recipientName: 'Admin JALENKU',
           bodyLines: [`Pelanggan baru mendaftar: ${user.nama} (${user.email}).`],
@@ -433,5 +462,112 @@ publicRouter.post('/auth/preview-login', async (req, res) => {
     res.json({ token, user: customer });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal login preview' });
+  }
+});
+
+// Device Web Push Subscription (Persisted to Google Sheets via GAS)
+publicRouter.post('/push/subscribe', async (req, res) => {
+  try {
+    const subscription = req.body?.subscription as
+      | { endpoint?: string; keys?: { p256dh?: string; auth?: string } }
+      | undefined;
+    const endpoint = String(subscription?.endpoint || req.body?.endpoint || '').trim();
+    const p256dh = String(subscription?.keys?.p256dh || req.body?.p256dh || '').trim();
+    const auth = String(subscription?.keys?.auth || req.body?.auth || '').trim();
+    const deviceLabel = sanitizeText(req.body?.deviceLabel, 80);
+
+    let userId = 'VISITOR';
+    let role = 'guest';
+    const principal = await verifyRequestAuth(req.headers.authorization);
+    if (principal) {
+      const users = await readSheet<UserRecord>('Users');
+      const found = users.find(
+        (u) =>
+          u.firebase_uid === principal.uid ||
+          (principal.email && u.email.toLowerCase() === principal.email.toLowerCase())
+      );
+      userId = found?.user_id || principal.uid;
+      role = found?.role || principal.role || 'customer';
+    }
+
+    const saved = await registerDevicePushSubscription({
+      userId,
+      role,
+      endpoint,
+      p256dh,
+      auth,
+      userAgent: req.headers['user-agent'],
+      deviceLabel,
+    });
+    res.json({ ok: true, subscription: saved });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mendaftarkan notifikasi perangkat' });
+  }
+});
+
+publicRouter.post('/push/unsubscribe', async (req, res) => {
+  try {
+    const endpoint = String(req.body?.endpoint || '').trim();
+    const removed = await unregisterDevicePushSubscription(endpoint);
+    res.json({ ok: true, removed });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menonaktifkan notifikasi perangkat' });
+  }
+});
+
+// GAS -> Backend Webhook for Device Status-Bar Push Notifications
+publicRouter.post('/webhooks/gas-push', async (req, res) => {
+  try {
+    const gasCreds = await getRuntimeGasCredentials();
+    const expectedSecret = String(gasCreds.sharedSecret || '').trim();
+    const providedSecret = String(req.headers['x-gas-secret'] || req.body?.secret || '').trim();
+    if (!expectedSecret || !providedSecret) {
+      res.status(401).json({ error: 'Unauthorized: GAS shared secret diperlukan.' });
+      return;
+    }
+    const a = Buffer.from(expectedSecret);
+    const b = Buffer.from(providedSecret);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      res.status(401).json({ error: 'Unauthorized: GAS shared secret tidak valid.' });
+      return;
+    }
+
+    const storeStatus = String(req.body?.storeStatus || '').trim().toUpperCase();
+    const title = sanitizeText(req.body?.title, 120);
+    const body = sanitizeText(req.body?.body, 320);
+    const url = sanitizeText(req.body?.url, 200) || '/';
+    const userId = sanitizeText(req.body?.userId, 80);
+    const audience =
+      req.body?.audience === 'admins' || req.body?.audience === 'customers' || req.body?.audience === 'user'
+        ? req.body.audience
+        : 'all';
+
+    if (storeStatus === 'BUKA' || storeStatus === 'TUTUP' || storeStatus === 'MAINTENANCE' || storeStatus === 'SIBUK') {
+      const result = await broadcastStoreStatusNotification({
+        storeStatus: storeStatus as StoreStatus,
+        note: body,
+        customTitle: title,
+        audience: audience === 'user' ? 'all' : audience,
+      });
+      res.json({ ok: true, ...result });
+      return;
+    }
+
+    if (!title || !body) {
+      res.status(400).json({ error: 'Title dan body notifikasi wajib diisi.' });
+      return;
+    }
+
+    const result = await sendPushToTarget({
+      audience,
+      userId,
+      title,
+      body,
+      url,
+      statusType: 'GAS',
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memicu push notification GAS' });
   }
 });

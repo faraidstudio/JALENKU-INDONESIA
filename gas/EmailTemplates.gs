@@ -11,6 +11,34 @@ function escapeHtmlGas(str) {
     .replace(/"/g, '&quot;');
 }
 
+var BOLD_BRAND_SUBJECT_GAS = '𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔';
+
+function formatEmailSubjectGas(rawSubject) {
+  var clean = String(rawSubject || '').replace(/^\s+|\s+$/g, '');
+  clean = clean
+    .replace(/^\s*\[JALENKU INDONESIA\]\s*/i, BOLD_BRAND_SUBJECT_GAS + ' — ')
+    .replace(/^\s*\[ADMIN JALENKU\]\s*/i, 'Admin ' + BOLD_BRAND_SUBJECT_GAS + ' — ')
+    .replace(/^\s*\[KONFIRMASI ADMIN\]\s*/i, 'Konfirmasi Admin ' + BOLD_BRAND_SUBJECT_GAS + ' — ')
+    .replace(/^\s*\[TEST\]\s*/i, '')
+    .replace(/[\[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^\s+|\s+$/g, '');
+
+  clean = clean
+    .replace(/ADMIN JALENKU(?:\s+INDONESIA)?/gi, 'Admin ' + BOLD_BRAND_SUBJECT_GAS)
+    .replace(/JALENKU INDONESIA/gi, BOLD_BRAND_SUBJECT_GAS);
+
+  return clean || BOLD_BRAND_SUBJECT_GAS;
+}
+
+function highlightBrandHtmlGas(escapedText, colorHex) {
+  var hex = colorHex || '#0F172A';
+  return String(escapedText || '').replace(
+    /JALENKU INDONESIA/gi,
+    '<strong style="font-weight:800;color:' + hex + ';">JALENKU INDONESIA</strong>'
+  );
+}
+
 function extractDriveFileIdGas(rawUrl) {
   var str = String(rawUrl || '').trim();
   if (!str) return '';
@@ -73,23 +101,23 @@ function buildJalenkuEmailHtml(params, cfg, overrideAppUrl) {
     : '';
 
   var bodyParagraphs = (params.bodyLines || []).map(function (line) {
-    return '<p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#334155;">' + escapeHtmlGas(line) + '</p>';
+    return '<p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#334155;">' + highlightBrandHtmlGas(escapeHtmlGas(line), '#0F172A') + '</p>';
   }).join('');
 
   var noteBox = params.highlightBox
     ? '<div style="margin:18px 0;padding:14px 16px;border-radius:10px;background:#EFF6FF;border:1px solid #BFDBFE;font-size:13px;line-height:1.6;color:#1E3A8A;">' +
         '<div style="font-weight:700;margin-bottom:4px;">' + escapeHtmlGas(params.highlightTitle || 'Informasi Penting') + '</div>' +
-        '<div>' + escapeHtmlGas(params.highlightBox) + '</div>' +
+        '<div>' + highlightBrandHtmlGas(escapeHtmlGas(params.highlightBox), '#1E3A8A') + '</div>' +
       '</div>'
     : '';
 
   return '<!doctype html><html><body style="margin:0;padding:24px;background:#F1F5F9;font-family:\'Plus Jakarta Sans\',Arial,sans-serif;color:#0F172A;">' +
     '<div style="max-width:600px;margin:0 auto;background:#FFFFFF;border-radius:12px;overflow:hidden;border:1px solid #E2E8F0;">' +
     '<div style="background:' + color + ';padding:24px 28px;text-align:center;color:#FFFFFF;">' + logoHtml +
-    '<div style="font-size:15px;font-weight:800;letter-spacing:0.02em;color:#FFFFFF;margin-top:8px;">JALENKU INDONESIA</div>' +
+    '<div style="font-size:16px;font-weight:900;letter-spacing:0.03em;color:#FFFFFF;margin-top:8px;"><strong style="font-weight:900;">JALENKU INDONESIA</strong></div>' +
     '<div style="font-size:12px;color:#DBEAFE;margin-top:3px;">Pusat Produk Digital Terpercaya</div></div>' +
     '<div style="padding:28px;">' +
-    '<h2 style="margin:0 0 12px;font-size:20px;color:#0F172A;">' + escapeHtmlGas(params.title) + '</h2>' +
+    '<h2 style="margin:0 0 12px;font-size:20px;color:#0F172A;">' + highlightBrandHtmlGas(escapeHtmlGas(params.title), '#0F172A') + '</h2>' +
     '<p style="margin:0 0 16px;font-size:14px;color:#334155;">Halo ' + escapeHtmlGas(params.recipientName || 'Pelanggan') + ',</p>' +
     bodyParagraphs +
     noteBox +
@@ -97,7 +125,7 @@ function buildJalenkuEmailHtml(params, cfg, overrideAppUrl) {
     cta +
     '</div>' +
     '<div style="background:#F8FAFC;padding:18px 28px;border-top:1px solid #E2E8F0;font-size:12px;color:#64748B;">' +
-    escapeHtmlGas(footer) + '</div></div></body></html>';
+    highlightBrandHtmlGas(escapeHtmlGas(footer), '#334155') + '</div></div></body></html>';
 }
 
 function buildBillingEmailHtml(params, cfg) {
@@ -117,10 +145,11 @@ function resolveEmailContentByType(payload, cfg) {
   var overrideAppUrl = String(payload.appUrl || '').trim().replace(/\/+$/, '');
   var appUrl = (overrideAppUrl && !isLocalhostGasUrl(overrideAppUrl)) ? overrideAppUrl : (scriptCfg.appUrl || 'https://jalenkuindonesia.vercel.app');
 
-  // 1. Cek Custom Template Override dari sheet Email_Settings
-  var customTpl = cfg && cfg.customTemplates && cfg.customTemplates[emailType];
+  // 1. Cek Custom Template Override dari sheet Email_Settings (khusus sesuai peran)
+  var customTplKey = recipientType === 'ADMIN' ? ('ADMIN_' + emailType) : emailType;
+  var customTpl = cfg && cfg.customTemplates && cfg.customTemplates[customTplKey];
   if (customTpl && customTpl.bodyHtml) {
-    var customSubject = customTpl.subject || payload.subject || ('[JALENKU INDONESIA] ' + emailType);
+    var customSubject = formatEmailSubjectGas(customTpl.subject || payload.subject || (BOLD_BRAND_SUBJECT_GAS + ' — ' + emailType));
     var resolvedCustomLogo = resolveGasLogoUrl(cfg && cfg.emailLogoUrl, appUrl);
     var customBody = String(customTpl.bodyHtml)
       .replace(/\{\{nama\}\}/g, escapeHtmlGas(recipientName))
@@ -137,7 +166,7 @@ function resolveEmailContentByType(payload, cfg) {
   // 2. Jika backend sudah mengirimkan htmlBody lengkap, gunakan langsung
   if (payload.htmlBody && String(payload.htmlBody).trim() !== '') {
     return {
-      subject: payload.subject || ('[JALENKU INDONESIA] ' + emailType),
+      subject: formatEmailSubjectGas(payload.subject || (BOLD_BRAND_SUBJECT_GAS + ' — ' + emailType)),
       htmlBody: String(payload.htmlBody)
     };
   }
@@ -146,7 +175,7 @@ function resolveEmailContentByType(payload, cfg) {
   var d = payload.templateData || {};
   var map = {
     WELCOME: {
-      subject: 'Selamat Datang di JALENKU INDONESIA!',
+      subject: 'Selamat Datang di ' + BOLD_BRAND_SUBJECT_GAS + '!',
       title: 'Akun Anda Berhasil Terdaftar',
       bodyLines: [
         'Terima kasih telah bergabung di JALENKU INDONESIA — Pusat Pembelian Produk Digital Murah, Mudah, Cepat, dan Terpercaya.',
@@ -156,28 +185,28 @@ function resolveEmailContentByType(payload, cfg) {
       ctaUrl: appUrl + '/products'
     },
     NEW_CUSTOMER: {
-      subject: '[ADMIN JALENKU] Pelanggan Baru: ' + (recipientName || relatedId),
+      subject: 'Admin ' + BOLD_BRAND_SUBJECT_GAS + ' — Pelanggan Baru: ' + (recipientName || relatedId),
       title: 'Registrasi Pelanggan Baru',
       bodyLines: ['Pelanggan baru telah mendaftar di JALENKU INDONESIA.'],
       ctaLabel: 'Buka Panel Admin',
       ctaUrl: appUrl + '/admin?tab=customers'
     },
     ORDER_CREATED: {
-      subject: '[JALENKU INDONESIA] Konfirmasi Pesanan ' + relatedId,
+      subject: BOLD_BRAND_SUBJECT_GAS + ' — Konfirmasi Pesanan ' + relatedId,
       title: 'Pesanan Anda Telah Dibuat',
       bodyLines: ['Pesanan Anda berhasil dibuat dan menunggu penyelesaian pembayaran.'],
       ctaLabel: 'Selesaikan Pembayaran',
       ctaUrl: appUrl + '/dashboard?tab=orders&order=' + encodeURIComponent(relatedId)
     },
     NEW_ORDER: {
-      subject: '[ADMIN JALENKU] Pesanan Baru ' + relatedId,
+      subject: 'Admin ' + BOLD_BRAND_SUBJECT_GAS + ' — Pesanan Baru ' + relatedId,
       title: 'Pesanan Baru Masuk',
       bodyLines: ['Terdapat pesanan baru masuk dengan nomor ' + relatedId + '.'],
       ctaLabel: 'Lihat Pesanan',
       ctaUrl: appUrl + '/admin?tab=orders-all'
     },
     PAYMENT_SUCCESS: {
-      subject: '[JALENKU INDONESIA] Pembayaran Berhasil — ' + relatedId,
+      subject: BOLD_BRAND_SUBJECT_GAS + ' — Pembayaran Berhasil — ' + relatedId,
       title: 'Pembayaran Anda Berhasil Diterima',
       bodyLines: [
         'Pembayaran Anda telah terverifikasi. Pesanan Anda saat ini menunggu proses dan konfirmasi manual oleh tim Admin kami.',
@@ -187,21 +216,21 @@ function resolveEmailContentByType(payload, cfg) {
       ctaUrl: appUrl + '/dashboard?tab=orders&order=' + encodeURIComponent(relatedId)
     },
     MANUAL_ORDER_REQUIRED: {
-      subject: '[KONFIRMASI ADMIN] Pesanan Baru ' + relatedId,
+      subject: 'Konfirmasi Admin ' + BOLD_BRAND_SUBJECT_GAS + ' — Pesanan Baru ' + relatedId,
       title: 'Pesanan Menunggu Konfirmasi Admin',
       bodyLines: ['Pesanan ' + relatedId + ' telah dibayar dan menunggu konfirmasi serta pengiriman dari Admin.'],
       ctaLabel: 'Konfirmasi di Admin',
       ctaUrl: appUrl + '/admin?tab=orders-pending'
     },
     PAYMENT_EXPIRED: {
-      subject: '[JALENKU INDONESIA] Pembayaran Kedaluwarsa / Dibatalkan — ' + relatedId,
+      subject: BOLD_BRAND_SUBJECT_GAS + ' — Pembayaran Kedaluwarsa / Dibatalkan — ' + relatedId,
       title: 'Status Pembayaran Diperbarui',
       bodyLines: ['Batas waktu pembayaran untuk pesanan ' + relatedId + ' telah berakhir atau dibatalkan. Anda dapat membuat pesanan baru kapan saja.'],
       ctaLabel: 'Belanja Lagi',
       ctaUrl: appUrl + '/products'
     },
     ORDER_COMPLETED: {
-      subject: '[JALENKU INDONESIA] Pesanan Selesai — ' + relatedId,
+      subject: BOLD_BRAND_SUBJECT_GAS + ' — Pesanan Selesai — ' + relatedId,
       title: 'Pesanan Anda Telah Selesai Diproses',
       bodyLines: ['Pesanan ' + relatedId + ' telah dikonfirmasi selesai oleh Admin JALENKU INDONESIA.'],
       highlightTitle: 'Catatan / Akses Produk',
@@ -210,91 +239,91 @@ function resolveEmailContentByType(payload, cfg) {
       ctaUrl: appUrl + '/dashboard?tab=orders&order=' + encodeURIComponent(relatedId)
     },
     PRODUCT_DELIVERED: {
-      subject: '[JALENKU INDONESIA] Produk Digital Dikirim — ' + relatedId,
+      subject: BOLD_BRAND_SUBJECT_GAS + ' — Produk Digital Dikirim — ' + relatedId,
       title: 'Produk Digital Anda Siap Digunakan',
       bodyLines: ['Detail akses atau lisensi produk untuk pesanan ' + relatedId + ' telah dikirimkan.'],
       ctaLabel: 'Buka Dashboard Pelanggan',
       ctaUrl: appUrl + '/dashboard?tab=orders&order=' + encodeURIComponent(relatedId)
     },
     ORDER_REFUNDED: {
-      subject: '[JALENKU INDONESIA] Pembatalan & Refund — ' + relatedId,
+      subject: BOLD_BRAND_SUBJECT_GAS + ' — Pembatalan & Refund — ' + relatedId,
       title: 'Transaksi Dibatalkan & Pengembalian Dana Diproses',
       bodyLines: ['Transaksi ' + relatedId + ' telah dibatalkan dan proses refund telah dicatat oleh Admin.'],
       ctaLabel: 'Lihat Riwayat Transaksi',
       ctaUrl: appUrl + '/dashboard?tab=orders&order=' + encodeURIComponent(relatedId)
     },
     ORDER_CANCELLED: {
-      subject: '[JALENKU INDONESIA] Pesanan Dibatalkan — ' + relatedId,
+      subject: BOLD_BRAND_SUBJECT_GAS + ' — Pesanan Dibatalkan — ' + relatedId,
       title: 'Pesanan Anda Telah Dibatalkan',
       bodyLines: ['Pesanan ' + relatedId + ' telah dibatalkan sebelum pembayaran diselesaikan.'],
       ctaLabel: 'Belanja Lagi',
       ctaUrl: appUrl + '/products'
     },
     SUBSCRIPTION_REMINDER: {
-      subject: '[JALENKU INDONESIA] Pengingat Masa Aktif Langganan — ' + relatedId,
+      subject: BOLD_BRAND_SUBJECT_GAS + ' — Pengingat Masa Aktif Langganan — ' + relatedId,
       title: 'Masa Aktif Langganan Mendekati Berakhir',
       bodyLines: ['Layanan langganan Anda akan segera berakhir. Segera perpanjang agar akses tetap lancar tanpa terputus.'],
       ctaLabel: 'Perpanjang Sekarang',
       ctaUrl: appUrl + '/dashboard?tab=subscriptions'
     },
     RENEWAL_CONFIRMED: {
-      subject: '[JALENKU INDONESIA] Perpanjangan Langganan Berhasil — ' + relatedId,
+      subject: BOLD_BRAND_SUBJECT_GAS + ' — Perpanjangan Langganan Berhasil — ' + relatedId,
       title: 'Langganan Anda Berhasil Diperpanjang',
       bodyLines: ['Terima kasih! Masa aktif langganan Anda telah berhasil diperpanjang.'],
       ctaLabel: 'Lihat Langganan',
       ctaUrl: appUrl + '/dashboard?tab=subscriptions'
     },
     VOUCHER_REDEEMED: {
-      subject: '[JALENKU INDONESIA] Penukaran Poin Voucher Berhasil',
+      subject: BOLD_BRAND_SUBJECT_GAS + ' — Penukaran Poin Voucher Berhasil',
       title: 'Penukaran Poin Berhasil',
       bodyLines: ['Selamat! Poin loyalitas Anda berhasil ditukarkan menjadi kode voucher diskon JALENKU INDONESIA.'],
       ctaLabel: 'Gunakan Voucher Sekarang',
       ctaUrl: appUrl + '/products'
     },
     BILLING_NEW: {
-      subject: '[JALENKU INDONESIA] Tagihan Baru — ' + relatedId,
+      subject: BOLD_BRAND_SUBJECT_GAS + ' — Tagihan Baru — ' + relatedId,
       title: 'Tagihan Layanan Baru',
       bodyLines: ['Terdapat tagihan baru dengan nomor ' + relatedId + ' untuk akun Anda.'],
       ctaLabel: 'Bayar Tagihan',
       ctaUrl: appUrl + '/dashboard?tab=billing&pay=' + encodeURIComponent(relatedId)
     },
     BILLING_REMINDER: {
-      subject: '[JALENKU INDONESIA] Pengingat Tagihan Jatuh Tempo — ' + relatedId,
+      subject: BOLD_BRAND_SUBJECT_GAS + ' — Pengingat Tagihan Jatuh Tempo — ' + relatedId,
       title: 'Pengingat Jatuh Tempo Tagihan',
       bodyLines: ['Tagihan ' + relatedId + ' akan segera jatuh tempo. Mohon selesaikan pembayaran tepat waktu.'],
       ctaLabel: 'BAYAR SEKARANG',
       ctaUrl: appUrl + '/dashboard?tab=billing&pay=' + encodeURIComponent(relatedId)
     },
     BILLING_OVERDUE: {
-      subject: '[JALENKU INDONESIA] Pemberitahuan Keterlambatan Tagihan — ' + relatedId,
+      subject: BOLD_BRAND_SUBJECT_GAS + ' — Pemberitahuan Keterlambatan Tagihan — ' + relatedId,
       title: 'Tagihan Melewati Tanggal Jatuh Tempo',
       bodyLines: ['Tagihan ' + relatedId + ' telah melewati batas waktu jatuh tempo. Mohon segera lakukan pembayaran.'],
       ctaLabel: 'BAYAR SEKARANG',
       ctaUrl: appUrl + '/dashboard?tab=billing&pay=' + encodeURIComponent(relatedId)
     },
     BILLING_UPCOMING: {
-      subject: '[ADMIN JALENKU] Pengingat Tagihan Pelanggan — ' + relatedId,
+      subject: 'Admin ' + BOLD_BRAND_SUBJECT_GAS + ' — Pengingat Tagihan Pelanggan — ' + relatedId,
       title: 'Tagihan Pelanggan Mendekati Jatuh Tempo',
       bodyLines: ['Tagihan ' + relatedId + ' telah dikirimkan pengingat jatuh tempo kepada pelanggan.'],
       ctaLabel: 'Lihat Daftar Tagihan',
       ctaUrl: appUrl + '/admin?tab=billing'
     },
     BILLING_PAID: {
-      subject: '[JALENKU INDONESIA] Konfirmasi Tagihan Lunas — ' + relatedId,
+      subject: BOLD_BRAND_SUBJECT_GAS + ' — Konfirmasi Tagihan Lunas — ' + relatedId,
       title: 'Pembayaran Tagihan Lunas',
       bodyLines: ['Terima kasih, tagihan ' + relatedId + ' telah kami terima dan berstatus LUNAS.'],
       ctaLabel: 'Lihat Riwayat Tagihan',
       ctaUrl: appUrl + '/dashboard?tab=billing'
     },
     ADMIN_MESSAGE: {
-      subject: payload.subject || '[JALENKU INDONESIA] Pesan dari Admin',
+      subject: payload.subject || (BOLD_BRAND_SUBJECT_GAS + ' — Pesan dari Admin'),
       title: payload.title || 'Pesan Resmi dari Tim Admin',
       bodyLines: payload.bodyLines || [String(d.message || 'Terdapat pembaruan dari Admin JALENKU INDONESIA.')],
       ctaLabel: 'Buka Dashboard',
       ctaUrl: appUrl + '/dashboard'
     },
     TEST_EMAIL: {
-      subject: '[TEST] Pengujian Koneksi Email GAS JALENKU INDONESIA',
+      subject: 'Uji Koneksi Email GAS ' + BOLD_BRAND_SUBJECT_GAS,
       title: 'Pengujian Sistem Email GAS Berhasil',
       bodyLines: [
         'Email uji ini membuktikan koneksi Web App Google Apps Script ke sistem JALENKU INDONESIA berjalan normal dengan zona waktu Asia/Jakarta (WIB).'
@@ -303,13 +332,13 @@ function resolveEmailContentByType(payload, cfg) {
   };
 
   var tpl = map[emailType] || {
-    subject: payload.subject || '[JALENKU INDONESIA] Informasi Akun',
+    subject: payload.subject || (BOLD_BRAND_SUBJECT_GAS + ' — Informasi Akun'),
     title: payload.title || 'Pemberitahuan Sistem JALENKU INDONESIA',
     bodyLines: payload.bodyLines || ['Terdapat pembaruan status pada akun Anda di JALENKU INDONESIA.']
   };
 
   return {
-    subject: payload.subject || tpl.subject,
+    subject: formatEmailSubjectGas(payload.subject || tpl.subject),
     htmlBody: buildJalenkuEmailHtml({
       title: payload.title || tpl.title,
       recipientName: recipientName,

@@ -20,6 +20,7 @@ import {
   readCachedPublicConfig,
 } from '../services/storeCache';
 import { useToast } from './ToastContext';
+import { ensureAutoPushSubscribed } from '../services/pushRegistration';
 import type { PublicAppConfig, UserRecord } from '../types';
 
 interface AuthContextValue {
@@ -85,10 +86,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const syncWithBackend = useCallback(async () => {
+  const syncWithBackend = useCallback(async (): Promise<UserRecord> => {
     const res = await apiRequest<{ user: UserRecord }>('/api/auth/sync', { method: 'POST' });
     setUser(res.user);
+    return res.user;
   }, []);
+
+  const triggerAutoPushForUser = useCallback(
+    (targetUserId?: string, allowPrompt = true) => {
+      if (typeof window === 'undefined' || !targetUserId) return;
+      const vapidKey = (appConfig?.vapidPublicKey || '').trim();
+      let shouldRequest = false;
+
+      if (allowPrompt && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+        const sessionPromptKey = `jalenku_push_prompt_${targetUserId}`;
+        try {
+          if (!window.sessionStorage.getItem(sessionPromptKey)) {
+            window.sessionStorage.setItem(sessionPromptKey, '1');
+            shouldRequest = true;
+          }
+        } catch {
+          shouldRequest = true;
+        }
+      }
+
+      void ensureAutoPushSubscribed({
+        vapidPublicKey: vapidKey || undefined,
+        requestPermissionIfDefault: shouldRequest,
+        silent: true,
+      }).catch(() => {});
+    },
+    [appConfig?.vapidPublicKey]
+  );
 
 function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
   const apiKey = (import.meta.env.VITE_FIREBASE_API_KEY || '').trim();
@@ -185,6 +214,11 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
     };
   }, [initialCachedConfig, loadConfig, syncWithBackend]);
 
+  useEffect(() => {
+    if (!user?.user_id) return;
+    triggerAutoPushForUser(user.user_id, true);
+  }, [user?.user_id, triggerAutoPushForUser]);
+
   const buildAuthError = (err: unknown): Error => {
     const code = (err as { code?: string })?.code || '';
     const projectId = appConfig?.firebaseWeb?.projectId || appConfig?.integrations?.firebaseProjectId || '';
@@ -220,8 +254,9 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
       const cred = await signInWithPopup(firebaseAuthInstance, provider);
       const token = await cred.user.getIdToken(true);
       setAuthToken(token);
-      await syncWithBackend();
+      const syncedUser = await syncWithBackend();
       setAuthModalOpen(false);
+      triggerAutoPushForUser(syncedUser.user_id, true);
     } catch (err) {
       setAuthToken(null);
       throw buildAuthError(err);
@@ -270,6 +305,7 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
     setAuthToken(res.token);
     setUser(res.user);
     setAuthModalOpen(false);
+    triggerAutoPushForUser(res.user.user_id, true);
   };
 
   const previewAdminLogin = async (password: string) => {
@@ -280,6 +316,7 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
     setAuthToken(res.token);
     setUser(res.user);
     setAuthModalOpen(false);
+    triggerAutoPushForUser(res.user.user_id, true);
   };
 
   const claimFirstAdmin = async (payload: { nama: string; email: string; password: string }) => {
@@ -291,6 +328,7 @@ function readViteEnvFirebaseConfig(): PublicAppConfig['firebaseWeb'] {
     setUser(res.user);
     await loadConfig();
     setAuthModalOpen(false);
+    triggerAutoPushForUser(res.user.user_id, true);
   };
 
   const logout = async () => {

@@ -9,6 +9,7 @@ import {
 } from '../services/googleSheets.js';
 import { createSnapTransaction } from '../services/midtrans.js';
 import { dispatchEmail } from '../services/gasEmail.js';
+import { sendUserPushNotification } from '../services/webPush.js';
 import { markNotificationRead } from '../services/notifications.js';
 import { refreshSubscriptionStatuses } from '../services/subscriptions.js';
 import type {
@@ -46,7 +47,7 @@ customerRouter.get('/customer/dashboard', async (req: AuthedRequest, res) => {
     const mySubs = subs.filter((s) => s.user_id === user.user_id);
     const myBills = bills.filter((b) => b.user_id === user.user_id);
     const myPoints = points.filter((p) => p.user_id === user.user_id);
-    const myNotifs = notifications.filter((n) => n.user_id === user.user_id);
+    const myNotifs = notifications.filter((n) => n.user_id === user.user_id || n.user_id === 'ALL');
 
     res.json({
       user,
@@ -58,7 +59,7 @@ customerRouter.get('/customer/dashboard', async (req: AuthedRequest, res) => {
         tagihanBelumDibayar: myBills.filter(
           (b) => b.status_tagihan === 'BELUM DIBAYAR' || b.status_tagihan === 'TERLAMBAT' || b.status_tagihan === 'MENUNGGU PEMBAYARAN'
         ).length,
-        unreadNotifCount: myNotifs.filter((n) => n.status_baca === 'BELUM').length,
+        unreadNotifCount: myNotifs.filter((n) => n.user_id !== 'ALL' && n.status_baca === 'BELUM').length,
       },
       recentOrders: myOrders.sort((a, b) => b.tanggal_order.localeCompare(a.tanggal_order)).slice(0, 5),
       upcomingBills: myBills.filter((b) => b.status_tagihan !== 'LUNAS' && b.status_tagihan !== 'DIBATALKAN'),
@@ -197,6 +198,15 @@ customerRouter.post('/customer/subscriptions/:id/renew', async (req: AuthedReque
       subtotal: amount,
     });
 
+    void sendUserPushNotification({
+      userId: user.user_id,
+      title: `Perpanjangan ${sub.nama_produk}`,
+      body: `Order ${orderId} sebesar Rp ${amount.toLocaleString('id-ID')} siap dibayar.`,
+      url: `/dashboard?tab=orders&order=${orderId}`,
+      tag: `order-${orderId}`,
+      statusType: 'ORDER_CREATED',
+    });
+
     res.json({ order, snapToken: snap.snapToken, midtransMode: snap.mode });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal membuat order perpanjangan' });
@@ -267,6 +277,15 @@ customerRouter.post('/customer/billing/:id/pay', async (req: AuthedRequest, res)
       ...bill,
       order_id: orderId,
       status_tagihan: 'MENUNGGU PEMBAYARAN',
+    });
+
+    void sendUserPushNotification({
+      userId: user.user_id,
+      title: `Pembayaran Tagihan ${bill.billing_id}`,
+      body: `Order ${orderId} sebesar Rp ${amount.toLocaleString('id-ID')} siap dibayar.`,
+      url: `/dashboard?tab=orders&order=${orderId}`,
+      tag: `bill-${bill.billing_id}`,
+      statusType: 'ORDER_CREATED',
     });
 
     res.json({ order, snapToken: snap.snapToken, midtransMode: snap.mode });
@@ -373,7 +392,7 @@ customerRouter.post('/customer/vouchers/redeem', async (req: AuthedRequest, res)
         recipientType: 'CUSTOMER',
         emailType: 'VOUCHER_REDEEMED',
         relatedId: personalCode,
-        subject: `[JALENKU INDONESIA] Penukaran Poin Berhasil — Kode ${personalCode}`,
+        subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Penukaran Poin Berhasil — Kode ${personalCode}`,
         title: 'Voucher Anda Siap Digunakan',
         recipientName: user.nama,
         bodyLines: [
@@ -381,6 +400,15 @@ customerRouter.post('/customer/vouchers/redeem', async (req: AuthedRequest, res)
           `Gunakan kode voucher berikut saat checkout: ${personalCode}`,
         ],
         uniqueKey: `VOUCHER_REDEEM:${personalCode}`,
+      });
+
+      void sendUserPushNotification({
+        userId: user.user_id,
+        title: `Penukaran Poin Berhasil!`,
+        body: `Voucher ${voucher.nama_voucher} (${personalCode}) siap digunakan saat checkout.`,
+        url: '/dashboard?tab=vouchers',
+        tag: `voucher-${personalCode}`,
+        statusType: 'VOUCHER_REDEEMED',
       });
 
       return { personalVoucher, remainingPoints: user.total_poin - voucher.biaya_poin };
@@ -396,7 +424,7 @@ customerRouter.get('/customer/notifications', async (req: AuthedRequest, res) =>
   try {
     const all = await readSheet<NotificationRecord>('Notifications');
     const mine = all
-      .filter((n) => n.user_id === req.userRecord!.user_id)
+      .filter((n) => n.user_id === req.userRecord!.user_id || n.user_id === 'ALL')
       .sort((a, b) => b.tanggal.localeCompare(a.tanggal));
     res.json({ notifications: mine });
   } catch (err) {

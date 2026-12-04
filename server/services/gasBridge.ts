@@ -6,6 +6,17 @@ export interface GasBridgeBaseResponse {
   error?: string;
 }
 
+const READ_ONLY_GAS_ACTIONS = new Set([
+  'readSheet',
+  'readSheetsBatch',
+  'getWorkspaceConfig',
+  'testSheets',
+  'testDrive',
+  'ping',
+]);
+const inFlightGasReads = new Map<string, Promise<unknown>>();
+const GAS_REQUEST_TIMEOUT_MS = 25_000;
+
 export async function callGasWebApp<T extends GasBridgeBaseResponse>(
   action: string,
   payload: Record<string, unknown> = {},
@@ -25,42 +36,80 @@ export async function callGasWebApp<T extends GasBridgeBaseResponse>(
     throw new Error('URL Web App GAS tidak valid. Pastikan memakai https://script.google.com/...');
   }
 
-  const response = await fetch(webAppUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    redirect: 'follow',
-    body: JSON.stringify({
-      ...payload,
-      secret: sharedSecret,
-      action,
-    }),
-  });
+  const dedupeKey = READ_ONLY_GAS_ACTIONS.has(action)
+    ? `${webAppUrl}:${action}:${JSON.stringify(payload)}`
+    : '';
 
-  const rawText = await response.text();
-  const trimmed = rawText.trim();
-
-  if (
-    trimmed.startsWith('<') ||
-    trimmed.toLowerCase().includes('<!doctype html') ||
-    response.url.includes('accounts.google.com')
-  ) {
-    throw new Error(
-      'Google Apps Script mengembalikan halaman HTML/Login alih-alih JSON. Pastikan saat Deploy Web App di Google Apps Script Anda memilih "Execute as: Me" dan "Who has access: Anyone".'
-    );
+  if (dedupeKey) {
+    const existing = inFlightGasReads.get(dedupeKey);
+    if (existing) {
+      return (await existing) as T;
+    }
   }
 
-  let parsed: T;
-  try {
-    parsed = JSON.parse(trimmed) as T;
-  } catch {
-    throw new Error(
-      `Respon Google Apps Script bukan JSON valid (HTTP ${response.status}). Periksa kembali URL deployment /exec Anda.`
-    );
+  const execPromise = (async (): Promise<T> => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), GAS_REQUEST_TIMEOUT_MS);
+    try {
+      const response = await fetch(webAppUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        redirect: 'follow',
+        signal: controller.signal,
+        body: JSON.stringify({
+          ...payload,
+          secret: sharedSecret,
+          action,
+        }),
+      });
+
+      const rawText = await response.text();
+      const trimmed = rawText.trim();
+
+      if (
+        trimmed.startsWith('<') ||
+        trimmed.toLowerCase().includes('<!doctype html') ||
+        response.url.includes('accounts.google.com')
+      ) {
+        throw new Error(
+          'Google Apps Script mengembalikan halaman HTML/Login alih-alih JSON. Pastikan saat Deploy Web App di Google Apps Script Anda memilih "Execute as: Me" dan "Who has access: Anyone".'
+        );
+      }
+
+      let parsed: T;
+      try {
+        parsed = JSON.parse(trimmed) as T;
+      } catch {
+        throw new Error(
+          `Respon Google Apps Script bukan JSON valid (HTTP ${response.status}). Periksa kembali URL deployment /exec Anda.`
+        );
+      }
+
+      if (!response.ok || parsed.ok === false) {
+        throw new Error(parsed.error || `GAS HTTP ${response.status}`);
+      }
+
+      return parsed;
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new Error('Permintaan ke Google Apps Script melebihi batas waktu (25 detik). Silakan coba lagi.');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  })();
+
+  if (dedupeKey) {
+    inFlightGasReads.set(dedupeKey, execPromise);
+    try {
+      return await execPromise;
+    } finally {
+      if (inFlightGasReads.get(dedupeKey) === execPromise) {
+        inFlightGasReads.delete(dedupeKey);
+      }
+    }
   }
 
-  if (!response.ok || parsed.ok === false) {
-    throw new Error(parsed.error || `GAS HTTP ${response.status}`);
-  }
-
-  return parsed;
+  return execPromise;
 }

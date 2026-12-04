@@ -308,5 +308,13 @@ export async function ensureWorkspaceHydratedFromCloud(): Promise<void> {
       hydrationInFlight = null;
     });
   }
+
+  // If spreadsheetId is already available from headers/env/workspace file,
+  // don't stall the incoming request waiting for an extra GAS getWorkspaceConfig call.
+  if (cfg.spreadsheetId) {
+    void hydrationInFlight.catch(() => {});
+    return;
+  }
+
   await hydrationInFlight;
 }

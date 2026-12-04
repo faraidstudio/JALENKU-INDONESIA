@@ -68,6 +68,9 @@ function doPost(e) {
     if (action === 'appendRow') {
       return jsonResponse(appendRowBridge(payload));
     }
+    if (action === 'appendRowsBatch') {
+      return jsonResponse(appendRowsBatchBridge(payload));
+    }
     if (action === 'upsertRow') {
       return jsonResponse(upsertRowBridge(payload));
     }
@@ -95,6 +98,15 @@ function doPost(e) {
     if (action === 'deleteDriveFile') {
       return jsonResponse(deleteDriveFileBridge(payload));
     }
+    if (action === 'notifyPush') {
+      return jsonResponse(sendDevicePushWebhook(payload));
+    }
+    if (action === 'getVapidConfig') {
+      return jsonResponse(getVapidConfigBridge(payload));
+    }
+    if (action === 'saveVapidConfig') {
+      return jsonResponse(saveVapidConfigBridge(payload));
+    }
 
     return jsonResponse({ ok: false, error: 'Unknown action: ' + action });
   } catch (err) {
@@ -105,11 +117,11 @@ function doPost(e) {
 /**
  * Jalankan fungsi ini SEKALI di Google Apps Script Editor
  * untuk memberikan izin Gmail/MailApp, SpreadsheetApp, dan DriveApp
- * serta memastikan sheet dasar tersedia.
+ * serta memastikan sheet dasar dan properti VAPID tersedia.
  */
 function setupDatabase() {
   var ss = getDatabaseSpreadsheet();
-  var required = ['Billing', 'Email_Logs', 'Email_Queue', 'Billing_Reminders', 'Email_Settings', 'Settings'];
+  var required = ['Billing', 'Email_Logs', 'Email_Queue', 'Billing_Reminders', 'Email_Settings', 'Settings', 'Push_Subscriptions'];
   for (var i = 0; i < required.length; i++) {
     if (!ss.getSheetByName(required[i])) {
       ss.insertSheet(required[i]);
@@ -118,6 +130,7 @@ function setupDatabase() {
   var rootFolder = getRootDriveFolder();
   ensureDriveSubfoldersMap(rootFolder);
   var quota = MailApp.getRemainingDailyQuota();
+  var vapidSync = getVapidConfigBridge({ spreadsheetId: ss.getId(), syncSubjectIfMissing: true });
 
   return {
     ok: true,
@@ -126,7 +139,9 @@ function setupDatabase() {
     rootFolderId: rootFolder.getId(),
     rootFolderName: rootFolder.getName(),
     remainingDailyEmailQuota: quota,
-    message: 'Database Spreadsheet, Folder Drive, dan izin Gmail/MailApp GAS siap digunakan.'
+    vapidConfigured: Boolean(vapidSync && vapidSync.publicKey && vapidSync.privateKey),
+    vapidSubject: vapidSync ? vapidSync.subject : '',
+    message: 'Database Spreadsheet, Folder Drive, izin Gmail/MailApp, dan konfigurasi Web Push GAS siap digunakan.'
   };
 }
 

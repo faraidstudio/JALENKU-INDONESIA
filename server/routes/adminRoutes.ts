@@ -3,6 +3,7 @@ import multer from 'multer';
 import { requireAdmin, type AuthedRequest } from '../middleware/auth.js';
 import {
   appendSheetRow,
+  appendSheetRows,
   clearSheetRows,
   deleteSheetRow,
   deleteSheetRowsWhere,
@@ -21,6 +22,7 @@ import {
   syncSheetsBidirectional,
   testSheetsConnection,
   upsertSheetRow,
+  writeAllSheetRows,
 } from '../services/googleSheets.js';
 import {
   createFolderStructure,
@@ -73,6 +75,15 @@ import {
   runBillingReminderScheduler,
 } from '../services/billing.js';
 import { createNotification, recordAdminLog } from '../services/notifications.js';
+import {
+  broadcastStoreInfoPush,
+  broadcastStoreStatusNotification,
+  getVapidStatusForAdmin,
+  registerDevicePushSubscription,
+  sendPushToTarget,
+  sendUserPushNotification,
+  syncOrRegenerateVapidForAdmin,
+} from '../services/webPush.js';
 import type {
   AdminLogRecord,
   BillingRecord,
@@ -86,7 +97,9 @@ import type {
   PaymentRecord,
   PointRecord,
   ProductRecord,
+  PushSubscriptionRecord,
   SettingRecord,
+  StoreStatus,
   SubscriptionRecord,
   UserRecord,
   VoucherRecord,
@@ -376,19 +389,15 @@ adminRouter.post('/admin/stock', async (req: AuthedRequest, res) => {
     res.status(400).json({ error: 'Produk dan minimal 1 kode digital wajib diisi.' });
     return;
   }
-  const added: DigitalStockRecord[] = [];
-  for (const code of lines) {
-    const rec: DigitalStockRecord = {
-      kode_id: generateId('STK'),
-      product_id: productId,
-      kode_digital: code,
-      status_stok: 'TERSEDIA',
-      order_id: '',
-      tanggal_penggunaan: '',
-    };
-    await appendSheetRow<DigitalStockRecord>('Digital_Stock', rec);
-    added.push(rec);
-  }
+  const added: DigitalStockRecord[] = lines.map((code) => ({
+    kode_id: generateId('STK'),
+    product_id: productId,
+    kode_digital: code,
+    status_stok: 'TERSEDIA',
+    order_id: '',
+    tanggal_penggunaan: '',
+  }));
+  await appendSheetRows<DigitalStockRecord>('Digital_Stock', added);
   await recordAdminLog(req.userRecord!.firebase_uid, 'TAMBAH_STOK_DIGITAL', `${added.length} kode untuk ${productId}`);
   res.json({ addedCount: added.length, added });
 });
@@ -439,32 +448,54 @@ adminRouter.post('/admin/orders/:id/fulfill', async (req: AuthedRequest, res) =>
 
   const adminNote = sanitizeText(req.body.result ?? req.body.catatan, 1500);
   const nextStatus = req.body.status === 'DIPROSES' ? 'DIPROSES' : 'SELESAI';
+  const sendEmail =
+    req.body.sendEmail !== undefined
+      ? Boolean(req.body.sendEmail)
+      : nextStatus === 'SELESAI';
   const now = nowWibIso();
   const appUrl = getAppBaseUrl();
   const orderItems = items.filter((i) => i.order_id === order.order_id);
   const productSummary = orderItems.map((i) => `${i.nama_produk} (${i.jumlah}x)`).join(', ') || 'Produk Digital';
 
   const allocatedCodes: string[] = [];
+  let stocksToSave: DigitalStockRecord[] | null = null;
+  let singleStockToUpsert: DigitalStockRecord | null = null;
+
   if (nextStatus === 'SELESAI') {
     const stocks = await readSheet<DigitalStockRecord>('Digital_Stock');
     const alreadyAssigned = stocks.some((s) => s.order_id === order.order_id);
     if (!alreadyAssigned) {
+      const updatedStockList = [...stocks];
+      let touchedCount = 0;
       for (const item of orderItems) {
-        const available = stocks.filter(
-          (s) => s.product_id === item.product_id && s.status_stok === 'TERSEDIA'
-        );
-        if (available.length >= item.jumlah) {
-          for (let k = 0; k < item.jumlah; k++) {
-            const stk = available[k];
-            await upsertSheetRow<DigitalStockRecord>('Digital_Stock', 'kode_id', {
-              ...stk,
+        const availableIndices: number[] = [];
+        for (let idx = 0; idx < updatedStockList.length; idx++) {
+          const s = updatedStockList[idx];
+          if (s.product_id === item.product_id && s.status_stok === 'TERSEDIA') {
+            availableIndices.push(idx);
+            if (availableIndices.length >= item.jumlah) break;
+          }
+        }
+        if (availableIndices.length >= item.jumlah) {
+          for (const idx of availableIndices) {
+            const updatedStk: DigitalStockRecord = {
+              ...updatedStockList[idx],
               status_stok: 'TERPAKAI',
               order_id: order.order_id,
               tanggal_penggunaan: now,
-            });
-            allocatedCodes.push(`${item.nama_produk}: ${stk.kode_digital}`);
+            };
+            updatedStockList[idx] = updatedStk;
+            singleStockToUpsert = updatedStk;
+            touchedCount++;
+            allocatedCodes.push(`${item.nama_produk}: ${updatedStk.kode_digital}`);
           }
         }
+      }
+      if (touchedCount > 1) {
+        stocksToSave = updatedStockList;
+        singleStockToUpsert = null;
+      } else if (touchedCount === 0) {
+        singleStockToUpsert = null;
       }
     }
   }
@@ -480,54 +511,91 @@ adminRouter.post('/admin/orders/:id/fulfill', async (req: AuthedRequest, res) =>
     tanggal_selesai: nextStatus === 'SELESAI' ? now : order.tanggal_selesai,
     catatan: noteSegments.join(' | '),
   };
-  await upsertSheetRow<OrderRecord>('Orders', 'order_id', updated);
-  await createNotification({
-    userId: order.user_id,
-    judul: nextStatus === 'SELESAI' ? `Pesanan ${order.order_id} Dikonfirmasi & Selesai` : `Pesanan ${order.order_id} Sedang Diproses`,
-    pesan: adminNote
-      ? `Catatan Admin: ${adminNote}`
-      : `Pesanan ${order.order_id} (${productSummary}) telah dikonfirmasi oleh Admin dan berstatus ${nextStatus}.`,
-    jenis: 'TRANSAKSI',
-  });
 
-  if (nextStatus === 'SELESAI') {
-    await dispatchEmail({
-      recipient: order.email,
-      recipientType: 'CUSTOMER',
-      emailType: 'ORDER_COMPLETED',
-      relatedId: order.order_id,
-      subject: `[JALENKU INDONESIA] Pesanan ${order.order_id} Dikonfirmasi & Selesai`,
-      title: 'Pesanan Digital Anda Telah Dikonfirmasi',
-      recipientName: order.nama_pelanggan,
-      bodyLines: [
-        'Pesanan Anda telah dikonfirmasi dan diselesaikan oleh tim Admin JALENKU INDONESIA.',
-        ...(allocatedCodes.length ? [`Kode / Data Produk: ${allocatedCodes.join(', ')}`] : []),
-        ...(adminNote
-          ? [
-              `Catatan Admin: ${adminNote}`,
-              'Anda juga dapat melihat catatan serta rincian pesanan ini di menu Riwayat Pembelian akun Anda.',
-            ]
-          : ['Silakan periksa dashboard akun Anda untuk melihat detail transaksi dan status pesanan.']),
-      ],
-      details: [
-        { label: 'Nomor Order', value: order.order_id },
-        { label: 'Produk', value: productSummary },
-        { label: 'Total Pembayaran', value: `Rp ${Number(order.total_bayar || 0).toLocaleString('id-ID')}` },
-        { label: 'Status Pesanan', value: 'SELESAI' },
-        ...(adminNote ? [{ label: 'Catatan Admin', value: adminNote }] : []),
-      ],
-      ctaLabel: 'Lihat Riwayat Pembelian',
-      ctaUrl: `${appUrl}/dashboard?tab=orders&order=${order.order_id}`,
-      uniqueKey: `ORDER_COMPLETED:${order.order_id}:${Date.now()}`,
-      forceResend: true,
-    });
+  const parallelTasks: Array<Promise<unknown>> = [
+    upsertSheetRow<OrderRecord>('Orders', 'order_id', updated),
+    createNotification({
+      userId: order.user_id,
+      judul: nextStatus === 'SELESAI' ? `Pesanan ${order.order_id} Dikonfirmasi & Selesai` : `Pesanan ${order.order_id} Sedang Diproses`,
+      pesan: adminNote
+        ? `Catatan Admin: ${adminNote}`
+        : `Pesanan ${order.order_id} (${productSummary}) telah dikonfirmasi oleh Admin dan berstatus ${nextStatus}.`,
+      jenis: 'TRANSAKSI',
+    }),
+    recordAdminLog(
+      req.userRecord!.firebase_uid,
+      'CONFIRM_FULFILL_ORDER',
+      `${order.order_id} -> ${nextStatus}${adminNote ? ' (dengan catatan)' : ''}`
+    ),
+  ];
+
+  if (stocksToSave) {
+    parallelTasks.push(writeAllSheetRows<DigitalStockRecord>('Digital_Stock', stocksToSave));
+  } else if (singleStockToUpsert) {
+    parallelTasks.push(upsertSheetRow<DigitalStockRecord>('Digital_Stock', 'kode_id', singleStockToUpsert));
   }
 
-  await recordAdminLog(
-    req.userRecord!.firebase_uid,
-    'CONFIRM_FULFILL_ORDER',
-    `${order.order_id} -> ${nextStatus}${adminNote ? ' (dengan catatan)' : ''}`
-  );
+  if (sendEmail && order.email) {
+    parallelTasks.push(
+      dispatchEmail({
+        recipient: order.email,
+        recipientType: 'CUSTOMER',
+        emailType: nextStatus === 'SELESAI' ? 'ORDER_COMPLETED' : 'ADMIN_MESSAGE',
+        relatedId: order.order_id,
+        subject:
+          nextStatus === 'SELESAI'
+            ? `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pesanan ${order.order_id} Dikonfirmasi & Selesai`
+            : `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pesanan ${order.order_id} Sedang Diproses`,
+        title:
+          nextStatus === 'SELESAI'
+            ? 'Pesanan Digital Anda Telah Dikonfirmasi'
+            : 'Pesanan Anda Sedang Diproses Admin',
+        recipientName: order.nama_pelanggan,
+        bodyLines: [
+          nextStatus === 'SELESAI'
+            ? 'Pesanan Anda telah dikonfirmasi dan diselesaikan oleh tim Admin JALENKU INDONESIA.'
+            : 'Pesanan Anda sedang diproses secara manual oleh tim Admin JALENKU INDONESIA.',
+          ...(allocatedCodes.length ? [`Kode / Data Produk: ${allocatedCodes.join(', ')}`] : []),
+          ...(adminNote
+            ? [
+                `Catatan Admin: ${adminNote}`,
+                'Anda juga dapat melihat catatan serta rincian pesanan ini di menu Riwayat Pembelian akun Anda.',
+              ]
+            : ['Silakan periksa dashboard akun Anda untuk melihat detail transaksi dan status pesanan.']),
+        ],
+        details: [
+          { label: 'Nomor Order', value: order.order_id },
+          { label: 'Produk', value: productSummary },
+          { label: 'Total Pembayaran', value: `Rp ${Number(order.total_bayar || 0).toLocaleString('id-ID')}` },
+          { label: 'Status Pesanan', value: nextStatus },
+          ...(adminNote ? [{ label: 'Catatan Admin', value: adminNote }] : []),
+        ],
+        ctaLabel: 'Lihat Riwayat Pembelian',
+        ctaUrl: `${appUrl}/dashboard?tab=orders&order=${order.order_id}`,
+        uniqueKey: `ORDER_${nextStatus}:${order.order_id}:${Date.now()}`,
+        forceResend: true,
+      })
+    );
+  }
+
+  if (order.user_id) {
+    parallelTasks.push(
+      sendUserPushNotification({
+        userId: order.user_id,
+        title:
+          nextStatus === 'SELESAI'
+            ? `Pesanan ${order.order_id} Selesai!`
+            : `Pesanan ${order.order_id} Sedang Diproses`,
+        body: adminNote
+          ? `Catatan Admin: ${adminNote}`
+          : `Status pesanan (${productSummary}) diperbarui ke ${nextStatus}.`,
+        url: `/dashboard?tab=orders&order=${order.order_id}`,
+        tag: `order-${order.order_id}`,
+      })
+    );
+  }
+
+  await Promise.all(parallelTasks);
   res.json({ order: updated });
 });
 
@@ -632,13 +700,20 @@ adminRouter.post('/admin/customers/:id/notify', async (req: AuthedRequest, res) 
   const sendEmail = Boolean(req.body.sendEmail);
 
   await createNotification({ userId: user.user_id, judul, pesan, jenis: 'SISTEM' });
+  await sendUserPushNotification({
+    userId: user.user_id,
+    title: `JALENKU INDONESIA — ${judul}`,
+    body: pesan,
+    url: '/dashboard?tab=notifications',
+    tag: `msg-${user.user_id}`,
+  });
   if (sendEmail && user.email) {
     await dispatchEmail({
       recipient: user.email,
       recipientType: 'CUSTOMER',
       emailType: 'ADMIN_MESSAGE',
       relatedId: user.user_id,
-      subject: `[JALENKU INDONESIA] ${judul}`,
+      subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — ${judul}`,
       title: judul,
       recipientName: user.nama,
       bodyLines: [pesan],
@@ -781,7 +856,7 @@ adminRouter.post('/admin/billing/:id/remind', async (req: AuthedRequest, res) =>
     recipientType: 'CUSTOMER',
     emailType: 'BILLING_REMINDER',
     relatedId: bill.billing_id,
-    subject: `[JALENKU INDONESIA] Pengingat Tagihan ${bill.billing_id} — ${bill.nama_tagihan}`,
+    subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pengingat Tagihan ${bill.billing_id} — ${bill.nama_tagihan}`,
     title: 'Pengingat Pembayaran Tagihan',
     recipientName: bill.nama_pelanggan,
     bodyLines: [
@@ -837,6 +912,14 @@ adminRouter.get('/admin/email-settings', async (_req, res) => {
 
 adminRouter.put('/admin/email-settings', async (req: AuthedRequest, res) => {
   const saved = await saveEmailConfig(req.body.config);
+  const cleanAdmin = String(saved?.adminEmail || '').trim();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanAdmin) && cleanAdmin.toLowerCase() !== 'admin@jalenku.id') {
+    await upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+      setting_key: 'email_admin',
+      setting_value: cleanAdmin,
+      deskripsi: 'Email resmi Admin toko (tersinkron dengan Email_Settings)',
+    }).catch(() => {});
+  }
   await recordAdminLog(req.userRecord!.firebase_uid, 'UPDATE_EMAIL_SETTINGS', 'Pembaruan konfigurasi & jadwal jatuh tempo email');
   res.json({ config: saved });
 });
@@ -958,6 +1041,7 @@ const PROTECTED_SETTING_KEYS = new Set([
   'midtrans_sandbox_server_key',
   'midtrans_production_server_key',
   'gas_shared_secret',
+  'vapid_private_key',
 ]);
 
 function filterPublicAdminSettings(settings: Record<string, string>): Record<string, string> {
@@ -1006,6 +1090,10 @@ adminRouter.put('/admin/settings', async (req: AuthedRequest, res) => {
     return;
   }
   const existing = await readSheet<SettingRecord>('Settings');
+  const prevMaint = existing.find((s) => s.setting_key === 'maintenance_mode')?.setting_value === 'true';
+  const prevStatus = String(existing.find((s) => s.setting_key === 'store_status')?.setting_value || 'BUKA');
+  const prevHours = String(existing.find((s) => s.setting_key === 'operational_hours')?.setting_value || '').trim();
+  const prevAnnouncement = String(existing.find((s) => s.setting_key === 'announcement')?.setting_value || '').trim();
   const updatedKeys: string[] = [];
   for (const [key, val] of Object.entries(updates)) {
     if (PROTECTED_SETTING_KEYS.has(key)) continue;
@@ -1017,8 +1105,320 @@ adminRouter.put('/admin/settings', async (req: AuthedRequest, res) => {
       deskripsi: found?.deskripsi || '',
     });
   }
+
+  // Keep Email_Settings.adminEmail synchronized with Settings.email_admin
+  const nextAdminEmail = String(updates.email_admin || '').trim();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextAdminEmail) && nextAdminEmail.toLowerCase() !== 'admin@jalenku.id') {
+    try {
+      const currentEmailCfg = await getEmailConfig();
+      if (currentEmailCfg.adminEmail.trim().toLowerCase() !== nextAdminEmail.toLowerCase()) {
+        await saveEmailConfig({ ...currentEmailCfg, adminEmail: nextAdminEmail });
+      }
+    } catch {
+      // ignore non-fatal sync error
+    }
+  }
+
+  const nextMaint = updates.maintenance_mode === 'true';
+  if (updates.maintenance_mode !== undefined && nextMaint !== prevMaint) {
+    const syncedStatus: StoreStatus = nextMaint ? 'MAINTENANCE' : 'BUKA';
+    await Promise.all([
+      upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+        setting_key: 'store_status',
+        setting_value: syncedStatus,
+        deskripsi: 'Status operasional toko (BUKA/SIBUK/TUTUP/MAINTENANCE)',
+      }),
+      upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+        setting_key: 'store_status_updated_at',
+        setting_value: nowWibIso(),
+        deskripsi: 'Waktu terakhir pembaruan status toko',
+      }),
+    ]);
+    await broadcastStoreStatusNotification({
+      storeStatus: syncedStatus,
+      note: updates.store_status_note,
+    }).catch(() => {});
+  } else if (updates.store_status && updates.store_status !== prevStatus) {
+    const normalizedStatus = (['BUKA', 'TUTUP', 'MAINTENANCE', 'SIBUK'].includes(updates.store_status)
+      ? updates.store_status
+      : 'BUKA') as StoreStatus;
+    await upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+      setting_key: 'store_status_updated_at',
+      setting_value: nowWibIso(),
+      deskripsi: 'Waktu terakhir pembaruan status toko',
+    });
+    await broadcastStoreStatusNotification({
+      storeStatus: normalizedStatus,
+      note: updates.store_status_note,
+    }).catch(() => {});
+  }
+
+  // Trigger Web Push popup when Jam Buka Toko (operational_hours) changes
+  const nextHours = String(updates.operational_hours ?? '').trim();
+  if (updates.operational_hours !== undefined && nextHours && nextHours !== prevHours) {
+    await broadcastStoreInfoPush({
+      kind: 'HOURS',
+      title: 'JALENKU INDONESIA — Info Jam Buka Toko',
+      body: `Jam operasional layanan toko kini: ${nextHours}`,
+      url: '/',
+    }).catch(() => {});
+  }
+
+  // Trigger Web Push popup when Pengumuman / Info Pembaruan Toko changes
+  const nextAnnouncement = String(updates.announcement ?? '').trim();
+  if (updates.announcement !== undefined && nextAnnouncement && nextAnnouncement !== prevAnnouncement) {
+    await broadcastStoreInfoPush({
+      kind: 'UPDATE',
+      title: 'JALENKU INDONESIA — Info Pembaruan Toko',
+      body: nextAnnouncement,
+      url: '/',
+    }).catch(() => {});
+  }
+
   await recordAdminLog(req.userRecord!.firebase_uid, 'UPDATE_SETTINGS', updatedKeys.join(', '));
   res.json({ settings: filterPublicAdminSettings(await getSettingsMap()) });
+});
+
+// Store Status & Web Push Device Notification Management
+adminRouter.put('/admin/store-status', async (req: AuthedRequest, res) => {
+  try {
+    const rawStatus = String(req.body?.status || '').trim().toUpperCase();
+    const status: StoreStatus =
+      rawStatus === 'TUTUP' || rawStatus === 'MAINTENANCE' || rawStatus === 'SIBUK'
+        ? (rawStatus as StoreStatus)
+        : 'BUKA';
+    const note = sanitizeText(req.body?.note, 260);
+    const customTitle = sanitizeText(req.body?.customTitle, 120);
+    const operationalHours = sanitizeText(req.body?.operationalHours, 160);
+    const notifyDevices = req.body?.notifyDevices !== false;
+    const audience =
+      req.body?.audience === 'customers' || req.body?.audience === 'admins' ? req.body.audience : 'all';
+    const updatedAt = nowWibIso();
+
+    const settingWrites: Array<Promise<unknown>> = [
+      upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+        setting_key: 'store_status',
+        setting_value: status,
+        deskripsi: 'Status operasional toko (BUKA/SIBUK/TUTUP/MAINTENANCE)',
+      }),
+      upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+        setting_key: 'store_status_note',
+        setting_value: note,
+        deskripsi: 'Pesan singkat status operasional toko',
+      }),
+      upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+        setting_key: 'maintenance_mode',
+        setting_value: status === 'MAINTENANCE' ? 'true' : 'false',
+        deskripsi: 'Mode pemeliharaan',
+      }),
+      upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+        setting_key: 'store_status_updated_at',
+        setting_value: updatedAt,
+        deskripsi: 'Waktu terakhir pembaruan status toko',
+      }),
+    ];
+
+    if (operationalHours) {
+      settingWrites.push(
+        upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+          setting_key: 'operational_hours',
+          setting_value: operationalHours,
+          deskripsi: 'Jam operasional toko',
+        })
+      );
+    }
+
+    await Promise.all(settingWrites);
+
+    const effectiveNote =
+      note || (operationalHours && status === 'BUKA' ? `Jam buka toko: ${operationalHours}` : '');
+
+    const pushResult = await broadcastStoreStatusNotification({
+      storeStatus: status,
+      note: effectiveNote,
+      customTitle,
+      audience,
+      sendPush: notifyDevices,
+      recordInApp: true,
+    });
+
+    await recordAdminLog(
+      req.userRecord!.firebase_uid,
+      'UPDATE_STORE_STATUS',
+      `${status}${note ? ` (${note})` : ''} · Push ${pushResult.sent}/${pushResult.targeted} perangkat`
+    );
+
+    res.json({
+      ok: true,
+      storeStatus: status,
+      storeStatusNote: note,
+      storeStatusUpdatedAt: updatedAt,
+      maintenanceMode: status === 'MAINTENANCE',
+      pushResult,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memperbarui status toko' });
+  }
+});
+
+adminRouter.post('/admin/push/broadcast', async (req: AuthedRequest, res) => {
+  try {
+    const title = sanitizeText(req.body?.title, 120);
+    const body = sanitizeText(req.body?.body, 320);
+    const url = sanitizeText(req.body?.url, 200) || '/';
+    const statusType = sanitizeText(req.body?.statusType, 40) || 'INFO';
+    const audience =
+      req.body?.audience === 'customers' || req.body?.audience === 'admins' ? req.body.audience : 'all';
+
+    if (!title || !body) {
+      res.status(400).json({ error: 'Judul dan isi notifikasi wajib diisi.' });
+      return;
+    }
+
+    const [, pushResult] = await Promise.all([
+      createNotification({
+        userId: 'ALL',
+        judul: title,
+        pesan: body,
+        jenis: 'SISTEM',
+      }),
+      sendPushToTarget({
+        audience,
+        title,
+        body,
+        url,
+        tag: `jalenku-broadcast-${statusType.toLowerCase()}`,
+        statusType,
+      }),
+    ]);
+
+    await recordAdminLog(
+      req.userRecord!.firebase_uid,
+      'PUSH_BROADCAST',
+      `${title} -> ${pushResult.sent}/${pushResult.targeted} perangkat`
+    );
+
+    res.json({ ok: true, pushResult });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal mengirim push broadcast' });
+  }
+});
+
+adminRouter.post('/admin/push/test', async (req: AuthedRequest, res) => {
+  try {
+    const subPayload = req.body?.subscription as
+      | { endpoint?: string; keys?: { p256dh?: string; auth?: string } }
+      | undefined;
+    if (subPayload?.endpoint && subPayload.keys?.p256dh && subPayload.keys?.auth) {
+      await registerDevicePushSubscription({
+        userId: req.userRecord!.user_id,
+        role: req.userRecord!.role,
+        endpoint: subPayload.endpoint,
+        p256dh: subPayload.keys.p256dh,
+        auth: subPayload.keys.auth,
+        userAgent: req.headers['user-agent'],
+      });
+    }
+
+    const title = 'JALENKU INDONESIA — Uji Notifikasi Bilah Status';
+    const body = 'Berhasil! Perangkat ini siap menerima popup status toko buka, tutup, maintenance & pesanan.';
+    let result = await sendPushToTarget({
+      audience: 'user',
+      userId: req.userRecord!.user_id,
+      title,
+      body,
+      url: '/admin?tab=app-settings',
+      tag: 'jalenku-push-test',
+      statusType: 'TEST',
+    });
+
+    if (result.targeted === 0) {
+      result = await sendPushToTarget({
+        audience: 'admins',
+        title,
+        body,
+        url: '/admin?tab=app-settings',
+        tag: 'jalenku-push-test',
+        statusType: 'TEST',
+      });
+    }
+
+    res.json({ ok: result.sent > 0, pushResult: result });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menguji notifikasi perangkat' });
+  }
+});
+
+adminRouter.get('/admin/push/subscriptions', async (_req, res) => {
+  try {
+    const subs = await readSheet<PushSubscriptionRecord>('Push_Subscriptions');
+    const safeList = subs
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+      .map((s) => {
+        let endpointHost = '-';
+        try {
+          endpointHost = new URL(s.endpoint).hostname;
+        } catch {
+          endpointHost = '-';
+        }
+        return {
+          sub_id: s.sub_id,
+          user_id: s.user_id,
+          role: s.role,
+          device_label: s.device_label,
+          endpoint_host: endpointHost,
+          status: s.status,
+          created_at: s.created_at,
+          updated_at: s.updated_at,
+        };
+      });
+    res.json({ subscriptions: safeList });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memuat daftar perangkat push' });
+  }
+});
+
+adminRouter.delete('/admin/push/subscriptions/:id', async (req: AuthedRequest, res) => {
+  const id = sanitizeText(req.params.id, 80);
+  if (!id) {
+    res.status(400).json({ error: 'ID perangkat tidak valid.' });
+    return;
+  }
+  const ok = await deleteSheetRow<PushSubscriptionRecord>('Push_Subscriptions', 'sub_id', id);
+  if (!ok) {
+    res.status(404).json({ error: 'Perangkat tidak ditemukan.' });
+    return;
+  }
+  await recordAdminLog(req.userRecord!.firebase_uid, 'HAPUS_PUSH_DEVICE', id);
+  res.json({ ok: true });
+});
+
+adminRouter.get('/admin/push/vapid', async (_req, res) => {
+  try {
+    const vapid = await getVapidStatusForAdmin();
+    res.json({ vapid });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memuat kunci VAPID Web Push' });
+  }
+});
+
+adminRouter.post('/admin/push/vapid/sync', async (req: AuthedRequest, res) => {
+  try {
+    const regenerate = Boolean(req.body?.regenerate);
+    const subject = sanitizeText(req.body?.subject, 160);
+    const result = await syncOrRegenerateVapidForAdmin({
+      regenerate,
+      subject: subject || undefined,
+    });
+    await recordAdminLog(
+      req.userRecord!.firebase_uid,
+      regenerate ? 'REGENERATE_VAPID_GAS' : 'SYNC_VAPID_GAS',
+      `gasSynced=${result.gasSynced} subject=${result.subject}`
+    );
+    res.json({ ok: true, vapid: result });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menyinkronkan kunci VAPID ke GAS' });
+  }
 });
 
 adminRouter.get('/admin/integrations/midtrans', async (_req, res) => {
@@ -1979,7 +2379,7 @@ adminRouter.post('/admin/integrations/test-email', async (req: AuthedRequest, re
     recipientType: 'CUSTOMER',
     emailType: 'TEST_EMAIL',
     relatedId: 'TEST-SYSTEM',
-    subject: '[TEST] Pengujian Koneksi Email GAS JALENKU INDONESIA',
+    subject: 'Uji Koneksi Email GAS 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔',
     title: 'Pengujian Sistem Email Otomatis Berhasil',
     recipientName: req.userRecord!.nama,
     bodyLines: [

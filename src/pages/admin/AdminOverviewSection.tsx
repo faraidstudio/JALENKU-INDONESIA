@@ -12,6 +12,7 @@ import {
 } from 'recharts';
 import { Download, RefreshCw } from 'lucide-react';
 import { apiRequest, formatRupiah } from '../../services/api';
+import { fetchAdminCached } from '../../services/adminCache';
 import { useToast } from '../../contexts/ToastContext';
 import { downloadExcelWorkbook, getWibFileDate, getWibStampLabel } from '../../utils/excelExport';
 
@@ -49,23 +50,40 @@ export function AdminOverviewSection({ mode }: { mode: 'overview' | 'reports' })
   const [data, setData] = useState<AdminStatsResponse | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const loadStats = useCallback(async () => {
-    setLoading(true);
-    try {
+  const loadStats = useCallback(
+    async (force = false) => {
       const qs = new URLSearchParams();
       if (startDate) qs.set('startDate', startDate);
       if (endDate) qs.set('endDate', endDate);
-      const res = await apiRequest<AdminStatsResponse>(`/api/admin/stats?${qs.toString()}`);
-      setData(res);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal memuat statistik admin', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [startDate, endDate, showToast]);
+      const url = `/api/admin/stats?${qs.toString()}`;
+      let hydratedFromCache = false;
+
+      try {
+        await fetchAdminCached<AdminStatsResponse>(url, {
+          force,
+          onImmediate: (cached) => {
+            hydratedFromCache = true;
+            setData(cached);
+            setLoading(false);
+          },
+          onFresh: (fresh) => {
+            setData(fresh);
+            setLoading(false);
+          },
+        });
+        if (!hydratedFromCache) {
+          setLoading(false);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Gagal memuat statistik admin', 'error');
+        setLoading(false);
+      }
+    },
+    [startDate, endDate, showToast]
+  );
 
   useEffect(() => {
-    loadStats();
+    void loadStats();
   }, [loadStats]);
 
   const [exporting, setExporting] = useState(false);
@@ -246,7 +264,7 @@ export function AdminOverviewSection({ mode }: { mode: 'overview' | 'reports' })
             className="px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
           />
           <button
-            onClick={loadStats}
+            onClick={() => void loadStats(true)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
           >
             <RefreshCw className="w-3.5 h-3.5" />

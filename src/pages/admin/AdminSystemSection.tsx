@@ -24,6 +24,12 @@ import {
   KeyRound,
   Code2,
   Check,
+  BellRing,
+  Send,
+  Smartphone,
+  Radio,
+  Wrench,
+  Store,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -33,16 +39,39 @@ import {
   setGasResourceHints,
   setWorkspaceResourceHints,
 } from '../../services/api';
+import { fetchAdminCached, invalidateAdminCache } from '../../services/adminCache';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { StoreLogo } from '../../components/StoreLogo';
+import { PushNotificationButton } from '../../components/PWAPushControls';
+import { usePushNotifications } from '../../hooks/usePushNotifications';
 import {
   downloadExcelWorkbook,
   getWibFileDate,
   getWibStampLabel,
 } from '../../utils/excelExport';
 import { GAS_SCRIPT_FILES } from '../../constants/gasScripts';
-import type { AdminLogRecord, PointRecord, VoucherRecord } from '../../types';
+import type { AdminLogRecord, PointRecord, StoreStatus, VoucherRecord } from '../../types';
+
+interface PushDeviceView {
+  sub_id: string;
+  user_id: string;
+  role: string;
+  device_label: string;
+  endpoint_host: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface VapidAdminView {
+  publicKey: string;
+  privateKey: string;
+  subject: string;
+  source?: 'env' | 'gas_and_sheets';
+  gasConfigured: boolean;
+  gasSynced: boolean;
+}
 
 interface DriveFileItem {
   id: string;
@@ -191,6 +220,26 @@ export function AdminSystemSection({
   const [activeGasScriptName, setActiveGasScriptName] = useState<string>(GAS_SCRIPT_FILES[0].fileName);
   const [copiedGasScriptName, setCopiedGasScriptName] = useState<string | null>(null);
 
+  const { subscribed: devicePushSubscribed, enablePush, getActiveSubscriptionPayload } =
+    usePushNotifications();
+  const [storeStatusInput, setStoreStatusInput] = useState<StoreStatus>(
+    appConfig?.storeStatus || (appConfig?.maintenanceMode ? 'MAINTENANCE' : 'BUKA')
+  );
+  const [storeStatusNoteInput, setStoreStatusNoteInput] = useState<string>(
+    appConfig?.storeStatusNote || ''
+  );
+  const [notifyDevicesOnStatus, setNotifyDevicesOnStatus] = useState(true);
+  const [statusAudience, setStatusAudience] = useState<'all' | 'customers' | 'admins'>('all');
+  const [broadcastTitle, setBroadcastTitle] = useState('');
+  const [broadcastBody, setBroadcastBody] = useState('');
+  const [broadcastAudience, setBroadcastAudience] = useState<'all' | 'customers' | 'admins'>('all');
+  const [pushDevices, setPushDevices] = useState<PushDeviceView[]>([]);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [vapidInfo, setVapidInfo] = useState<VapidAdminView | null>(null);
+  const [vapidSubjectInput, setVapidSubjectInput] = useState('mailto:admin@jalenku.id');
+  const [showVapidPrivate, setShowVapidPrivate] = useState(false);
+  const [vapidBusy, setVapidBusy] = useState(false);
+
   const syncHintsFromStatus = useCallback(
     (ws: {
       spreadsheetId?: string | null;
@@ -228,70 +277,121 @@ export function AdminSystemSection({
     }
   }, [syncHintsFromStatus]);
 
-  const loadData = useCallback(async () => {
-    try {
-      if (tab === 'points' || tab === 'vouchers') {
-        const [vRes, sRes] = await Promise.all([
-          apiRequest<{ vouchers: VoucherRecord[]; points: PointRecord[] }>('/api/admin/vouchers'),
-          apiRequest<{ settings: Record<string, string> }>('/api/admin/settings'),
-        ]);
-        setVouchers(vRes.vouchers);
-        setPoints(vRes.points);
-        setSettings(sRes.settings);
-      } else if (tab === 'drive') {
-        const [dRes] = await Promise.all([
-          apiRequest<{ files: DriveFileItem[] }>('/api/admin/drive/files'),
-          loadWorkspaceStatus(true),
-        ]);
-        setDriveFiles(dRes.files);
-      } else if (tab === 'gas-scripts') {
-        const gRes = await apiRequest<{ gas: GasConfigView }>('/api/admin/integrations/gas').catch(() => null);
-        if (gRes?.gas) {
-          setGasView(gRes.gas);
-        }
-      } else if (tab === 'integrations') {
-        const [, gRes] = await Promise.all([
-          loadWorkspaceStatus(true),
-          apiRequest<{ gas: GasConfigView }>('/api/admin/integrations/gas').catch(() => null),
-        ]);
-        if (gRes?.gas) {
-          setGasView(gRes.gas);
-          setGasWebAppUrlInput(gRes.gas.webAppUrl || '');
-          setGasSharedSecretInput('');
-          setClearGasSharedSecret(false);
-          if (gRes.gas.webAppUrl) {
-            setGasResourceHints(gRes.gas.webAppUrl, undefined);
+  const loadData = useCallback(
+    async (force = false) => {
+      try {
+        if (tab === 'points' || tab === 'vouchers') {
+          const applyVouchers = (vRes: { vouchers: VoucherRecord[]; points: PointRecord[] }) => {
+            setVouchers(vRes.vouchers);
+            setPoints(vRes.points);
+          };
+          await Promise.all([
+            fetchAdminCached<{ vouchers: VoucherRecord[]; points: PointRecord[] }>('/api/admin/vouchers', {
+              force,
+              onImmediate: applyVouchers,
+              onFresh: applyVouchers,
+            }),
+            fetchAdminCached<{ settings: Record<string, string> }>('/api/admin/settings', {
+              force,
+              onImmediate: (sRes) => setSettings(sRes.settings),
+              onFresh: (sRes) => setSettings(sRes.settings),
+            }),
+          ]);
+        } else if (tab === 'drive') {
+          const [dRes] = await Promise.all([
+            apiRequest<{ files: DriveFileItem[] }>('/api/admin/drive/files'),
+            loadWorkspaceStatus(true),
+          ]);
+          setDriveFiles(dRes.files);
+        } else if (tab === 'gas-scripts') {
+          const gRes = await fetchAdminCached<{ gas: GasConfigView }>('/api/admin/integrations/gas', {
+            force,
+            onImmediate: (res) => {
+              if (res?.gas) setGasView(res.gas);
+            },
+            onFresh: (res) => {
+              if (res?.gas) setGasView(res.gas);
+            },
+          }).catch(() => null);
+          if (gRes?.gas) {
+            setGasView(gRes.gas);
+          }
+        } else if (tab === 'integrations') {
+          const [, gRes] = await Promise.all([
+            loadWorkspaceStatus(true),
+            apiRequest<{ gas: GasConfigView }>('/api/admin/integrations/gas').catch(() => null),
+          ]);
+          if (gRes?.gas) {
+            setGasView(gRes.gas);
+            setGasWebAppUrlInput(gRes.gas.webAppUrl || '');
+            setGasSharedSecretInput('');
+            setClearGasSharedSecret(false);
+            if (gRes.gas.webAppUrl) {
+              setGasResourceHints(gRes.gas.webAppUrl, undefined);
+            }
+          }
+        } else if (tab === 'app-settings' || tab === 'logs') {
+          const applySettings = (sRes: { settings: Record<string, string>; logs: AdminLogRecord[] }) => {
+            setSettings(sRes.settings);
+            setLogs(sRes.logs);
+            const rawStatus = String(
+              sRes.settings.store_status || (sRes.settings.maintenance_mode === 'true' ? 'MAINTENANCE' : 'BUKA')
+            ).toUpperCase();
+            if (rawStatus === 'BUKA' || rawStatus === 'SIBUK' || rawStatus === 'TUTUP' || rawStatus === 'MAINTENANCE') {
+              setStoreStatusInput(rawStatus);
+            }
+            setStoreStatusNoteInput(sRes.settings.store_status_note || '');
+          };
+          const applyMidtrans = (mRes: { midtrans: MidtransConfigView } | null) => {
+            if (!mRes?.midtrans) return;
+            setMidtransView(mRes.midtrans);
+            setMidtransMode(mRes.midtrans.mode);
+            setSbxMerchantId(mRes.midtrans.sandbox.merchantId || '');
+            setSbxClientKey(mRes.midtrans.sandbox.clientKey || '');
+            setPrdMerchantId(mRes.midtrans.production.merchantId || '');
+            setPrdClientKey(mRes.midtrans.production.clientKey || '');
+            setSbxServerKey('');
+            setPrdServerKey('');
+            setClearSbxServerKey(false);
+            setClearPrdServerKey(false);
+          };
+          const [, , pushRes, vapidRes] = await Promise.all([
+            fetchAdminCached<{ settings: Record<string, string>; logs: AdminLogRecord[] }>('/api/admin/settings', {
+              force,
+              onImmediate: applySettings,
+              onFresh: applySettings,
+            }),
+            tab === 'app-settings'
+              ? fetchAdminCached<{ midtrans: MidtransConfigView }>('/api/admin/integrations/midtrans', {
+                  force,
+                  onImmediate: applyMidtrans,
+                  onFresh: applyMidtrans,
+                })
+              : Promise.resolve(null),
+            tab === 'app-settings'
+              ? apiRequest<{ subscriptions: PushDeviceView[] }>('/api/admin/push/subscriptions').catch(() => null)
+              : Promise.resolve(null),
+            tab === 'app-settings'
+              ? apiRequest<{ vapid: VapidAdminView }>('/api/admin/push/vapid').catch(() => null)
+              : Promise.resolve(null),
+          ]);
+          if (pushRes?.subscriptions) {
+            setPushDevices(pushRes.subscriptions);
+          }
+          if (vapidRes?.vapid) {
+            setVapidInfo(vapidRes.vapid);
+            setVapidSubjectInput(vapidRes.vapid.subject || 'mailto:admin@jalenku.id');
           }
         }
-      } else if (tab === 'app-settings' || tab === 'logs') {
-        const [sRes, mRes] = await Promise.all([
-          apiRequest<{ settings: Record<string, string>; logs: AdminLogRecord[] }>('/api/admin/settings'),
-          tab === 'app-settings'
-            ? apiRequest<{ midtrans: MidtransConfigView }>('/api/admin/integrations/midtrans')
-            : Promise.resolve(null),
-        ]);
-        setSettings(sRes.settings);
-        setLogs(sRes.logs);
-        if (mRes?.midtrans) {
-          setMidtransView(mRes.midtrans);
-          setMidtransMode(mRes.midtrans.mode);
-          setSbxMerchantId(mRes.midtrans.sandbox.merchantId || '');
-          setSbxClientKey(mRes.midtrans.sandbox.clientKey || '');
-          setPrdMerchantId(mRes.midtrans.production.merchantId || '');
-          setPrdClientKey(mRes.midtrans.production.clientKey || '');
-          setSbxServerKey('');
-          setPrdServerKey('');
-          setClearSbxServerKey(false);
-          setClearPrdServerKey(false);
-        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Gagal memuat data sistem', 'error');
       }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal memuat data sistem', 'error');
-    }
-  }, [tab, showToast, loadWorkspaceStatus]);
+    },
+    [tab, showToast, loadWorkspaceStatus]
+  );
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -300,8 +400,184 @@ export function AdminSystemSection({
       method: 'PUT',
       body: JSON.stringify({ settings }),
     });
+    invalidateAdminCache('/api/admin/settings');
     await refreshConfig();
     showToast('Pengaturan aplikasi disimpan.', 'success');
+  };
+
+  const refreshPushDevicesList = async () => {
+    const res = await apiRequest<{ subscriptions: PushDeviceView[] }>('/api/admin/push/subscriptions').catch(
+      () => null
+    );
+    if (res?.subscriptions) setPushDevices(res.subscriptions);
+  };
+
+  const handleSaveStoreStatus = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPushBusy(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        storeStatus: StoreStatus;
+        storeStatusNote: string;
+        pushResult: { sent: number; targeted: number; failed: number };
+      }>('/api/admin/store-status', {
+        method: 'PUT',
+        body: JSON.stringify({
+          status: storeStatusInput,
+          note: storeStatusNoteInput,
+          notifyDevices: notifyDevicesOnStatus,
+          audience: statusAudience,
+        }),
+      });
+      invalidateAdminCache('/api/admin/settings');
+      await Promise.all([refreshConfig(), loadData(true)]);
+      const pushSummary = notifyDevicesOnStatus
+        ? ` Popup bilah status terkirim ke ${res.pushResult.sent}/${res.pushResult.targeted} perangkat.`
+        : '';
+      showToast(`Status toko diubah menjadi ${res.storeStatus}.${pushSummary}`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menyimpan status toko', 'error');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleSendBroadcastPush = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!broadcastTitle.trim() || !broadcastBody.trim()) {
+      showToast('Judul dan isi pengumuman popup wajib diisi.', 'error');
+      return;
+    }
+    setPushBusy(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        pushResult: { sent: number; targeted: number; failed: number };
+      }>('/api/admin/push/broadcast', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: broadcastTitle.trim(),
+          body: broadcastBody.trim(),
+          audience: broadcastAudience,
+          url: '/',
+          statusType: 'BROADCAST',
+        }),
+      });
+      setBroadcastTitle('');
+      setBroadcastBody('');
+      await refreshPushDevicesList();
+      showToast(
+        `Pengumuman popup terkirim ke ${res.pushResult.sent}/${res.pushResult.targeted} perangkat.`,
+        'success'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal mengirim popup broadcast', 'error');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleTestDevicePush = async () => {
+    setPushBusy(true);
+    try {
+      if (!devicePushSubscribed) {
+        const permRes = await enablePush();
+        if (!permRes.ok) {
+          showToast(permRes.reason || 'Izin notifikasi perangkat belum diaktifkan.', 'error');
+          return;
+        }
+      }
+      const subPayload = await getActiveSubscriptionPayload();
+      const res = await apiRequest<{
+        ok: boolean;
+        pushResult: { sent: number; targeted: number; failed: number };
+      }>('/api/admin/push/test', {
+        method: 'POST',
+        body: JSON.stringify({ subscription: subPayload }),
+      });
+      await refreshPushDevicesList();
+      if (res.ok) {
+        showToast('Berhasil! Periksa bilah status / pusat notifikasi perangkat Anda.', 'success');
+      } else {
+        showToast(
+          `Notifikasi uji coba belum terkirim (${res.pushResult.sent}/${res.pushResult.targeted}). Pastikan izin notifikasi aktif.`,
+          'info'
+        );
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal mengirim uji notifikasi perangkat', 'error');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleDeletePushDevice = async (subId: string, label: string) => {
+    const ok = await confirmAction({
+      title: 'Hapus Perangkat Notifikasi?',
+      message: `Perangkat "${label}" tidak akan lagi menerima popup bilah status hingga mendaftar ulang.`,
+      danger: true,
+      confirmLabel: 'Hapus',
+    });
+    if (!ok) return;
+    try {
+      await apiRequest(`/api/admin/push/subscriptions/${encodeURIComponent(subId)}`, {
+        method: 'DELETE',
+      });
+      await refreshPushDevicesList();
+      showToast('Perangkat notifikasi dihapus.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menghapus perangkat notifikasi', 'error');
+    }
+  };
+
+  const handleSyncVapidToGas = async (regenerate = false) => {
+    if (regenerate) {
+      const ok = await confirmAction({
+        title: 'Buat Kunci VAPID Baru?',
+        message:
+          'Membuat ulang kunci VAPID akan memperbarui VAPID_PUBLIC_KEY dan VAPID_PRIVATE_KEY di GAS & Spreadsheet. Pastikan Anda juga memperbarui Environment Variables di Vercel bila menggunakannya.',
+        confirmLabel: 'Buat & Simpan ke GAS',
+      });
+      if (!ok) return;
+    }
+    setVapidBusy(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; vapid: VapidAdminView }>('/api/admin/push/vapid/sync', {
+        method: 'POST',
+        body: JSON.stringify({
+          regenerate,
+          subject: vapidSubjectInput.trim() || undefined,
+        }),
+      });
+      setVapidInfo(res.vapid);
+      setVapidSubjectInput(res.vapid.subject);
+      showToast(
+        res.vapid.gasSynced
+          ? 'VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY & VAPID_SUBJECT berhasil disimpan ke GAS Script Properties & Spreadsheet.'
+          : 'Kunci VAPID tersimpan di Spreadsheet. Hubungkan Web App GAS lalu klik sinkronkan agar masuk ke Script Properties GAS.',
+        'success'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menyinkronkan kunci VAPID ke GAS', 'error');
+    } finally {
+      setVapidBusy(false);
+    }
+  };
+
+  const handleCopyVercelVapidEnv = async () => {
+    if (!vapidInfo) return;
+    const envBlock = [
+      `VAPID_PUBLIC_KEY=${vapidInfo.publicKey}`,
+      `VAPID_PRIVATE_KEY=${vapidInfo.privateKey}`,
+      `VAPID_SUBJECT=${vapidSubjectInput.trim() || vapidInfo.subject}`,
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(envBlock);
+      showToast('Format Environment Variables (VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT) disalin untuk Vercel.', 'success');
+    } catch {
+      showToast('Gagal menyalin ke clipboard.', 'error');
+    }
   };
 
   const commitSaveMidtrans = async () => {
@@ -327,6 +603,7 @@ export function AdminSystemSection({
       }
     );
     setMidtransView(res.midtrans);
+    invalidateAdminCache('/api/admin/integrations/midtrans');
     setMidtransMode(res.midtrans.mode);
     setSbxServerKey('');
     setPrdServerKey('');
@@ -906,8 +1183,9 @@ export function AdminSystemSection({
                             await apiRequest(`/api/admin/points/${encodeURIComponent(p.point_id)}`, {
                               method: 'DELETE',
                             });
+                            invalidateAdminCache('/api/admin/vouchers');
                             showToast('Catatan poin dihapus.', 'success');
-                            loadData();
+                            void loadData(true);
                           } catch (err) {
                             showToast(err instanceof Error ? err.message : 'Gagal menghapus catatan poin', 'error');
                           }
@@ -990,8 +1268,9 @@ export function AdminSystemSection({
               method: 'POST',
               body: JSON.stringify(newVoucher),
             });
+            invalidateAdminCache('/api/admin/vouchers');
             showToast('Voucher disimpan.', 'success');
-            loadData();
+            void loadData(true);
           }}
           className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
         >
@@ -1104,8 +1383,9 @@ export function AdminSystemSection({
                           await apiRequest(`/api/admin/vouchers/${encodeURIComponent(v.voucher_id)}`, {
                             method: 'DELETE',
                           });
+                          invalidateAdminCache('/api/admin/vouchers');
                           showToast('Voucher dihapus.', 'success');
-                          loadData();
+                          void loadData(true);
                         } catch (err) {
                           showToast(err instanceof Error ? err.message : 'Gagal menghapus voucher', 'error');
                         }
@@ -2163,6 +2443,7 @@ export function AdminSystemSection({
               <ul className="list-disc pl-5 mt-1 space-y-0.5 font-mono text-[11px]">
                 <li>SHARED_SECRET = samakan dengan GAS Shared Secret pada menu Integrasi Google</li>
                 <li>APP_URL = {typeof window !== 'undefined' ? window.location.origin : 'https://jalenkuindonesia.vercel.app'}</li>
+                <li>VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT = otomatis terisi oleh sistem saat kunci VAPID disinkronkan dari Pengaturan Aplikasi</li>
               </ul>
             </li>
             <li>
@@ -2282,8 +2563,9 @@ export function AdminSystemSection({
                   if (!ok) return;
                   try {
                     await apiRequest('/api/admin/logs', { method: 'DELETE' });
+                    invalidateAdminCache('/api/admin/settings');
                     showToast('Seluruh log aktivitas dihapus.', 'success');
-                    loadData();
+                    void loadData(true);
                   } catch (err) {
                     showToast(err instanceof Error ? err.message : 'Gagal membersihkan log aktivitas', 'error');
                   }
@@ -2343,8 +2625,9 @@ export function AdminSystemSection({
                             await apiRequest(`/api/admin/logs/${encodeURIComponent(l.log_id)}`, {
                               method: 'DELETE',
                             });
+                            invalidateAdminCache('/api/admin/settings');
                             showToast('Log aktivitas dihapus.', 'success');
-                            loadData();
+                            void loadData(true);
                           } catch (err) {
                             showToast(err instanceof Error ? err.message : 'Gagal menghapus log', 'error');
                           }
@@ -2372,8 +2655,399 @@ export function AdminSystemSection({
     <div className="space-y-6">
       {confirmationModalEl}
       <h2 className="text-lg font-bold text-slate-900 dark:text-white font-display">
-        Pengaturan Aplikasi &amp; Payment Gateway
+        Pengaturan Aplikasi, Status Toko &amp; Payment Gateway
       </h2>
+
+      {/* Store Status & Device Bilah Status Push Notification Panel */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <BellRing className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white font-display">
+                Status Toko &amp; Notifikasi Bilah Status Perangkat (Web Push + GAS)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Kirim popup notifikasi langsung ke bilah status HP atau desktop saat toko dibuka, ramai, tutup, maintenance, atau pengumuman khusus. Tersinkron dengan sheet <span className="font-mono">Push_Subscriptions</span> &amp; webhook GAS.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={pushBusy}
+            onClick={() => void handleTestDevicePush()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-xs font-semibold text-[#033EDD] dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 disabled:opacity-50"
+          >
+            <Smartphone className="w-3.5 h-3.5" />
+            Uji Notif ke Perangkat Ini
+          </button>
+        </div>
+
+        <PushNotificationButton
+          variant="banner"
+          label="Aktifkan Notifikasi Bilah Status di Perangkat Admin Ini"
+        />
+
+        <form onSubmit={handleSaveStoreStatus} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-2">
+              Pilih Status Operasional Toko Saat Ini
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+              {[
+                {
+                  id: 'BUKA' as StoreStatus,
+                  title: 'Toko Buka',
+                  desc: 'Pelanggan bebas order dan layanan berjalan normal.',
+                  icon: Store,
+                  activeClass: 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/40',
+                  dotClass: 'bg-emerald-500',
+                },
+                {
+                  id: 'SIBUK' as StoreStatus,
+                  title: 'Antrean Ramai',
+                  desc: 'Toko tetap buka dengan info estimasi proses sedikit lebih lama.',
+                  icon: Radio,
+                  activeClass: 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/40',
+                  dotClass: 'bg-amber-500',
+                },
+                {
+                  id: 'TUTUP' as StoreStatus,
+                  title: 'Toko Tutup',
+                  desc: 'Etalase menampilkan status tutup sementara sampai admin buka lagi.',
+                  icon: AlertCircle,
+                  activeClass: 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/40',
+                  dotClass: 'bg-rose-500',
+                },
+                {
+                  id: 'MAINTENANCE' as StoreStatus,
+                  title: 'Maintenance',
+                  desc: 'Mengunci halaman toko untuk pengunjung sambil menampilkan info update.',
+                  icon: Wrench,
+                  activeClass: 'border-rose-600 bg-rose-50/80 dark:bg-rose-950/50',
+                  dotClass: 'bg-rose-600',
+                },
+              ].map((opt) => {
+                const selected = storeStatusInput === opt.id;
+                const IconComp = opt.icon;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setStoreStatusInput(opt.id)}
+                    className={`p-3.5 rounded-xl border text-left transition-colors ${
+                      selected
+                        ? opt.activeClass
+                        : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                        <IconComp className="w-3.5 h-3.5 shrink-0" />
+                        {opt.title}
+                      </span>
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full ${
+                          selected ? opt.dotClass : 'bg-slate-300 dark:bg-slate-700'
+                        }`}
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 leading-snug">
+                      {opt.desc}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+            <div className="md:col-span-2">
+              <label className="block text-xs font-medium mb-1">
+                Pesan / Catatan Status untuk Popup &amp; Banner Toko (Opsional)
+              </label>
+              <input
+                type="text"
+                value={storeStatusNoteInput}
+                onChange={(e) => setStoreStatusNoteInput(e.target.value)}
+                placeholder="Contoh: Toko buka kembali hingga 22:00 WIB / Maintenance selesai estimasi 30 menit"
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Target Perangkat Popup</label>
+              <select
+                value={statusAudience}
+                onChange={(e) =>
+                  setStatusAudience(e.target.value as 'all' | 'customers' | 'admins')
+                }
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="all">Semua Perangkat Terdaftar ({pushDevices.length})</option>
+                <option value="customers">Pelanggan &amp; Pengunjung</option>
+                <option value="admins">Perangkat Admin Saja</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <label className="flex items-center gap-2 text-xs font-semibold">
+              <input
+                type="checkbox"
+                checked={notifyDevicesOnStatus}
+                onChange={(e) => setNotifyDevicesOnStatus(e.target.checked)}
+              />
+              Kirim popup notifikasi ke bilah status HP/perangkat saat status disimpan
+            </label>
+            <button
+              type="submit"
+              disabled={pushBusy}
+              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold disabled:opacity-60"
+            >
+              <Save className="w-4 h-4" />
+              Simpan Status &amp; Kirim Notif
+            </button>
+          </div>
+        </form>
+
+        {/* Custom Broadcast & Registered Devices */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 pt-4 border-t border-slate-100 dark:border-slate-800">
+          <form onSubmit={handleSendBroadcastPush} className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-4">
+            <div className="text-xs font-bold text-slate-900 dark:text-white">
+              Kirim Pengumuman Popup Khusus (Jam Buka / Pembaruan / Maintenance / Promo)
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                {
+                  label: 'Jam Buka Toko',
+                  title: 'JALENKU INDONESIA — Info Jam Buka Toko',
+                  body: `Toko beroperasi pada jam ${settings.operational_hours || 'Senin – Minggu, 08:00 – 22:00 WIB'}. Silakan pesan kapan saja di jam operasional.`,
+                },
+                {
+                  label: 'Info Pembaruan',
+                  title: 'JALENKU INDONESIA — Info Pembaruan Layanan',
+                  body: 'Sistem & katalog produk digital baru saja diperbarui dengan peningkatan kecepatan dan produk terbaru!',
+                },
+                {
+                  label: 'Jadwal Maintenance',
+                  title: 'JALENKU INDONESIA — Info Pemeliharaan Sistem',
+                  body: 'Akan dilakukan pemeliharaan sistem singkat untuk peningkatan performa. Transaksi dapat dilanjutkan setelah maintenance selesai.',
+                },
+                {
+                  label: 'Promo Voucher',
+                  title: 'JALENKU INDONESIA — Promo Spesial Hari Ini!',
+                  body: 'Jangan lewatkan potongan harga & penukaran poin voucher aktif di katalog produk digital kami.',
+                },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    setBroadcastTitle(preset.title);
+                    setBroadcastBody(preset.body);
+                  }}
+                  className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-[#033EDD] dark:hover:text-blue-400 transition-colors"
+                >
+                  + {preset.label}
+                </button>
+              ))}
+            </div>
+            <input
+              type="text"
+              value={broadcastTitle}
+              onChange={(e) => setBroadcastTitle(e.target.value)}
+              placeholder="Judul popup (misal: Info Pembaruan / Jam Buka Toko / Promo)"
+              className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+            <textarea
+              rows={2}
+              value={broadcastBody}
+              onChange={(e) => setBroadcastBody(e.target.value)}
+              placeholder="Isi pesan yang tampil di bilah status HP pelanggan..."
+              className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+            <p className="text-[11px] text-slate-500">
+              Otomatis juga mengirim popup saat status transaksi berubah, tagihan terbit/jatuh tempo, atau Jam Operasional &amp; Pengumuman disimpan.
+            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <select
+                value={broadcastAudience}
+                onChange={(e) =>
+                  setBroadcastAudience(e.target.value as 'all' | 'customers' | 'admins')
+                }
+                className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="all">Semua Perangkat</option>
+                <option value="customers">Pelanggan &amp; Pengunjung</option>
+                <option value="admins">Admin Saja</option>
+              </select>
+              <button
+                type="submit"
+                disabled={pushBusy}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#033EDD] hover:bg-[#022EA8] text-white text-xs font-semibold disabled:opacity-60"
+              >
+                <Send className="w-3.5 h-3.5" />
+                Kirim Popup Broadcast
+              </button>
+            </div>
+          </form>
+
+          <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  Perangkat Terdaftar Notif ({pushDevices.length})
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Menyimpan perangkat Android, Desktop &amp; iOS PWA di sheet <span className="font-mono">Push_Subscriptions</span>.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void refreshPushDevicesList()}
+                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-blue-700"
+                title="Muat ulang daftar perangkat"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {pushDevices.length === 0 ? (
+              <p className="text-xs text-slate-500 py-4">
+                Belum ada perangkat yang mengaktifkan izin notifikasi. Klik tombol lonceng di header atau tombol &ldquo;Uji Notif ke Perangkat Ini&rdquo;.
+              </p>
+            ) : (
+              <div className="max-h-48 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800 pr-1">
+                {pushDevices.map((d) => (
+                  <div key={d.sub_id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900 dark:text-white truncate">
+                        {d.device_label || 'Browser Device'}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {d.role} · {d.user_id} · {d.endpoint_host}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeletePushDevice(d.sub_id, d.device_label)}
+                      className="p-1.5 text-slate-400 hover:text-rose-600 shrink-0"
+                      title="Hapus perangkat"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Tips: Di iPhone/iPad (iOS 16.4+), pengunjung perlu memilih <strong>Bagikan → Tambah ke Layar Utama</strong> agar popup muncul di bilah status iOS. Di menu <strong>Kode Skrip GAS</strong> juga tersedia fungsi <span className="font-mono">notifyStoreStatusToDevices</span> untuk trigger otomatis langsung dari Google Apps Script.
+            </p>
+          </div>
+        </div>
+
+        {/* VAPID Keys Sync to GAS & Copy for Vercel Env */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-[#033EDD] dark:text-blue-400 shrink-0" />
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  Kunci VAPID Web Push (Tersimpan di GAS Script Properties &amp; Siap Salin ke Vercel)
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  {vapidInfo?.gasSynced
+                    ? 'Sudah tersimpan di Script Properties GAS & sheet Settings.'
+                    : vapidInfo?.gasConfigured
+                      ? 'Klik "Simpan & Sinkronkan ke GAS" untuk menulis kunci ke Script Properties GAS.'
+                      : 'Tersimpan di server/Spreadsheet. Hubungkan GAS lalu klik sinkronkan untuk menyimpannya di GAS.'}
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={vapidBusy || !vapidInfo}
+                onClick={() => void handleCopyVercelVapidEnv()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-xs font-semibold text-[#033EDD] dark:text-blue-300 hover:bg-blue-50 disabled:opacity-50"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Salin Env Vercel
+              </button>
+              <button
+                type="button"
+                disabled={vapidBusy}
+                onClick={() => void handleSyncVapidToGas(false)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#033EDD] hover:bg-[#022EA8] text-white text-xs font-semibold disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${vapidBusy ? 'animate-spin' : ''}`} />
+                Simpan &amp; Sinkronkan ke GAS
+              </button>
+              <button
+                type="button"
+                disabled={vapidBusy}
+                onClick={() => void handleSyncVapidToGas(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 disabled:opacity-50"
+              >
+                Buat Kunci Baru
+              </button>
+            </div>
+          </div>
+
+          {vapidInfo && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  VAPID_PUBLIC_KEY
+                </label>
+                <input
+                  type="text"
+                  readOnly
+                  value={vapidInfo.publicKey}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[11px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  VAPID_PRIVATE_KEY
+                </label>
+                <div className="flex items-center gap-1">
+                  <input
+                    type={showVapidPrivate ? 'text' : 'password'}
+                    readOnly
+                    value={vapidInfo.privateKey}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[11px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowVapidPrivate((v) => !v)}
+                    aria-label="Tampilkan atau sembunyikan private key"
+                    className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 hover:text-slate-900 dark:hover:text-white shrink-0"
+                  >
+                    {showVapidPrivate ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  VAPID_SUBJECT
+                </label>
+                <input
+                  type="text"
+                  value={vapidSubjectInput}
+                  onChange={(e) => setVapidSubjectInput(e.target.value)}
+                  placeholder="mailto:admin@jalenku.id"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[11px]"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
 
       <form onSubmit={handleSaveSettings} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
         <div className="border-b border-slate-100 dark:border-slate-800 pb-3">

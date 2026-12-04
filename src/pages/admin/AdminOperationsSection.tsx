@@ -14,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiRequest, formatDateId, formatRupiah } from '../../services/api';
+import { fetchAdminCached, invalidateAdminCache } from '../../services/adminCache';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import {
@@ -47,8 +48,10 @@ export function AdminOperationsSection({
   const [search, setSearch] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
 
-  // Professional Confirmation Modal (Optional Note)
+  // Professional Process & Confirmation Modal (Optional Note)
   const [fulfillOrder, setFulfillOrder] = useState<AdminOrder | null>(null);
+  const [fulfillStatus, setFulfillStatus] = useState<'DIPROSES' | 'SELESAI'>('DIPROSES');
+  const [fulfillSendEmail, setFulfillSendEmail] = useState(true);
   const [fulfillResult, setFulfillResult] = useState('');
 
   // Professional Cancel & Auto-Refund Modal
@@ -62,25 +65,37 @@ export function AdminOperationsSection({
   const [notifyMessage, setNotifyMessage] = useState('');
   const [notifyEmailToo, setNotifyEmailToo] = useState(true);
 
-  const loadData = useCallback(async () => {
-    try {
-      if (tab.startsWith('orders')) {
-        const res = await apiRequest<{ orders: AdminOrder[] }>('/api/admin/orders');
-        setOrders(res.orders);
-      } else if (tab === 'customers') {
-        const res = await apiRequest<{ customers: AdminCustomer[] }>('/api/admin/customers');
-        setCustomers(res.customers);
-      } else {
-        const res = await apiRequest<{ subscriptions: SubscriptionRecord[] }>('/api/admin/subscriptions');
-        setSubscriptions(res.subscriptions);
+  const loadData = useCallback(
+    async (force = false) => {
+      try {
+        if (tab.startsWith('orders')) {
+          await fetchAdminCached<{ orders: AdminOrder[] }>('/api/admin/orders', {
+            force,
+            onImmediate: (res) => setOrders(res.orders),
+            onFresh: (res) => setOrders(res.orders),
+          });
+        } else if (tab === 'customers') {
+          await fetchAdminCached<{ customers: AdminCustomer[] }>('/api/admin/customers', {
+            force,
+            onImmediate: (res) => setCustomers(res.customers),
+            onFresh: (res) => setCustomers(res.customers),
+          });
+        } else {
+          await fetchAdminCached<{ subscriptions: SubscriptionRecord[] }>('/api/admin/subscriptions', {
+            force,
+            onImmediate: (res) => setSubscriptions(res.subscriptions),
+            onFresh: (res) => setSubscriptions(res.subscriptions),
+          });
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Gagal memuat data operasional', 'error');
       }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal memuat data operasional', 'error');
-    }
-  }, [tab, showToast]);
+    },
+    [tab, showToast]
+  );
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
 
   useEffect(() => {
@@ -103,19 +118,26 @@ export function AdminOperationsSection({
     try {
       await apiRequest(`/api/admin/orders/${fulfillOrder.order_id}/fulfill`, {
         method: 'POST',
-        body: JSON.stringify({ status: 'SELESAI', result: fulfillResult.trim() }),
+        body: JSON.stringify({
+          status: fulfillStatus,
+          result: fulfillResult.trim(),
+          sendEmail: fulfillSendEmail,
+        }),
       });
+      invalidateAdminCache('/api/admin/orders');
+      invalidateAdminCache('/api/admin/subscriptions');
+      invalidateAdminCache('/api/admin/stats');
+      const noteSuffix = fulfillResult.trim() ? ' dengan catatan admin' : '';
+      const statusLabel = fulfillStatus === 'DIPROSES' ? 'ditandai sedang diproses' : 'dikonfirmasi selesai';
       showToast(
-        fulfillResult.trim()
-          ? `Pesanan ${fulfillOrder.order_id} dikonfirmasi dengan catatan & email terkirim.`
-          : `Pesanan ${fulfillOrder.order_id} dikonfirmasi selesai & email terkirim.`,
+        `Pesanan ${fulfillOrder.order_id} ${statusLabel}${noteSuffix}${fulfillSendEmail ? ' & email notifikasi terkirim' : ''}.`,
         'success'
       );
       setFulfillOrder(null);
       setFulfillResult('');
-      await loadData();
+      await loadData(true);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal mengkonfirmasi pesanan', 'error');
+      showToast(err instanceof Error ? err.message : 'Gagal memproses pesanan', 'error');
     } finally {
       setActionBusy(false);
     }
@@ -140,11 +162,13 @@ export function AdminOperationsSection({
           forceRecordOnUnsupported,
         }),
       });
+      invalidateAdminCache('/api/admin/orders');
+      invalidateAdminCache('/api/admin/stats');
       showToast(res.message, 'success');
       setRefundOrder(null);
       setRefundReason('');
       setRefundForceNeeded(null);
-      await loadData();
+      await loadData(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal memproses pembatalan/refund';
       if (msg.toLowerCase().includes('menolak refund otomatis')) {
@@ -396,7 +420,8 @@ export function AdminOperationsSection({
                           method: 'PUT',
                           body: JSON.stringify({ status: next }),
                         });
-                        loadData();
+                        invalidateAdminCache('/api/admin/customers');
+                        void loadData(true);
                       }}
                       className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#050C24] text-xs font-medium"
                     >
@@ -422,8 +447,10 @@ export function AdminOperationsSection({
                           await apiRequest(`/api/admin/customers/${encodeURIComponent(c.user_id)}`, {
                             method: 'DELETE',
                           });
+                          invalidateAdminCache('/api/admin/customers');
+                          invalidateAdminCache('/api/admin/stats');
                           showToast('Data pelanggan dihapus.', 'success');
-                          await loadData();
+                          await loadData(true);
                         } catch (err) {
                           showToast(err instanceof Error ? err.message : 'Gagal menghapus pelanggan', 'error');
                         }
@@ -554,8 +581,10 @@ export function AdminOperationsSection({
                             await apiRequest(`/api/admin/subscriptions/${encodeURIComponent(s.subscription_id)}`, {
                               method: 'DELETE',
                             });
+                            invalidateAdminCache('/api/admin/subscriptions');
+                            invalidateAdminCache('/api/admin/stats');
                             showToast('Data langganan dihapus.', 'success');
-                            await loadData();
+                            await loadData(true);
                           } catch (err) {
                             showToast(err instanceof Error ? err.message : 'Gagal menghapus langganan', 'error');
                           }
@@ -691,7 +720,7 @@ export function AdminOperationsSection({
         </div>
       </div>
 
-      {/* Professional Order Confirmation Modal (with Optional Admin Note Form) */}
+      {/* Professional Order Process & Confirmation Modal (with Optional Admin Note Form) */}
       {fulfillOrder && (
         <div
           className="fixed inset-0 z-[105] bg-[#020B2B]/70 backdrop-blur-md flex items-center justify-center p-4"
@@ -714,7 +743,7 @@ export function AdminOperationsSection({
                   </div>
                   <div className="min-w-0">
                     <div className="text-[11px] font-bold uppercase tracking-wider text-[#033EDD] dark:text-blue-400">
-                      Konfirmasi Pesanan Pelanggan
+                      Proses &amp; Konfirmasi Pesanan
                     </div>
                     <h3 className="text-base sm:text-lg font-bold text-[#041954] dark:text-white font-display truncate">
                       Order {fulfillOrder.order_id}
@@ -762,21 +791,66 @@ export function AdminOperationsSection({
               </div>
 
               <div>
+                <label className="block text-xs font-semibold text-[#041954] dark:text-slate-200 mb-1.5">
+                  Tindakan / Status Pesanan
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setFulfillStatus('DIPROSES')}
+                    className={`px-3 py-2.5 rounded-xl border text-left transition ${
+                      fulfillStatus === 'DIPROSES'
+                        ? 'border-[#033EDD] bg-blue-50 dark:bg-blue-950/60 text-[#033EDD] dark:text-blue-300'
+                        : 'border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#050C24] text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">Sedang Diproses</div>
+                    <div className="text-[11px] opacity-80">Tandai DIPROSES dulu</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFulfillStatus('SELESAI');
+                      setFulfillSendEmail(true);
+                    }}
+                    className={`px-3 py-2.5 rounded-xl border text-left transition ${
+                      fulfillStatus === 'SELESAI'
+                        ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                        : 'border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#050C24] text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">Selesaikan Pesanan</div>
+                    <div className="text-[11px] opacity-80">Langsung berstatus SELESAI</div>
+                  </button>
+                </div>
+              </div>
+
+              <div>
                 <label className="flex items-center gap-1.5 text-xs font-semibold text-[#041954] dark:text-slate-200 mb-1.5">
                   <FileText className="w-3.5 h-3.5 text-[#033EDD] dark:text-blue-400" />
-                  <span>Catatan Admin untuk Pembeli (Opsional)</span>
+                  <span>Catatan untuk Pembeli (Opsional — boleh dikosongkan)</span>
                 </label>
                 <textarea
                   rows={3}
                   value={fulfillResult}
                   onChange={(e) => setFulfillResult(e.target.value)}
-                  placeholder="Contoh: Top up berhasil dikirim ke ID tujuan, detail login akun premium, atau instruksi aktivasi... (Boleh dikosongkan)"
+                  placeholder="Tulis catatan proses, nomor resi/ID, data akun, atau informasi tambahan... (Opsional, kosongkan jika tidak diperlukan)"
                   className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#050C24] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
                 <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Catatan bersifat opsional. Jika diisi, catatan akan tampil di menu Riwayat Pembelian akun pembeli dan disertakan di dalam email notifikasi konfirmasi.
+                  Form catatan ini bersifat opsional. Jika diisi, catatan otomatis disimpan pada Riwayat Pembelian akun pembeli dan disertakan di notifikasi.
                 </p>
               </div>
+
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={fulfillSendEmail}
+                  onChange={(e) => setFulfillSendEmail(e.target.checked)}
+                  className="w-4 h-4 rounded accent-[#033EDD]"
+                />
+                Kirim notifikasi email status &amp; catatan ke pembeli
+              </label>
             </div>
 
             <div className="px-6 py-4 bg-slate-50/90 dark:bg-[#050C24]/70 border-t border-slate-100 dark:border-blue-900/50 flex items-center justify-end gap-2.5">
@@ -794,7 +868,11 @@ export function AdminOperationsSection({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#033EDD] to-[#041954] hover:from-[#0334BE] hover:to-[#021244] text-white text-xs font-semibold shadow-sm disabled:opacity-60"
               >
                 <Send className="w-3.5 h-3.5" />
-                {actionBusy ? 'Mengkonfirmasi...' : 'Konfirmasi Pesanan & Kirim Email'}
+                {actionBusy
+                  ? 'Menyimpan...'
+                  : fulfillStatus === 'DIPROSES'
+                    ? 'Simpan & Proses Pesanan'
+                    : 'Selesaikan Pesanan'}
               </button>
             </div>
           </form>
@@ -984,21 +1062,53 @@ export function AdminOperationsSection({
                   <td className="p-4 text-xs">{o.fulfillment_status}</td>
                   <td className="p-4 text-right space-x-1.5 whitespace-nowrap">
                     {o.payment_status === 'BERHASIL' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setFulfillOrder(o);
-                          setFulfillResult('');
-                        }}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold ${
-                          o.fulfillment_status !== 'SELESAI'
-                            ? 'bg-[#033EDD] hover:bg-[#022EA8] text-white'
-                            : 'border border-blue-200 dark:border-blue-800 text-[#033EDD] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60'
-                        }`}
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        {o.fulfillment_status !== 'SELESAI' ? 'Konfirmasi' : 'Catatan'}
-                      </button>
+                      <>
+                        {o.fulfillment_status === 'MENUNGGU_PROSES' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFulfillOrder(o);
+                              setFulfillStatus('DIPROSES');
+                              setFulfillSendEmail(true);
+                              setFulfillResult('');
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[#033EDD] hover:bg-[#022EA8] text-white"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Proses
+                          </button>
+                        )}
+                        {o.fulfillment_status === 'DIPROSES' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFulfillOrder(o);
+                              setFulfillStatus('SELESAI');
+                              setFulfillSendEmail(true);
+                              setFulfillResult('');
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Selesai
+                          </button>
+                        )}
+                        {o.fulfillment_status === 'SELESAI' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFulfillOrder(o);
+                              setFulfillStatus('SELESAI');
+                              setFulfillSendEmail(true);
+                              setFulfillResult('');
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border border-blue-200 dark:border-blue-800 text-[#033EDD] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            Catatan
+                          </button>
+                        )}
+                      </>
                     )}
                     <button
                       type="button"
@@ -1048,8 +1158,10 @@ export function AdminOperationsSection({
                           await apiRequest(`/api/admin/orders/${encodeURIComponent(o.order_id)}`, {
                             method: 'DELETE',
                           });
+                          invalidateAdminCache('/api/admin/orders');
+                          invalidateAdminCache('/api/admin/stats');
                           showToast(`Transaksi ${o.order_id} dihapus.`, 'success');
-                          await loadData();
+                          await loadData(true);
                         } catch (err) {
                           showToast(err instanceof Error ? err.message : 'Gagal menghapus transaksi', 'error');
                         }
