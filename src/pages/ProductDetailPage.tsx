@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { ArrowLeft, ShoppingBag, Zap, Award, Clock, ShieldCheck, Plus, Minus } from 'lucide-react';
+import { ArrowLeft, ShoppingBag, Zap, Award, Clock, ShieldCheck, Plus, Minus, Share2 } from 'lucide-react';
 import type { ProductRecord, ProductVariation } from '../types';
 import { formatRupiah } from '../services/api';
 import { useCart } from '../contexts/CartContext';
 import { useToast } from '../contexts/ToastContext';
 import { resolveDisplayImageUrl } from '../utils/imageUrl';
+import { openProductShare } from '../utils/productShare';
 
 interface ProductDetailPageProps {
   product: ProductRecord;
@@ -98,12 +99,23 @@ export function ProductDetailPage({ product, categoryName, onBack, onGoCheckout 
         {/* Right Sticky Purchase Module */}
         <div className="lg:col-span-5 min-w-0 lg:sticky lg:top-24 bg-white dark:bg-[#091536] border border-slate-200 dark:border-blue-900/60 rounded-2xl p-5 sm:p-6 space-y-6">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
-              <span className="font-semibold text-[#033EDD] dark:text-blue-400">{categoryName}</span>
-              <span aria-hidden="true">·</span>
-              <span>Konfirmasi Admin</span>
-              <span aria-hidden="true">·</span>
-              <span className="tabular-nums">Stok {stockAvailable}</span>
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                <span className="font-semibold text-[#033EDD] dark:text-blue-400">{categoryName}</span>
+                <span aria-hidden="true">·</span>
+                <span>Konfirmasi Admin</span>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">Stok {stockAvailable}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => openProductShare(product)}
+                aria-label={`Bagikan ${product.nama_produk}`}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800/70 bg-blue-50/70 dark:bg-blue-950/60 text-[#033EDD] dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Bagikan</span>
+              </button>
             </div>
             <h1 className="mt-2 text-xl sm:text-2xl font-bold text-[#041954] dark:text-white font-display break-words">
               {product.nama_produk}

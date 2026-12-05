@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Package } from 'lucide-react';
+import { Package, Share2 } from 'lucide-react';
 import type { CategoryRecord, ProductRecord } from '../types';
 import { formatRupiah } from '../services/api';
 import { resolveDisplayImageUrl } from '../utils/imageUrl';
+import { openProductShare } from '../utils/productShare';
 
 interface ProductCardProps {
   product: ProductRecord;
@@ -101,11 +102,11 @@ export function ProductCard({ product, category, onDetail, onBuy }: ProductCardP
             </span>
           </div>
 
-          <div className="mt-4 grid grid-cols-2 gap-2">
+          <div className="mt-4 flex items-center gap-2">
             <button
               type="button"
               onClick={() => onDetail(product)}
-              className="px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-blue-800/70 text-[#041954] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-blue-950/50 transition-colors whitespace-nowrap"
+              className="flex-1 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-blue-800/70 text-[#041954] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-blue-950/50 transition-colors whitespace-nowrap"
             >
               Detail
             </button>
@@ -113,9 +114,18 @@ export function ProductCard({ product, category, onDetail, onBuy }: ProductCardP
               type="button"
               disabled={!inStock}
               onClick={() => onBuy(product)}
-              className="px-3 py-2 text-xs font-bold rounded-lg bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white shadow-sm shadow-orange-950/15 transition-colors disabled:opacity-40 whitespace-nowrap"
+              className="flex-1 px-3 py-2 text-xs font-bold rounded-lg bg-gradient-to-r from-[#F97316] to-[#EA580C] hover:from-[#EA580C] hover:to-[#C2410C] text-white shadow-sm shadow-orange-950/15 transition-colors disabled:opacity-40 whitespace-nowrap"
             >
               {inStock ? 'Beli' : 'Stok Habis'}
+            </button>
+            <button
+              type="button"
+              onClick={() => openProductShare(product)}
+              aria-label={`Bagikan ${product.nama_produk}`}
+              title="Bagikan / Salin Link Produk"
+              className="p-2 rounded-lg border border-slate-200 dark:border-blue-800/70 text-[#033EDD] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 transition-colors shrink-0"
+            >
+              <Share2 className="w-4 h-4" />
             </button>
           </div>
         </div>

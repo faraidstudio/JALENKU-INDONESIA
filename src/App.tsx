@@ -6,6 +6,7 @@ import { CartProvider } from './contexts/CartContext';
 import { Navbar, Footer, type AppRoute } from './components/Navbar';
 import { AuthModal } from './components/AuthModal';
 import { CartDrawer } from './components/CartDrawer';
+import { ProductShareModal } from './components/ProductShareModal';
 import { WhatsAppSupportBubble } from './components/WhatsAppSupportBubble';
 import { ButtonClickSpinner } from './components/ButtonClickSpinner';
 import {
@@ -171,6 +172,9 @@ function AppShell() {
     }
 
     let active = true;
+    if (selectedProduct) {
+      setSelectedProduct(null);
+    }
     apiRequest<{ product: ProductRecord }>(`/api/products/${encodeURIComponent(slugOrId)}`)
       .then((res) => {
         if (!active) return;
@@ -350,6 +354,7 @@ function AppShell() {
           )}
           {route === 'product-detail' && selectedProduct && (
             <ProductDetailPage
+              key={selectedProduct.product_id}
               product={selectedProduct}
               categoryName={categoryName}
               onBack={() => navigate('products')}
@@ -393,6 +398,7 @@ function AppShell() {
         {route !== 'admin' && <WhatsAppSupportBubble />}
 
         <CartDrawer onCheckout={() => navigate('checkout')} />
+        <ProductShareModal />
         <PushPermissionPrompt suppressed={authModalOpen} />
         <AuthModal />
       </div>
