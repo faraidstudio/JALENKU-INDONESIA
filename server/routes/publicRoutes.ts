@@ -44,6 +44,7 @@ import type { CategoryRecord, ProductRecord, StoreStatus, UserRecord, VoucherRec
 import { formatWibDateOnly, generateId, nowWibIso, sanitizeText, signSessionToken } from '../utils/crypto.js';
 import { resolveCheckoutFormType } from '../../src/utils/checkoutForm.js';
 import { resolveEffectiveStoreState } from '../../src/utils/storeHours.js';
+import { normalizeAdminFeePercent } from '../../src/utils/pricing.js';
 
 export const publicRouter = Router();
 
@@ -91,6 +92,7 @@ async function buildPublicConfigPayload() {
     vapidPublicKey: vapid?.publicKey || '',
     primaryColor: settings.primary_color || '#033EDD',
     pointValueRupiah: Number(settings.point_value_rupiah || 100),
+    adminFeePercent: normalizeAdminFeePercent(settings.admin_fee_percent),
     firebaseWeb,
     midtransClientKey: midtransPublic.clientKey,
     midtransIsProduction: midtransPublic.isProduction,

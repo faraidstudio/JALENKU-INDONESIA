@@ -6,6 +6,7 @@ import {
   getEmailConfig,
   getSettingsMap,
   readSheet,
+  saveOrderFeeMetadata,
   upsertSheetRow,
   withLock,
 } from '../services/googleSheets.js';
@@ -30,6 +31,11 @@ import type {
 } from '../../src/types/index.js';
 import { formatWibDateOnly, generateId, nowWibIso, sanitizeText } from '../utils/crypto.js';
 import { resolveCheckoutFormType } from '../../src/utils/checkoutForm.js';
+import {
+  calculateAdminFee,
+  formatAdminFeePercentLabel,
+  normalizeAdminFeePercent,
+} from '../../src/utils/pricing.js';
 
 export const orderRouter = Router();
 
@@ -72,6 +78,7 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
       const products = await enrichProductsWithMetadata(rawProducts);
       const categoryMap = new Map(categories.map((c) => [c.kategori_id, c]));
       const pointValueRupiah = Number(settings.point_value_rupiah || 100);
+      const adminFeePercent = normalizeAdminFeePercent(settings.admin_fee_percent);
 
       let subtotal = 0;
       let needsGameId = false;
@@ -183,6 +190,8 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
         appliedVoucher = v;
       }
 
+      const adminFee = calculateAdminFee(subtotal, adminFeePercent);
+
       // Server-side Loyalty Points validation
       let actualPointsUsed = 0;
       let pointsDiscount = 0;
@@ -190,16 +199,48 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
         if (pointsToUse > user.total_poin) {
           throw new Error('Saldo poin tidak mencukupi.');
         }
-        const remainingAfterVoucher = Math.max(0, subtotal - voucherDiscount);
+        const remainingAfterVoucher = Math.max(0, subtotal + adminFee - voucherDiscount);
         const maxRedeemablePoints = Math.floor(remainingAfterVoucher / pointValueRupiah);
         actualPointsUsed = Math.min(pointsToUse, maxRedeemablePoints);
         pointsDiscount = actualPointsUsed * pointValueRupiah;
       }
 
       const totalDiscount = voucherDiscount + pointsDiscount;
-      const totalBayar = Math.max(1000, subtotal - totalDiscount); // Midtrans min Rp 1.000
+      const totalBayar = Math.max(1000, subtotal + adminFee - totalDiscount); // Midtrans min Rp 1.000
       const orderId = generateId(isTest ? 'TEST-ORD' : 'ORD');
       const now = nowWibIso();
+
+      const snapItems: Array<{ id: string; price: number; quantity: number; name: string }> = orderItems.map((it) => ({
+        id: it.product.product_id,
+        price: Math.round(it.unitPrice),
+        quantity: it.quantity,
+        name: it.variationName ? `${it.product.nama_produk} (${it.variationName})` : it.product.nama_produk,
+      }));
+      if (adminFee > 0) {
+        snapItems.push({
+          id: 'ADMIN-FEE',
+          price: adminFee,
+          quantity: 1,
+          name: `Biaya Layanan (${formatAdminFeePercentLabel(adminFeePercent)})`,
+        });
+      }
+      const grossBeforeAdj = snapItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+      const adjDiff = Math.round(totalBayar) - grossBeforeAdj;
+      if (adjDiff < 0) {
+        snapItems.push({
+          id: 'DISCOUNT',
+          price: adjDiff,
+          quantity: 1,
+          name: 'Diskon Voucher & Poin',
+        });
+      } else if (adjDiff > 0) {
+        snapItems.push({
+          id: 'MIN-PAYMENT-ADJ',
+          price: adjDiff,
+          quantity: 1,
+          name: 'Penyesuaian Minimal Pembayaran',
+        });
+      }
 
       const snap = await createSnapTransaction({
         orderId,
@@ -207,12 +248,7 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
         customerName: namaPelanggan,
         customerEmail: email,
         customerPhone: whatsapp || '0800000000',
-        items: orderItems.map((it) => ({
-          id: it.product.product_id,
-          price: Math.max(1, Math.round((it.lineSubtotal / subtotal) * totalBayar / it.quantity)),
-          quantity: it.quantity,
-          name: it.variationName ? `${it.product.nama_produk} (${it.variationName})` : it.product.nama_produk,
-        })),
+        items: snapItems,
       });
 
       const orderRecord: OrderRecord = {
@@ -234,8 +270,16 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
         tanggal_pembayaran: '',
         tanggal_selesai: '',
         catatan,
+        biaya_admin: adminFee,
+        persen_biaya_admin: adminFeePercent,
       };
       await appendSheetRow<OrderRecord>('Orders', orderRecord);
+      if (adminFee > 0 || adminFeePercent > 0) {
+        await saveOrderFeeMetadata(orderId, {
+          biaya_admin: adminFee,
+          persen_biaya_admin: adminFeePercent,
+        });
+      }
 
       for (const it of orderItems) {
         await appendSheetRow<OrderItemRecord>('Order_Items', {
@@ -302,7 +346,10 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
         ],
         details: [
           { label: 'Nomor Order', value: orderId },
-          { label: 'Subtotal', value: `Rp ${subtotal.toLocaleString('id-ID')}` },
+          { label: 'Subtotal Produk', value: `Rp ${subtotal.toLocaleString('id-ID')}` },
+          ...(adminFee > 0
+            ? [{ label: `Biaya Layanan (${formatAdminFeePercentLabel(adminFeePercent)})`, value: `Rp ${adminFee.toLocaleString('id-ID')}` }]
+            : []),
           { label: 'Diskon', value: `Rp ${totalDiscount.toLocaleString('id-ID')}` },
           { label: 'Total Pembayaran', value: `Rp ${totalBayar.toLocaleString('id-ID')}` },
         ],

@@ -646,6 +646,7 @@ export function AdminOperationsSection({
             { header: 'WhatsApp', key: 'whatsapp', width: 17 },
             { header: 'Produk Dibeli', key: 'produk', width: 34 },
             { header: 'Subtotal', key: 'subtotal', type: 'currency', width: 17 },
+            { header: 'Biaya Admin', key: 'biayaAdmin', type: 'currency', width: 16 },
             { header: 'Diskon', key: 'diskon', type: 'currency', width: 16 },
             { header: 'Poin Dipakai', key: 'poin', type: 'number', width: 14 },
             { header: 'Total Bayar', key: 'total', type: 'currency', width: 18 },
@@ -662,6 +663,7 @@ export function AdminOperationsSection({
             whatsapp: o.whatsapp || '-',
             produk: o.items.map((i) => `${i.nama_produk}${i.variasi ? ` (${i.variasi})` : ''} x${i.jumlah}`).join(', ') || '-',
             subtotal: o.subtotal,
+            biayaAdmin: Number(o.biaya_admin || 0),
             diskon: Number(o.diskon || 0),
             poin: Number(o.poin_digunakan || 0),
             total: o.total_bayar,
@@ -678,6 +680,7 @@ export function AdminOperationsSection({
             whatsapp: '',
             produk: '',
             subtotal: filteredOrders.reduce((s, o) => s + Number(o.subtotal || 0), 0),
+            biayaAdmin: filteredOrders.reduce((s, o) => s + Number(o.biaya_admin || 0), 0),
             diskon: filteredOrders.reduce((s, o) => s + Number(o.diskon || 0), 0),
             poin: filteredOrders.reduce((s, o) => s + Number(o.poin_digunakan || 0), 0),
             total: filteredOrders.reduce((s, o) => s + Number(o.total_bayar || 0), 0),
@@ -774,6 +777,19 @@ export function AdminOperationsSection({
                     {fulfillOrder.items.map((i) => `${i.nama_produk} (${i.jumlah}x)`).join(', ') || '-'}
                   </span>
                 </div>
+                {Number(fulfillOrder.biaya_admin || 0) > 0 && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Biaya Admin
+                      {Number(fulfillOrder.persen_biaya_admin || 0) > 0
+                        ? ` (${fulfillOrder.persen_biaya_admin}%)`
+                        : ''}
+                    </span>
+                    <span className="font-semibold text-[#041954] dark:text-white tabular-nums">
+                      +{formatRupiah(Number(fulfillOrder.biaya_admin || 0))}
+                    </span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-500 dark:text-slate-400">Total Pembayaran</span>
                   <span className="font-bold text-[#033EDD] dark:text-blue-400 tabular-nums">

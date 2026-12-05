@@ -3,9 +3,15 @@ import { ArrowLeft, ShoppingBag, Zap, Award, Clock, ShieldCheck, Plus, Minus, Sh
 import type { ProductRecord, ProductVariation } from '../types';
 import { formatRupiah } from '../services/api';
 import { useCart } from '../contexts/CartContext';
+import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { resolveDisplayImageUrl } from '../utils/imageUrl';
 import { openProductShare } from '../utils/productShare';
+import {
+  calculateAdminFee,
+  formatAdminFeePercentLabel,
+  normalizeAdminFeePercent,
+} from '../utils/pricing';
 
 interface ProductDetailPageProps {
   product: ProductRecord;
@@ -16,7 +22,9 @@ interface ProductDetailPageProps {
 
 export function ProductDetailPage({ product, categoryName, onBack, onGoCheckout }: ProductDetailPageProps) {
   const { addItem, buyNow, openDrawer } = useCart();
+  const { appConfig } = useAuth();
   const { showToast } = useToast();
+  const adminFeePercent = normalizeAdminFeePercent(appConfig?.adminFeePercent);
 
   const [selectedVar, setSelectedVar] = useState<ProductVariation | undefined>(
     product.variasi && product.variasi.length > 0 ? product.variasi[0] : undefined
@@ -129,6 +137,11 @@ export function ProductDetailPage({ product, categoryName, onBack, onGoCheckout 
             <div className="text-2xl sm:text-3xl font-extrabold text-[#033EDD] dark:text-blue-400 tabular-nums mt-0.5">
               {formatRupiah(activePrice)}
             </div>
+            {adminFeePercent > 0 && (
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+                + Biaya admin {formatAdminFeePercentLabel(adminFeePercent)} ({formatRupiah(calculateAdminFee(activePrice, adminFeePercent))}) saat checkout
+              </div>
+            )}
           </div>
 
           {product.variasi && product.variasi.length > 0 && (

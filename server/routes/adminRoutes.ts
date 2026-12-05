@@ -10,6 +10,7 @@ import {
   deleteSheetRow,
   deleteSheetRowsWhere,
   enrichBillingWithMetadata,
+  enrichOrdersWithMetadata,
   enrichProductsWithMetadata,
   getActiveSpreadsheetId,
   getBannersConfig,
@@ -572,7 +573,8 @@ adminRouter.get('/admin/orders', async (_req, res) => {
     readSheet<OrderItemRecord>('Order_Items'),
     readSheet<DigitalStockRecord>('Digital_Stock'),
   ]);
-  const enriched = orders
+  const enrichedOrders = await enrichOrdersWithMetadata(orders);
+  const enriched = enrichedOrders
     .sort((a, b) => b.tanggal_order.localeCompare(a.tanggal_order))
     .map((o) => ({
       ...o,
@@ -1329,6 +1331,15 @@ adminRouter.put('/admin/settings', async (req: AuthedRequest, res) => {
   if (!updates || typeof updates !== 'object') {
     res.status(400).json({ error: 'Payload settings tidak valid.' });
     return;
+  }
+  if (updates.admin_fee_percent !== undefined) {
+    const rawFeeStr = String(updates.admin_fee_percent ?? '').replace(',', '.').trim();
+    const parsedFee = rawFeeStr === '' ? 0 : Number(rawFeeStr);
+    if (!Number.isFinite(parsedFee) || parsedFee < 0 || parsedFee > 100) {
+      res.status(400).json({ error: 'Persentase biaya admin harus bernilai antara 0% sampai 100%.' });
+      return;
+    }
+    updates.admin_fee_percent = String(Math.round(parsedFee * 100) / 100);
   }
   const existing = await readSheet<SettingRecord>('Settings');
   const prevMaint = existing.find((s) => s.setting_key === 'maintenance_mode')?.setting_value === 'true';

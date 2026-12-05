@@ -51,6 +51,11 @@ import {
   getWibStampLabel,
 } from '../../utils/excelExport';
 import { resolveDisplayImageUrl } from '../../utils/imageUrl';
+import {
+  calculateAdminFee,
+  formatAdminFeePercentLabel,
+  normalizeAdminFeePercent,
+} from '../../utils/pricing';
 import { invalidateStorefrontCache } from '../../services/storeCache';
 import { GAS_SCRIPT_FILES } from '../../constants/gasScripts';
 import type { AdminLogRecord, PointRecord, StoreStatus, VoucherRecord } from '../../types';
@@ -398,14 +403,18 @@ export function AdminSystemSection({
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiRequest('/api/admin/settings', {
-      method: 'PUT',
-      body: JSON.stringify({ settings }),
-    });
-    invalidateStorefrontCache();
-    invalidateAdminCache('/api/admin/settings');
-    await refreshConfig();
-    showToast('Pengaturan aplikasi disimpan.', 'success');
+    try {
+      await apiRequest('/api/admin/settings', {
+        method: 'PUT',
+        body: JSON.stringify({ settings }),
+      });
+      invalidateStorefrontCache();
+      invalidateAdminCache('/api/admin/settings');
+      await refreshConfig();
+      showToast('Pengaturan aplikasi disimpan.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan aplikasi', 'error');
+    }
   };
 
   const refreshPushDevicesList = async () => {
@@ -3152,6 +3161,56 @@ export function AdminSystemSection({
             Status Toko Buka / Toko Tutup pada running text otomatis menyesuaikan hari &amp; jam operasional ini (WIB).
           </p>
         </div>
+
+        {/* Percentage-based Admin / Service Fee Setting */}
+        <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <label htmlFor="admin-fee-percent-input" className="block text-xs font-bold text-slate-900 dark:text-white">
+                Biaya Admin / Layanan (% dari Harga Produk)
+              </label>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Diterapkan dan diakumulasikan otomatis ke total pembelian setiap produk saat checkout. Isi 0 jika tanpa biaya admin.
+              </p>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-xs font-bold text-[#033EDD] dark:text-blue-300 tabular-nums">
+              Aktif: {formatAdminFeePercentLabel(normalizeAdminFeePercent(settings.admin_fee_percent))}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+            <div className="relative">
+              <input
+                id="admin-fee-percent-input"
+                type="number"
+                min="0"
+                max="100"
+                step="0.1"
+                value={settings.admin_fee_percent ?? '0'}
+                onChange={(e) => setSettings({ ...settings, admin_fee_percent: e.target.value })}
+                placeholder="0"
+                className="w-full pr-9 pl-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+              />
+              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">%</span>
+            </div>
+            <div className="text-xs text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 tabular-nums">
+              {(() => {
+                const pct = normalizeAdminFeePercent(settings.admin_fee_percent);
+                const sampleBase = 100000;
+                const sampleFee = calculateAdminFee(sampleBase, pct);
+                return pct > 0 ? (
+                  <>
+                    Simulasi produk {formatRupiah(sampleBase)} + {formatAdminFeePercentLabel(pct)} (
+                    <strong className="text-[#033EDD] dark:text-blue-300">{formatRupiah(sampleFee)}</strong>) ={' '}
+                    <strong className="text-slate-900 dark:text-white">{formatRupiah(sampleBase + sampleFee)}</strong>
+                  </>
+                ) : (
+                  'Simulasi: Tidak ada tambahan biaya layanan (0%).'
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+
         <label className="flex items-center gap-2 text-xs font-semibold">
           <input
             type="checkbox"

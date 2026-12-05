@@ -1,8 +1,14 @@
 import React from 'react';
 import { Plus, Minus, Trash2, ShoppingBag, ArrowRight } from 'lucide-react';
 import { getUnitPrice, useCart } from '../contexts/CartContext';
+import { useAuth } from '../contexts/AuthContext';
 import { formatRupiah } from '../services/api';
 import { resolveDisplayImageUrl } from '../utils/imageUrl';
+import {
+  calculateAdminFee,
+  formatAdminFeePercentLabel,
+  normalizeAdminFeePercent,
+} from '../utils/pricing';
 
 interface CartDrawerProps {
   onCheckout: () => void;
@@ -10,6 +16,10 @@ interface CartDrawerProps {
 
 export function CartDrawer({ onCheckout }: CartDrawerProps) {
   const { items, drawerOpen, closeDrawer, updateQuantity, removeItem, subtotal } = useCart();
+  const { appConfig } = useAuth();
+  const adminFeePercent = normalizeAdminFeePercent(appConfig?.adminFeePercent);
+  const adminFee = calculateAdminFee(subtotal, adminFeePercent);
+  const estimatedTotal = subtotal + adminFee;
 
   React.useEffect(() => {
     if (!drawerOpen) return;
@@ -123,11 +133,33 @@ export function CartDrawer({ onCheckout }: CartDrawerProps) {
 
         {items.length > 0 && (
           <div className="p-5 sm:p-6 border-t border-slate-200 dark:border-blue-900/60 bg-slate-50 dark:bg-[#050C24]/70 space-y-4">
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-slate-600 dark:text-slate-400">Subtotal</span>
-              <span className="text-lg font-bold text-[#041954] dark:text-white tabular-nums">
-                {formatRupiah(subtotal)}
-              </span>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs sm:text-sm">
+                <span className="text-slate-600 dark:text-slate-400">
+                  {adminFeePercent > 0 ? 'Subtotal Produk' : 'Subtotal'}
+                </span>
+                <span className={`${adminFeePercent > 0 ? 'font-semibold text-sm' : 'font-bold text-lg'} text-[#041954] dark:text-white tabular-nums`}>
+                  {formatRupiah(subtotal)}
+                </span>
+              </div>
+              {adminFeePercent > 0 && (
+                <>
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-600 dark:text-slate-400">
+                      Biaya Admin ({formatAdminFeePercentLabel(adminFeePercent)})
+                    </span>
+                    <span className="font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                      +{formatRupiah(adminFee)}
+                    </span>
+                  </div>
+                  <div className="pt-1.5 border-t border-slate-200/80 dark:border-blue-900/50 flex items-center justify-between text-sm">
+                    <span className="font-semibold text-[#041954] dark:text-white">Estimasi Total</span>
+                    <span className="text-lg font-bold text-[#033EDD] dark:text-blue-400 tabular-nums">
+                      {formatRupiah(estimatedTotal)}
+                    </span>
+                  </div>
+                </>
+              )}
             </div>
             <button
               onClick={() => {

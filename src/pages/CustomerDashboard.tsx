@@ -662,6 +662,40 @@ export function CustomerDashboard({ initialTab, onActiveTabChange, onLoggedOut }
                               </div>
                             )}
 
+                            <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#050C24]/70 border border-slate-200 dark:border-blue-900/50 space-y-1.5 text-xs">
+                              <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                                <span>Subtotal Produk</span>
+                                <span className="font-semibold tabular-nums">{formatRupiah(selectedOrder.subtotal)}</span>
+                              </div>
+                              {Number(selectedOrder.biaya_admin || 0) > 0 && (
+                                <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                                  <span>
+                                    Biaya Admin / Layanan
+                                    {Number(selectedOrder.persen_biaya_admin || 0) > 0
+                                      ? ` (${selectedOrder.persen_biaya_admin}%)`
+                                      : ''}
+                                  </span>
+                                  <span className="font-semibold tabular-nums">
+                                    +{formatRupiah(Number(selectedOrder.biaya_admin || 0))}
+                                  </span>
+                                </div>
+                              )}
+                              {Number(selectedOrder.diskon || 0) > 0 && (
+                                <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-400">
+                                  <span>Diskon Voucher &amp; Poin</span>
+                                  <span className="font-semibold tabular-nums">
+                                    -{formatRupiah(Number(selectedOrder.diskon || 0))}
+                                  </span>
+                                </div>
+                              )}
+                              <div className="pt-1.5 border-t border-slate-200 dark:border-blue-900/50 flex items-center justify-between font-bold text-[#041954] dark:text-white">
+                                <span>Total Bayar</span>
+                                <span className="tabular-nums text-[#033EDD] dark:text-blue-400">
+                                  {formatRupiah(selectedOrder.total_bayar)}
+                                </span>
+                              </div>
+                            </div>
+
                             {selectedOrder.digitalCodes.length > 0 && (
                               <div className="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 space-y-2">
                                 <div className="text-xs font-bold text-emerald-700 dark:text-emerald-400">

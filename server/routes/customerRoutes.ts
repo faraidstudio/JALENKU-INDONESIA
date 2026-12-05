@@ -2,8 +2,11 @@ import { Router } from 'express';
 import { requireAuth, type AuthedRequest } from '../middleware/auth.js';
 import {
   appendSheetRow,
+  enrichOrdersWithMetadata,
+  getSettingsMap,
   prefetchSheets,
   readSheet,
+  saveOrderFeeMetadata,
   upsertSheetRow,
   withLock,
 } from '../services/googleSheets.js';
@@ -25,6 +28,11 @@ import type {
   VoucherRecord,
 } from '../../src/types/index.js';
 import { formatWibDateOnly, generateId, nowWibIso, sanitizeText } from '../utils/crypto.js';
+import {
+  calculateAdminFee,
+  formatAdminFeePercentLabel,
+  normalizeAdminFeePercent,
+} from '../../src/utils/pricing.js';
 
 export const customerRouter = Router();
 customerRouter.use(requireAuth);
@@ -43,7 +51,8 @@ customerRouter.get('/customer/dashboard', async (req: AuthedRequest, res) => {
       readSheet<NotificationRecord>('Notifications'),
     ]);
 
-    const myOrders = orders.filter((o) => o.user_id === user.user_id);
+    const enrichedOrders = await enrichOrdersWithMetadata(orders.filter((o) => o.user_id === user.user_id));
+    const myOrders = enrichedOrders;
     const mySubs = subs.filter((s) => s.user_id === user.user_id);
     const myBills = bills.filter((b) => b.user_id === user.user_id);
     const myPoints = points.filter((p) => p.user_id === user.user_id);
@@ -80,8 +89,8 @@ customerRouter.get('/customer/orders', async (req: AuthedRequest, res) => {
       readSheet<DigitalStockRecord>('Digital_Stock'),
     ]);
 
-    const myOrders = orders
-      .filter((o) => o.user_id === user.user_id)
+    const myRawOrders = await enrichOrdersWithMetadata(orders.filter((o) => o.user_id === user.user_id));
+    const myOrders = myRawOrders
       .sort((a, b) => b.tanggal_order.localeCompare(a.tanggal_order))
       .map((o) => ({
         ...o,
@@ -144,11 +153,34 @@ customerRouter.post('/customer/subscriptions/:id/renew', async (req: AuthedReque
       return;
     }
 
-    const products = await readSheet<ProductRecord>('Products');
+    const [products, settings] = await Promise.all([
+      readSheet<ProductRecord>('Products'),
+      getSettingsMap(),
+    ]);
     const product = products.find((p) => p.product_id === sub.product_id);
-    const amount = Math.max(1000, Number(sub.harga_perpanjangan || product?.harga_jual || 10000));
+    const baseAmount = Math.max(1000, Number(sub.harga_perpanjangan || product?.harga_jual || 10000));
+    const adminFeePercent = normalizeAdminFeePercent(settings.admin_fee_percent);
+    const adminFee = calculateAdminFee(baseAmount, adminFeePercent);
+    const amount = Math.max(1000, baseAmount + adminFee);
     const orderId = generateId('RNW');
     const now = nowWibIso();
+
+    const snapItems: Array<{ id: string; price: number; quantity: number; name: string }> = [
+      {
+        id: sub.product_id,
+        price: baseAmount,
+        quantity: 1,
+        name: `Perpanjangan ${sub.nama_produk}`.slice(0, 50),
+      },
+    ];
+    if (adminFee > 0) {
+      snapItems.push({
+        id: 'ADMIN-FEE',
+        price: adminFee,
+        quantity: 1,
+        name: `Biaya Layanan (${formatAdminFeePercentLabel(adminFeePercent)})`,
+      });
+    }
 
     const snap = await createSnapTransaction({
       orderId,
@@ -156,14 +188,7 @@ customerRouter.post('/customer/subscriptions/:id/renew', async (req: AuthedReque
       customerName: user.nama,
       customerEmail: user.email,
       customerPhone: user.whatsapp || '081234567890',
-      items: [
-        {
-          id: sub.product_id,
-          price: amount,
-          quantity: 1,
-          name: `Perpanjangan ${sub.nama_produk}`.slice(0, 50),
-        },
-      ],
+      items: snapItems,
     });
 
     const order: OrderRecord = {
@@ -173,7 +198,7 @@ customerRouter.post('/customer/subscriptions/:id/renew', async (req: AuthedReque
       email: user.email,
       whatsapp: user.whatsapp,
       tanggal_order: now,
-      subtotal: amount,
+      subtotal: baseAmount,
       diskon: 0,
       poin_digunakan: 0,
       total_bayar: amount,
@@ -185,17 +210,25 @@ customerRouter.post('/customer/subscriptions/:id/renew', async (req: AuthedReque
       tanggal_pembayaran: '',
       tanggal_selesai: '',
       catatan: `RENEW_SUB:${sub.subscription_id}`,
+      biaya_admin: adminFee,
+      persen_biaya_admin: adminFeePercent,
     };
     await appendSheetRow<OrderRecord>('Orders', order);
+    if (adminFee > 0 || adminFeePercent > 0) {
+      await saveOrderFeeMetadata(orderId, {
+        biaya_admin: adminFee,
+        persen_biaya_admin: adminFeePercent,
+      });
+    }
     await appendSheetRow<OrderItemRecord>('Order_Items', {
       item_id: generateId('ITM'),
       order_id: orderId,
       product_id: sub.product_id,
       nama_produk: `Perpanjangan ${sub.nama_produk}`,
       variasi: `${sub.periode} Hari`,
-      harga: amount,
+      harga: baseAmount,
       jumlah: 1,
-      subtotal: amount,
+      subtotal: baseAmount,
     });
 
     void sendUserPushNotification({

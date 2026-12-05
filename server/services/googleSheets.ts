@@ -472,6 +472,7 @@ const INITIAL_SETTINGS: SettingRecord[] = [
   { setting_key: 'point_min_transaction', setting_value: '10000', deskripsi: 'Minimal transaksi mendapat poin (Rp)' },
   { setting_key: 'point_value_rupiah', setting_value: '100', deskripsi: 'Nilai tukar 1 poin saat checkout (Rp)' },
   { setting_key: 'point_cancel_on_refund', setting_value: 'true', deskripsi: 'Batalkan poin otomatis saat refund' },
+  { setting_key: 'admin_fee_percent', setting_value: '0', deskripsi: 'Persentase biaya admin/layanan dari harga produk (%)' },
   { setting_key: 'social_instagram', setting_value: 'https://instagram.com/jalenku.id', deskripsi: 'Instagram URL' },
   { setting_key: 'social_tiktok', setting_value: 'https://tiktok.com/@jalenku.id', deskripsi: 'TikTok URL' },
   { setting_key: 'product_metadata_json', setting_value: '{}', deskripsi: 'Metadata variasi, ketentuan & cara penggunaan produk' },
@@ -2031,3 +2032,49 @@ export async function enrichBillingWithMetadata(bills: BillingRecord[]): Promise
     };
   });
 }
+
+export interface OrderFeeMeta {
+  biaya_admin: number;
+  persen_biaya_admin: number;
+}
+
+export async function getOrderFeeMetadataMap(): Promise<Record<string, OrderFeeMeta>> {
+  const settings = await getSettingsMap();
+  try {
+    const parsed = JSON.parse(settings.order_metadata_json || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, OrderFeeMeta>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function saveOrderFeeMetadata(orderId: string, meta: OrderFeeMeta): Promise<void> {
+  if (!orderId || (Number(meta.biaya_admin || 0) <= 0 && Number(meta.persen_biaya_admin || 0) <= 0)) {
+    return;
+  }
+  const map = await getOrderFeeMetadataMap();
+  map[orderId] = {
+    biaya_admin: Math.max(0, Math.round(Number(meta.biaya_admin || 0))),
+    persen_biaya_admin: Math.max(0, Math.min(100, Number(meta.persen_biaya_admin || 0))),
+  };
+  await upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+    setting_key: 'order_metadata_json',
+    setting_value: JSON.stringify(map),
+    deskripsi: 'Metadata biaya admin/layanan per transaksi',
+  });
+}
+
+export async function enrichOrdersWithMetadata(orders: OrderRecord[]): Promise<OrderRecord[]> {
+  const map = await getOrderFeeMetadataMap();
+  return orders.map((o) => {
+    const meta = map[o.order_id];
+    return {
+      ...o,
+      biaya_admin: meta ? Number(meta.biaya_admin || 0) : 0,
+      persen_biaya_admin: meta ? Number(meta.persen_biaya_admin || 0) : 0,
+    };
+  });
+}
+

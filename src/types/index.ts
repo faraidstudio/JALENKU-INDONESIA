@@ -111,6 +111,8 @@ export interface OrderRecord {
   tanggal_pembayaran: string;
   tanggal_selesai: string;
   catatan: string;
+  biaya_admin?: number;
+  persen_biaya_admin?: number;
 }
 
 export interface OrderItemRecord {
@@ -399,6 +401,7 @@ export interface PublicAppConfig {
   vapidPublicKey?: string;
   primaryColor: string;
   pointValueRupiah: number;
+  adminFeePercent: number;
   firebaseWeb: {
     apiKey: string;
     authDomain: string;

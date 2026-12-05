@@ -7,6 +7,11 @@ import { apiRequest, formatRupiah } from '../services/api';
 import { MidtransPayModal } from '../components/MidtransPayModal';
 import type { CategoryRecord, OrderRecord, VoucherRecord } from '../types';
 import { resolveCheckoutFormType } from '../utils/checkoutForm';
+import {
+  calculateAdminFee,
+  formatAdminFeePercentLabel,
+  normalizeAdminFeePercent,
+} from '../utils/pricing';
 
 interface CheckoutPageProps {
   onComplete: () => void;
@@ -73,11 +78,13 @@ export function CheckoutPage({ onComplete, onBrowseCatalog }: CheckoutPageProps)
   const showEmailInput = hasStrictEmail || (hasEmailChoice && emailChoiceMode === 'EMAIL_AND_NOTES');
 
   const pointValue = appConfig?.pointValueRupiah || 100;
-  const maxPointsRupiah = Math.max(0, subtotal - (appliedVoucher?.discount || 0));
+  const adminFeePercent = normalizeAdminFeePercent(appConfig?.adminFeePercent);
+  const adminFee = calculateAdminFee(subtotal, adminFeePercent);
+  const maxPointsRupiah = Math.max(0, subtotal + adminFee - (appliedVoucher?.discount || 0));
   const pointsUsable = user ? Math.min(user.total_poin, Math.floor(maxPointsRupiah / pointValue)) : 0;
   const pointsDiscount = usePoints ? pointsUsable * pointValue : 0;
   const totalDiscount = (appliedVoucher?.discount || 0) + pointsDiscount;
-  const estimatedTotal = Math.max(1000, subtotal - totalDiscount);
+  const estimatedTotal = Math.max(1000, subtotal + adminFee - totalDiscount);
 
   const handleValidateVoucher = async () => {
     if (!voucherCode.trim()) return;
@@ -397,9 +404,17 @@ export function CheckoutPage({ onComplete, onBrowseCatalog }: CheckoutPageProps)
 
           <div className="pt-4 border-t border-slate-200 dark:border-blue-900/60 space-y-2 text-sm">
             <div className="flex justify-between text-slate-600 dark:text-slate-400">
-              <span>Subtotal</span>
+              <span>Subtotal Produk</span>
               <span className="tabular-nums">{formatRupiah(subtotal)}</span>
             </div>
+            {(adminFee > 0 || adminFeePercent > 0) && (
+              <div className="flex justify-between text-slate-600 dark:text-slate-400">
+                <span>Biaya Admin / Layanan ({formatAdminFeePercentLabel(adminFeePercent)})</span>
+                <span className="tabular-nums font-medium text-[#041954] dark:text-slate-200">
+                  +{formatRupiah(adminFee)}
+                </span>
+              </div>
+            )}
             <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
               <span>Diskon Voucher &amp; Poin</span>
               <span className="tabular-nums">-{formatRupiah(totalDiscount)}</span>
