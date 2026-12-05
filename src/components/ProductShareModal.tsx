@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { ProductRecord } from '../types';
 import { formatRupiah } from '../services/api';
+import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { resolveDisplayImageUrl } from '../utils/imageUrl';
 import {
@@ -23,6 +24,7 @@ import {
 } from '../utils/productShare';
 
 export function ProductShareModal() {
+  const { appConfig } = useAuth();
   const { showToast } = useToast();
   const [product, setProduct] = useState<ProductRecord | null>(null);
   const [copied, setCopied] = useState(false);
@@ -52,7 +54,7 @@ export function ProductShareModal() {
 
   if (!product) return null;
 
-  const shareUrl = getProductShareUrl(product);
+  const shareUrl = getProductShareUrl(product, appConfig?.appName);
   const shareText = buildProductShareText(product);
   const fullShareMessage = `${shareText} ${shareUrl}`;
   const activePrice = getProductActivePrice(product);

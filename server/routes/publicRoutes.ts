@@ -215,9 +215,22 @@ publicRouter.get('/products/:id', async (req, res) => {
     await prefetchSheets(['Products', 'Settings', 'Digital_Stock', 'Orders', 'Order_Items']);
     const raw = await readSheet<ProductRecord>('Products');
     const enriched = await enrichProductsWithMetadata(raw);
-    const product = enriched.find(
-      (p) => p.product_id === req.params.id || p.slug === req.params.id
-    );
+    const param = String(req.params.id || '').trim();
+    const compactParam = param.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const product =
+      enriched.find((p) => p.product_id === param || p.slug === param) ||
+      (compactParam
+        ? enriched.find(
+            (p) =>
+              p.slug.toLowerCase().replace(/[^a-z0-9]+/g, '') === compactParam ||
+              p.nama_produk.toLowerCase().replace(/[^a-z0-9]+/g, '') === compactParam
+          ) ||
+          enriched.find(
+            (p) =>
+              p.slug.toLowerCase().replace(/[^a-z0-9]+/g, '').startsWith(compactParam) ||
+              p.nama_produk.toLowerCase().replace(/[^a-z0-9]+/g, '').startsWith(compactParam)
+          )
+        : undefined);
     if (!product) {
       res.status(404).json({ error: 'Produk tidak ditemukan' });
       return;

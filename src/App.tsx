@@ -24,6 +24,7 @@ import { AdminDashboard } from './pages/AdminDashboard';
 import { InfoPages } from './pages/InfoPages';
 import { apiRequest } from './services/api';
 import { fetchStorefrontBootstrap, readCachedStorefront } from './services/storeCache';
+import { getStoreShareSlug } from './utils/productShare';
 import type { CategoryRecord, ProductRecord } from './types';
 
 const DEFAULT_LOGO_PATH = '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png';
@@ -54,7 +55,8 @@ function getRoutePageTitle(route: AppRoute, subLabel?: string): string {
 function buildRouteUrl(
   route: AppRoute,
   params: Record<string, string> = {},
-  product?: ProductRecord | null
+  product?: ProductRecord | null,
+  storeName?: string
 ): string {
   if (route === 'home') return '/';
   if (route === 'products' || route === 'categories') {
@@ -66,7 +68,8 @@ function buildRouteUrl(
   }
   if (route === 'product-detail') {
     const slugOrId = product?.slug || product?.product_id || params.slug || '';
-    return slugOrId ? `/products/${encodeURIComponent(slugOrId)}` : '/products';
+    const storeSlug = getStoreShareSlug(storeName);
+    return slugOrId ? `/${storeSlug}/${encodeURIComponent(slugOrId)}` : '/products';
   }
   if (route === 'checkout') return '/checkout';
   if (route === 'dashboard') {
@@ -80,6 +83,18 @@ function buildRouteUrl(
   if (INFO_ROUTES.includes(route)) return `/${route}`;
   return '/';
 }
+
+const RESERVED_TOP_SEGMENTS = new Set([
+  'api',
+  'assets',
+  'src',
+  'products',
+  'categories',
+  'checkout',
+  'dashboard',
+  'admin',
+  ...INFO_ROUTES,
+]);
 
 function parseLocationState(pathname: string, search: string): {
   route: AppRoute;
@@ -113,6 +128,19 @@ function parseLocationState(pathname: string, search: string): {
   if (INFO_ROUTES.includes(segment)) {
     return { route: segment, params };
   }
+
+  const segments = cleanPath.split('/').filter(Boolean);
+  if (segments.length >= 2 && !RESERVED_TOP_SEGMENTS.has(segments[0].toLowerCase())) {
+    const slugPart = decodeURIComponent(segments[1]);
+    if (slugPart) {
+      return {
+        route: 'product-detail',
+        params: { ...params, slug: slugPart },
+        productSlug: slugPart,
+      };
+    }
+  }
+
   return { route: 'home', params };
 }
 
@@ -213,7 +241,7 @@ function AppShell() {
     setRouteParams(params);
     setRouteSubLabel(undefined);
 
-    const nextUrl = buildRouteUrl(nextRoute, params, productOverride);
+    const nextUrl = buildRouteUrl(nextRoute, params, productOverride, appConfig?.appName);
     const currentUrl = window.location.pathname + window.location.search;
     if (nextUrl !== currentUrl) {
       window.history.pushState({}, '', nextUrl);

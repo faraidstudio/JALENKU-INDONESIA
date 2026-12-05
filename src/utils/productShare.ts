@@ -9,9 +9,22 @@ export function getProductActivePrice(product: ProductRecord): number {
   return product.harga_jual;
 }
 
-export function getProductShareUrl(product: ProductRecord): string {
+export function getStoreShareSlug(storeName?: string): string {
+  const cleaned = String(storeName || 'JALENKU INDONESIA')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '');
+  return cleaned || 'jalenkuindonesia';
+}
+
+export function getProductSharePath(product: ProductRecord, storeName?: string): string {
+  const storeSlug = getStoreShareSlug(storeName);
   const slugOrId = encodeURIComponent(product.slug || product.product_id);
-  const path = `/products/${slugOrId}`;
+  return `/${storeSlug}/${slugOrId}`;
+}
+
+export function getProductShareUrl(product: ProductRecord, storeName?: string): string {
+  const path = getProductSharePath(product, storeName);
   if (typeof window === 'undefined' || !window.location?.origin) {
     return path;
   }
