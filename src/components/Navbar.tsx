@@ -41,27 +41,23 @@ interface NavbarProps {
 
 const STORE_STATUS_META: Record<
   'BUKA' | 'SIBUK' | 'TUTUP' | 'MAINTENANCE',
-  { label: string; dotClass: string; bannerClass: string }
+  { label: string; dotClass: string }
 > = {
   BUKA: {
     label: 'Toko Buka',
     dotClass: 'bg-emerald-400',
-    bannerClass: '',
   },
   SIBUK: {
     label: 'Antrean Ramai',
     dotClass: 'bg-amber-400',
-    bannerClass: 'bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-900/60 text-amber-900 dark:text-amber-200',
   },
   TUTUP: {
     label: 'Toko Tutup',
     dotClass: 'bg-rose-400',
-    bannerClass: 'bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-900/60 text-rose-900 dark:text-rose-200',
   },
   MAINTENANCE: {
     label: 'Pemeliharaan Sistem',
     dotClass: 'bg-rose-500',
-    bannerClass: 'bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-900/60 text-rose-900 dark:text-rose-200',
   },
 };
 
@@ -264,21 +260,6 @@ export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
             </button>
           </div>
         </div>
-
-        {activeStoreStatus !== 'BUKA' && statusMeta.bannerClass && (
-          <div className={`w-full px-4 sm:px-6 lg:px-10 xl:px-14 py-2 text-xs flex flex-wrap items-center justify-center gap-2 text-center ${statusMeta.bannerClass}`}>
-            <span className={`w-2 h-2 rounded-full ${statusMeta.dotClass} shrink-0`} />
-            <span className="font-bold">{statusMeta.label}:</span>
-            <span>
-              {statusNote ||
-                (activeStoreStatus === 'SIBUK'
-                  ? 'Pesanan sedang ramai — pemrosesan mungkin memerlukan beberapa menit tambahan.'
-                  : activeStoreStatus === 'TUTUP'
-                    ? 'Admin sedang istirahat. Pesanan akan diproses saat toko kembali buka.'
-                    : 'Sistem sedang dalam pemeliharaan berkala.')}
-            </span>
-          </div>
-        )}
 
         {/* Mobile & Tablet dropdown menu */}
         {mobileMenuOpen && (
