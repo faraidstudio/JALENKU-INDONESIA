@@ -4,6 +4,7 @@ import type { ProductRecord, ProductVariation } from '../types';
 import { formatRupiah } from '../services/api';
 import { useCart } from '../contexts/CartContext';
 import { useToast } from '../contexts/ToastContext';
+import { resolveDisplayImageUrl } from '../utils/imageUrl';
 
 interface ProductDetailPageProps {
   product: ProductRecord;
@@ -63,7 +64,7 @@ export function ProductDetailPage({ product, categoryName, onBack, onGoCheckout 
         <div className="lg:col-span-7 min-w-0 space-y-6">
           <div className="aspect-[4/3] rounded-2xl overflow-hidden border border-slate-200 dark:border-blue-900/60 bg-slate-100 dark:bg-[#091536]">
             <img
-              src={product.gambar}
+              src={resolveDisplayImageUrl(product.gambar, 'w1600')}
               alt={product.nama_produk}
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"

@@ -5,10 +5,14 @@ import {
   appendSheetRow,
   appendSheetRows,
   clearSheetRows,
+  DEFAULT_HERO_BANNERS,
+  deleteBillingMetadata,
   deleteSheetRow,
   deleteSheetRowsWhere,
+  enrichBillingWithMetadata,
   enrichProductsWithMetadata,
   getActiveSpreadsheetId,
+  getBannersConfig,
   getEmailConfig,
   getSettingsMap,
   hasServiceAccountSheets,
@@ -17,6 +21,8 @@ import {
   isSheetsConfigured,
   prefetchSheets,
   readSheet,
+  saveBannersConfig,
+  saveBillingMetadata,
   saveEmailConfig,
   saveProductWithMetadata,
   syncSheetsBidirectional,
@@ -25,9 +31,11 @@ import {
   writeAllSheetRows,
 } from '../services/googleSheets.js';
 import {
+  cleanupUnusedDriveFile,
   createFolderStructure,
   deleteFile,
   downloadDriveFile,
+  extractDriveFileIdFromUrl,
   getActiveRootFolderId,
   hasServiceAccountDrive,
   isDriveConfigured,
@@ -72,6 +80,8 @@ import {
 import {
   createBillingRecord,
   generateBillingFromSubscriptions,
+  normalizeTimeHhMm,
+  resolveBillingEmailCta,
   runBillingReminderScheduler,
 } from '../services/billing.js';
 import { createNotification, recordAdminLog } from '../services/notifications.js';
@@ -86,6 +96,7 @@ import {
 } from '../services/webPush.js';
 import type {
   AdminLogRecord,
+  BannerSlideRecord,
   BillingRecord,
   BillingReminderRecord,
   CategoryRecord,
@@ -111,6 +122,27 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 },
 });
+
+function detectImageTypeFromBuffer(buf: Buffer): 'jpeg' | 'png' | 'webp' | null {
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpeg';
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'png';
+  if (
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'webp';
+  }
+  return null;
+}
+
+function isSafeImageAssetUrl(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return false;
+  if (s.startsWith('/assets/') || s.startsWith('/src/assets/')) return true;
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s)) return true;
+  return isSafeHttpUrl(s);
+}
 
 export const adminRouter = Router();
 for (const method of ['get', 'post', 'put', 'delete'] as const) {
@@ -283,20 +315,28 @@ adminRouter.get('/admin/products', async (_req, res) => {
 adminRouter.post('/admin/products', async (req: AuthedRequest, res) => {
   try {
     const b = req.body;
-    const productId = sanitizeText(b.product_id, 60) || generateId('PRD');
+    const rawId = sanitizeText(b.product_id, 60);
+    const existingList = rawId ? await readSheet<ProductRecord>('Products') : [];
+    const existingProd = rawId ? existingList.find((x) => x.product_id === rawId) : undefined;
+    const productId = rawId || generateId('PRD');
     const nama = sanitizeText(b.nama_produk, 160);
     if (!nama) {
       res.status(400).json({ error: 'Nama produk wajib diisi.' });
       return;
     }
     const slug = sanitizeText(b.slug, 160) || nama.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const nextGambar = String(b.gambar || '').trim() || '/src/assets/images/cat_software_cloud_1795968734635.jpg';
+    if (!isSafeImageAssetUrl(nextGambar)) {
+      res.status(400).json({ error: 'URL gambar produk tidak valid.' });
+      return;
+    }
     const product: ProductRecord = {
       product_id: productId,
       nama_produk: nama,
       slug,
       kategori_id: sanitizeText(b.kategori_id, 40) || 'CAT-08',
       deskripsi: sanitizeText(b.deskripsi, 3000),
-      gambar: sanitizeText(b.gambar, 500) || '/src/assets/images/cat_software_cloud_1795968734635.jpg',
+      gambar: nextGambar,
       harga_normal: Number(b.harga_normal || b.harga_jual || 0),
       harga_jual: Number(b.harga_jual || 0),
       harga_promo: Number(b.harga_promo || 0),
@@ -307,7 +347,7 @@ adminRouter.post('/admin/products', async (req: AuthedRequest, res) => {
       status: b.status === 'NONAKTIF' ? 'NONAKTIF' : 'AKTIF',
       produk_unggulan: Boolean(b.produk_unggulan),
       poin_reward: Number(b.poin_reward || 0),
-      tanggal_dibuat: b.tanggal_dibuat || nowWibIso(),
+      tanggal_dibuat: b.tanggal_dibuat || existingProd?.tanggal_dibuat || nowWibIso(),
       tanggal_update: nowWibIso(),
       variasi: Array.isArray(b.variasi) ? b.variasi : [],
       ketentuan: sanitizeText(b.ketentuan, 2000),
@@ -315,6 +355,9 @@ adminRouter.post('/admin/products', async (req: AuthedRequest, res) => {
       harga_perpanjangan: Number(b.harga_perpanjangan || b.harga_jual || 0),
     };
     await saveProductWithMetadata(product);
+    if (existingProd?.gambar && existingProd.gambar !== nextGambar) {
+      await cleanupUnusedDriveFile(existingProd.gambar, { productId: product.product_id });
+    }
     await recordAdminLog(req.userRecord!.firebase_uid, 'SIMPAN_PRODUK', `${product.product_id} (${product.nama_produk})`);
     res.json({ product });
   } catch (err) {
@@ -323,9 +366,100 @@ adminRouter.post('/admin/products', async (req: AuthedRequest, res) => {
 });
 
 adminRouter.delete('/admin/products/:id', async (req: AuthedRequest, res) => {
-  const ok = await deleteSheetRow<ProductRecord>('Products', 'product_id', String(req.params.id));
-  await recordAdminLog(req.userRecord!.firebase_uid, 'HAPUS_PRODUK', String(req.params.id));
+  const id = sanitizeText(req.params.id, 80);
+  const existing = (await readSheet<ProductRecord>('Products')).find((p) => p.product_id === id);
+  const ok = await deleteSheetRow<ProductRecord>('Products', 'product_id', id);
+  if (ok && existing?.gambar) {
+    await cleanupUnusedDriveFile(existing.gambar);
+  }
+  await recordAdminLog(req.userRecord!.firebase_uid, 'HAPUS_PRODUK', id);
   res.json({ ok });
+});
+
+// 2B. Banner Slides CRUD & Drive Upload Integration
+adminRouter.get('/admin/banners', async (_req, res) => {
+  const banners = await getBannersConfig(true);
+  res.json({ banners });
+});
+
+adminRouter.post('/admin/banners', async (req: AuthedRequest, res) => {
+  try {
+    const b = req.body as Partial<BannerSlideRecord>;
+    const title = sanitizeText(b.title, 160);
+    const gambar = String(b.gambar || '').trim();
+    if (!title) {
+      res.status(400).json({ error: 'Judul banner wajib diisi.' });
+      return;
+    }
+    if (!isSafeImageAssetUrl(gambar)) {
+      res.status(400).json({ error: 'Gambar banner JPG wajib diunggah atau menggunakan URL gambar yang valid.' });
+      return;
+    }
+
+    const banners = await getBannersConfig(true);
+    const bannerId = sanitizeText(b.banner_id, 60) || generateId('BNR');
+    const existing = banners.find((item) => item.banner_id === bannerId);
+    const driveFileId = sanitizeText(b.drive_file_id, 120) || extractDriveFileIdFromUrl(gambar) || undefined;
+
+    const nextBanner: BannerSlideRecord = {
+      banner_id: bannerId,
+      eyebrow: sanitizeText(b.eyebrow, 80) || 'Promo Pilihan JALENKU',
+      title,
+      subtitle: sanitizeText(b.subtitle, 280),
+      alt: sanitizeText(b.alt, 160) || title,
+      gambar,
+      ...(driveFileId ? { drive_file_id: driveFileId } : {}),
+      urutan: Number(b.urutan || (existing ? existing.urutan : banners.length + 1)),
+      status: b.status === 'NONAKTIF' ? 'NONAKTIF' : 'AKTIF',
+      updated_at: nowWibIso(),
+    };
+
+    const nextList = existing
+      ? banners.map((item) => (item.banner_id === bannerId ? nextBanner : item))
+      : [...banners, nextBanner];
+
+    const savedList = await saveBannersConfig(nextList);
+
+    if (existing && existing.gambar !== nextBanner.gambar) {
+      await cleanupUnusedDriveFile(existing.drive_file_id || existing.gambar, { bannerId });
+    }
+
+    await recordAdminLog(req.userRecord!.firebase_uid, 'SIMPAN_BANNER', `${bannerId} (${nextBanner.title})`);
+    res.json({ banner: nextBanner, banners: savedList });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan banner slide' });
+  }
+});
+
+adminRouter.delete('/admin/banners/:id', async (req: AuthedRequest, res) => {
+  const bannerId = sanitizeText(req.params.id, 80);
+  if (!bannerId) {
+    res.status(400).json({ error: 'ID banner tidak valid.' });
+    return;
+  }
+  const banners = await getBannersConfig(true);
+  const target = banners.find((b) => b.banner_id === bannerId);
+  if (!target) {
+    res.status(404).json({ error: 'Banner slide tidak ditemukan.' });
+    return;
+  }
+  const filtered = banners.filter((b) => b.banner_id !== bannerId);
+  const savedList = await saveBannersConfig(filtered);
+  await cleanupUnusedDriveFile(target.drive_file_id || target.gambar);
+  await recordAdminLog(req.userRecord!.firebase_uid, 'HAPUS_BANNER', `${bannerId} (${target.title})`);
+  res.json({ ok: true, banners: savedList });
+});
+
+adminRouter.post('/admin/banners/reset', async (req: AuthedRequest, res) => {
+  const existing = await getBannersConfig(true);
+  const savedList = await saveBannersConfig(structuredClone(DEFAULT_HERO_BANNERS));
+  for (const b of existing) {
+    if (b.drive_file_id || extractDriveFileIdFromUrl(b.gambar)) {
+      await cleanupUnusedDriveFile(b.drive_file_id || b.gambar);
+    }
+  }
+  await recordAdminLog(req.userRecord!.firebase_uid, 'RESET_BANNER', 'Mengembalikan 5 banner default');
+  res.json({ ok: true, banners: savedList });
 });
 
 // 3. Categories CRUD
@@ -344,13 +478,22 @@ adminRouter.post('/admin/categories', async (req: AuthedRequest, res) => {
     res.status(400).json({ error: 'Nama kategori wajib diisi.' });
     return;
   }
-  const kategoriId = sanitizeText(b.kategori_id, 40) || generateId('CAT');
+  const rawId = sanitizeText(b.kategori_id, 40);
+  const existingCat = rawId
+    ? (await readSheet<CategoryRecord>('Categories')).find((c) => c.kategori_id === rawId)
+    : undefined;
+  const kategoriId = rawId || generateId('CAT');
   const slug = sanitizeText(b.slug, 120) || nama.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const nextGambar = String(b.gambar || '').trim() || '/src/assets/images/cat_premium_apps_1795968735715.jpg';
+  if (!isSafeImageAssetUrl(nextGambar)) {
+    res.status(400).json({ error: 'URL gambar kategori tidak valid.' });
+    return;
+  }
   const cat: CategoryRecord = {
     kategori_id: kategoriId,
     nama_kategori: nama,
     slug,
-    gambar: sanitizeText(b.gambar, 500) || '/src/assets/images/cat_premium_apps_1795968735715.jpg',
+    gambar: nextGambar,
     deskripsi: sanitizeText(b.deskripsi, 500),
     status: b.status === 'NONAKTIF' ? 'NONAKTIF' : 'AKTIF',
     urutan: Number(b.urutan || 99),
@@ -362,13 +505,21 @@ adminRouter.post('/admin/categories', async (req: AuthedRequest, res) => {
     }),
   };
   await upsertSheetRow<CategoryRecord>('Categories', 'kategori_id', cat);
+  if (existingCat?.gambar && existingCat.gambar !== nextGambar) {
+    await cleanupUnusedDriveFile(existingCat.gambar, { categoryId: cat.kategori_id });
+  }
   await recordAdminLog(req.userRecord!.firebase_uid, 'SIMPAN_KATEGORI', `${cat.kategori_id} (${cat.nama_kategori})`);
   res.json({ category: cat });
 });
 
 adminRouter.delete('/admin/categories/:id', async (req: AuthedRequest, res) => {
-  const ok = await deleteSheetRow<CategoryRecord>('Categories', 'kategori_id', String(req.params.id));
-  await recordAdminLog(req.userRecord!.firebase_uid, 'HAPUS_KATEGORI', String(req.params.id));
+  const id = sanitizeText(req.params.id, 60);
+  const existing = (await readSheet<CategoryRecord>('Categories')).find((c) => c.kategori_id === id);
+  const ok = await deleteSheetRow<CategoryRecord>('Categories', 'kategori_id', id);
+  if (ok && existing?.gambar) {
+    await cleanupUnusedDriveFile(existing.gambar);
+  }
+  await recordAdminLog(req.userRecord!.firebase_uid, 'HAPUS_KATEGORI', id);
   res.json({ ok });
 });
 
@@ -786,51 +937,124 @@ adminRouter.delete('/admin/subscriptions/:id', async (req: AuthedRequest, res) =
 
 // 8. Billing & Due Date Automation
 adminRouter.get('/admin/billing', async (_req, res) => {
-  await prefetchSheets(['Billing', 'Billing_Reminders']);
-  const [billing, reminders] = await Promise.all([
+  await prefetchSheets(['Billing', 'Billing_Reminders', 'Settings', 'Products', 'Subscriptions']);
+  const [rawBilling, reminders] = await Promise.all([
     readSheet<BillingRecord>('Billing'),
     readSheet('Billing_Reminders'),
   ]);
+  const billing = await enrichBillingWithMetadata(rawBilling);
   res.json({ billing: billing.sort((a, b) => b.tanggal_dibuat.localeCompare(a.tanggal_dibuat)), reminders });
 });
 
 adminRouter.post('/admin/billing', async (req: AuthedRequest, res) => {
   try {
     const b = req.body;
+    const products = await readSheet<ProductRecord>('Products');
+    const selectedProduct = b.product_id
+      ? products.find((p) => p.product_id === sanitizeText(b.product_id, 60))
+      : undefined;
+
     if (b.billing_id) {
-      const existing = (await readSheet<BillingRecord>('Billing')).find((x) => x.billing_id === b.billing_id);
+      const existingList = await enrichBillingWithMetadata(await readSheet<BillingRecord>('Billing'));
+      const existing = existingList.find((x) => x.billing_id === b.billing_id);
       if (!existing) {
         res.status(404).json({ error: 'Tagihan tidak ditemukan' });
         return;
       }
+      const nextDueTime =
+        b.waktu_jatuh_tempo !== undefined
+          ? normalizeTimeHhMm(String(b.waktu_jatuh_tempo))
+          : existing.waktu_jatuh_tempo || '08:00';
+      const nextOffset =
+        b.reminder_offset_days !== undefined
+          ? Math.max(0, Math.min(365, Math.round(Number(b.reminder_offset_days))))
+          : existing.reminder_offset_days ?? 7;
+      const nextProductId =
+        b.product_id !== undefined ? sanitizeText(b.product_id, 60) : existing.product_id || '';
+      const resolvedProd = nextProductId ? products.find((p) => p.product_id === nextProductId) : undefined;
+
       const updated: BillingRecord = {
         ...existing,
+        email: b.email !== undefined ? sanitizeText(b.email, 120) : existing.email,
+        nama_pelanggan: b.nama_pelanggan !== undefined ? sanitizeText(b.nama_pelanggan, 100) : existing.nama_pelanggan,
         nama_tagihan: sanitizeText(b.nama_tagihan, 160) || existing.nama_tagihan,
         jumlah_tagihan: b.jumlah_tagihan !== undefined ? Number(b.jumlah_tagihan) : existing.jumlah_tagihan,
         tanggal_jatuh_tempo: sanitizeText(b.tanggal_jatuh_tempo, 20) || existing.tanggal_jatuh_tempo,
         status_tagihan: b.status_tagihan || existing.status_tagihan,
         keterangan: b.keterangan !== undefined ? sanitizeText(b.keterangan, 500) : existing.keterangan,
+        product_id: nextProductId || undefined,
+        product_slug: resolvedProd?.slug || (nextProductId ? existing.product_slug : undefined),
+        product_name: resolvedProd?.nama_produk || (nextProductId ? existing.product_name : undefined),
+        waktu_jatuh_tempo: nextDueTime,
+        reminder_offset_days: nextOffset,
+        use_custom_schedule:
+          b.use_custom_schedule !== undefined ? Boolean(b.use_custom_schedule) : existing.use_custom_schedule !== false,
       };
       await upsertSheetRow<BillingRecord>('Billing', 'billing_id', updated);
+      await saveBillingMetadata(updated.billing_id, {
+        product_id: updated.product_id,
+        product_slug: updated.product_slug,
+        product_name: updated.product_name,
+        waktu_jatuh_tempo: updated.waktu_jatuh_tempo,
+        reminder_offset_days: updated.reminder_offset_days,
+        use_custom_schedule: updated.use_custom_schedule,
+      });
       await recordAdminLog(req.userRecord!.firebase_uid, 'UPDATE_TAGIHAN', updated.billing_id);
       res.json({ bill: updated });
       return;
     }
 
+    const emailInput = sanitizeText(b.email, 120);
     const users = await readSheet<UserRecord>('Users');
-    const targetUser = users.find((u) => u.user_id === b.user_id || u.email.toLowerCase() === String(b.email || '').toLowerCase());
+    const targetUser = users.find(
+      (u) =>
+        (b.user_id && u.user_id === b.user_id) ||
+        (emailInput && u.email.toLowerCase() === emailInput.toLowerCase())
+    );
+    const finalEmail = emailInput || targetUser?.email || '';
+    if (!finalEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(finalEmail)) {
+      res.status(400).json({ error: 'Email penerima pengingat wajib diisi dengan format yang valid.' });
+      return;
+    }
+
+    const fallbackName = finalEmail.split('@')[0] || 'Pelanggan';
+    const defaultProdPrice = selectedProduct
+      ? Number(
+          selectedProduct.harga_perpanjangan ||
+            (selectedProduct.harga_promo > 0 && selectedProduct.harga_promo < selectedProduct.harga_jual
+              ? selectedProduct.harga_promo
+              : selectedProduct.harga_jual)
+        )
+      : 0;
+
+    const namaTagihan =
+      sanitizeText(b.nama_tagihan, 160) ||
+      (selectedProduct ? `Perpanjangan ${selectedProduct.nama_produk}` : 'Perpanjangan Langganan');
+
+    const offsetDays =
+      b.reminder_offset_days !== undefined && b.reminder_offset_days !== ''
+        ? Math.max(0, Math.min(365, Math.round(Number(b.reminder_offset_days))))
+        : 7;
+
     const bill = await createBillingRecord({
       userId: targetUser?.user_id || sanitizeText(b.user_id, 60) || 'MANUAL',
       subscriptionId: sanitizeText(b.subscription_id, 60),
-      namaPelanggan: sanitizeText(b.nama_pelanggan, 100) || targetUser?.nama || 'Pelanggan',
-      email: sanitizeText(b.email, 120) || targetUser?.email || '',
-      namaTagihan: sanitizeText(b.nama_tagihan, 160),
-      jumlahTagihan: Number(b.jumlah_tagihan || 0),
+      namaPelanggan: sanitizeText(b.nama_pelanggan, 100) || targetUser?.nama || fallbackName,
+      email: finalEmail,
+      namaTagihan,
+      jumlahTagihan: Number(b.jumlah_tagihan || defaultProdPrice || 0),
       tanggalJatuhTempo: sanitizeText(b.tanggal_jatuh_tempo, 20) || formatWibDateOnly(),
+      waktuJatuhTempo: normalizeTimeHhMm(b.waktu_jatuh_tempo),
+      reminderOffsetDays: offsetDays,
+      useCustomSchedule: b.use_custom_schedule !== false,
+      productId: selectedProduct?.product_id || sanitizeText(b.product_id, 60) || undefined,
+      productSlug: selectedProduct?.slug || sanitizeText(b.product_slug, 160) || undefined,
+      productName: selectedProduct?.nama_produk || sanitizeText(b.product_name, 160) || undefined,
+      sendImmediateEmail: Boolean(b.sendImmediateEmail),
       statusTagihan: b.status_tagihan || 'BELUM DIBAYAR',
       keterangan: sanitizeText(b.keterangan, 500),
     });
-    await recordAdminLog(req.userRecord!.firebase_uid, 'BUAT_TAGIHAN', bill.billing_id);
+    await recordAdminLog(req.userRecord!.firebase_uid, 'BUAT_TAGIHAN', `${bill.billing_id} (H-${offsetDays})`);
     res.json({ bill });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan tagihan' });
@@ -844,32 +1068,42 @@ adminRouter.post('/admin/billing/generate-from-subs', async (req: AuthedRequest,
 });
 
 adminRouter.post('/admin/billing/:id/remind', async (req: AuthedRequest, res) => {
-  const bills = await readSheet<BillingRecord>('Billing');
+  const [rawBills, products] = await Promise.all([
+    readSheet<BillingRecord>('Billing'),
+    readSheet<ProductRecord>('Products'),
+  ]);
+  const bills = await enrichBillingWithMetadata(rawBills);
   const bill = bills.find((b) => b.billing_id === req.params.id);
   if (!bill) {
     res.status(404).json({ error: 'Tagihan tidak ditemukan.' });
     return;
   }
   const appUrl = getAppBaseUrl();
+  const cta = resolveBillingEmailCta(bill, appUrl, products);
+  const dueDisplay = `${bill.tanggal_jatuh_tempo} pukul ${bill.waktu_jatuh_tempo || '08:00'} WIB`;
   const result = await dispatchEmail({
     recipient: bill.email,
     recipientType: 'CUSTOMER',
     emailType: 'BILLING_REMINDER',
     relatedId: bill.billing_id,
-    subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pengingat Tagihan ${bill.billing_id} — ${bill.nama_tagihan}`,
-    title: 'Pengingat Pembayaran Tagihan',
+    subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pengingat Perpanjangan ${bill.billing_id} — ${bill.nama_tagihan}`,
+    title: 'Pengingat Perpanjangan Langganan',
     recipientName: bill.nama_pelanggan,
     bodyLines: [
-      `Ini adalah pengingat pembayaran untuk tagihan ${bill.nama_tagihan} yang jatuh tempo pada ${bill.tanggal_jatuh_tempo}.`,
+      `Ini adalah pengingat perpanjangan untuk ${bill.nama_tagihan} yang jatuh tempo pada ${dueDisplay}.`,
+      bill.product_name || bill.product_id
+        ? `Klik tombol PERPANJANG SEKARANG di bawah ini untuk langsung diarahkan ke halaman produk ${bill.product_name || bill.nama_tagihan}.`
+        : 'Silakan selesaikan pembayaran tepat waktu agar layanan Anda tetap aktif.',
     ],
     details: [
       { label: 'Nomor Tagihan', value: bill.billing_id },
+      { label: 'Produk / Layanan', value: bill.product_name || bill.nama_tagihan },
       { label: 'Nominal', value: `Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')}` },
-      { label: 'Jatuh Tempo', value: bill.tanggal_jatuh_tempo },
+      { label: 'Jatuh Tempo', value: dueDisplay },
       { label: 'Status', value: bill.status_tagihan },
     ],
-    ctaLabel: 'BAYAR SEKARANG',
-    ctaUrl: `${appUrl}/dashboard?tab=billing&pay=${bill.billing_id}`,
+    ctaLabel: cta.ctaLabel,
+    ctaUrl: cta.ctaUrl,
     uniqueKey: `MANUAL_REMIND:${bill.billing_id}:${Date.now()}`,
     forceResend: true,
   });
@@ -899,7 +1133,10 @@ adminRouter.delete('/admin/billing/:id', async (req: AuthedRequest, res) => {
     res.status(404).json({ error: 'Tagihan tidak ditemukan.' });
     return;
   }
-  await deleteSheetRowsWhere<BillingReminderRecord>('Billing_Reminders', (r) => r.billing_id === id);
+  await Promise.all([
+    deleteBillingMetadata(id),
+    deleteSheetRowsWhere<BillingReminderRecord>('Billing_Reminders', (r) => r.billing_id === id),
+  ]);
   await recordAdminLog(req.userRecord!.firebase_uid, 'HAPUS_TAGIHAN', id);
   res.json({ ok: true });
 });
@@ -911,7 +1148,11 @@ adminRouter.get('/admin/email-settings', async (_req, res) => {
 });
 
 adminRouter.put('/admin/email-settings', async (req: AuthedRequest, res) => {
+  const prevCfg = await getEmailConfig();
   const saved = await saveEmailConfig(req.body.config);
+  if (prevCfg.emailLogoUrl && prevCfg.emailLogoUrl !== saved.emailLogoUrl) {
+    await cleanupUnusedDriveFile(prevCfg.emailLogoUrl);
+  }
   const cleanAdmin = String(saved?.adminEmail || '').trim();
   if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanAdmin) && cleanAdmin.toLowerCase() !== 'admin@jalenku.id') {
     await upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
@@ -1094,6 +1335,7 @@ adminRouter.put('/admin/settings', async (req: AuthedRequest, res) => {
   const prevStatus = String(existing.find((s) => s.setting_key === 'store_status')?.setting_value || 'BUKA');
   const prevHours = String(existing.find((s) => s.setting_key === 'operational_hours')?.setting_value || '').trim();
   const prevAnnouncement = String(existing.find((s) => s.setting_key === 'announcement')?.setting_value || '').trim();
+  const prevLogoUrl = String(existing.find((s) => s.setting_key === 'logo_url')?.setting_value || '').trim();
   const updatedKeys: string[] = [];
   for (const [key, val] of Object.entries(updates)) {
     if (PROTECTED_SETTING_KEYS.has(key)) continue;
@@ -1104,6 +1346,9 @@ adminRouter.put('/admin/settings', async (req: AuthedRequest, res) => {
       setting_value: String(val ?? ''),
       deskripsi: found?.deskripsi || '',
     });
+  }
+  if (updates.logo_url !== undefined && prevLogoUrl && prevLogoUrl !== String(updates.logo_url || '').trim()) {
+    await cleanupUnusedDriveFile(prevLogoUrl);
   }
 
   // Keep Email_Settings.adminEmail synchronized with Settings.email_admin
@@ -1624,17 +1869,94 @@ adminRouter.post('/admin/drive/init-folders', async (req: AuthedRequest, res) =>
   }
 });
 
+adminRouter.post('/admin/upload-image', upload.single('file'), async (req: AuthedRequest, res) => {
+  try {
+    if (!req.file) {
+      res.status(400).json({ error: 'File gambar wajib dipilih.' });
+      return;
+    }
+
+    const kind = sanitizeText(req.body?.kind || req.query?.kind, 30) || 'product';
+    const previousUrl = sanitizeText(req.body?.previousUrl, 500);
+    const detected = detectImageTypeFromBuffer(req.file.buffer);
+    const lowerName = (req.file.originalname || '').toLowerCase();
+    const mime = (req.file.mimetype || '').toLowerCase();
+
+    if (kind === 'banner') {
+      const isJpegMime = mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/pjpeg' || !mime;
+      const isJpegExt = /\.(jpe?g)$/.test(lowerName) || !lowerName.includes('.');
+      if (detected !== 'jpeg' || !isJpegMime || !isJpegExt) {
+        res.status(400).json({
+          error: 'Gambar banner slide wajib berformat JPG/JPEG (.jpg atau .jpeg) yang valid.',
+        });
+        return;
+      }
+    } else if (!detected) {
+      res.status(400).json({
+        error: 'Format file tidak didukung. Gunakan file gambar JPG, PNG, atau WEBP (maks. 5 MB).',
+      });
+      return;
+    }
+
+    const folderMap: Record<string, DriveFolderName> = {
+      banner: 'Application Assets',
+      product: 'Product Images',
+      category: 'Category Images',
+      logo: 'Application Assets',
+      'email-logo': 'Email Assets',
+    };
+    const folderName: DriveFolderName = folderMap[kind] || 'Application Assets';
+    const ext = detected === 'png' ? 'png' : detected === 'webp' ? 'webp' : 'jpg';
+    const safeStem = (req.file.originalname || kind)
+      .replace(/\.[^/.]+$/, '')
+      .replace(/[^a-zA-Z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || kind;
+    const fileName = `${kind}-${safeStem}-${Date.now().toString(36)}.${ext}`;
+    const finalMime =
+      detected === 'png' ? 'image/png' : detected === 'webp' ? 'image/webp' : 'image/jpeg';
+
+    const meta = await uploadFile({
+      buffer: req.file.buffer,
+      fileName,
+      mimeType: finalMime,
+      folderName,
+    });
+
+    if (previousUrl && previousUrl !== meta.url) {
+      await cleanupUnusedDriveFile(previousUrl);
+    }
+
+    await recordAdminLog(req.userRecord!.firebase_uid, 'UPLOAD_IMAGE_DRIVE', `${kind}: ${meta.name} (${meta.id})`);
+    res.json({ file: meta });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal mengunggah gambar ke Google Drive' });
+  }
+});
+
 adminRouter.post('/admin/drive/upload', upload.single('file'), async (req: AuthedRequest, res) => {
   try {
     if (!req.file) {
       res.status(400).json({ error: 'File wajib diunggah.' });
       return;
     }
-    const folder = (req.body.folder as DriveFolderName) || 'Product Images';
+    const allowedFolders: DriveFolderName[] = [
+      'Product Images',
+      'Category Images',
+      'Digital Products',
+      'Transaction Documents',
+      'Email Assets',
+      'Application Assets',
+    ];
+    const requestedFolder = String(req.body.folder || 'Product Images') as DriveFolderName;
+    const folder: DriveFolderName = allowedFolders.includes(requestedFolder)
+      ? requestedFolder
+      : 'Product Images';
+    const safeName = (req.file.originalname || 'upload.bin').replace(/[^a-zA-Z0-9._-]+/g, '_');
     const meta = await uploadFile({
       buffer: req.file.buffer,
-      fileName: req.file.originalname,
-      mimeType: req.file.mimetype,
+      fileName: safeName,
+      mimeType: req.file.mimetype || 'application/octet-stream',
       folderName: folder,
     });
     await recordAdminLog(req.userRecord!.firebase_uid, 'UPLOAD_DRIVE', `${meta.name} (${folder})`);
@@ -1646,8 +1968,9 @@ adminRouter.post('/admin/drive/upload', upload.single('file'), async (req: Authe
 
 adminRouter.delete('/admin/drive/files/:id', async (req: AuthedRequest, res) => {
   try {
-    const ok = await deleteFile(String(req.params.id));
-    await recordAdminLog(req.userRecord!.firebase_uid, 'DELETE_DRIVE', String(req.params.id));
+    const fileId = sanitizeText(req.params.id, 120);
+    const ok = await deleteFile(fileId);
+    await recordAdminLog(req.userRecord!.firebase_uid, 'DELETE_DRIVE', fileId);
     res.json({ ok });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menghapus file' });

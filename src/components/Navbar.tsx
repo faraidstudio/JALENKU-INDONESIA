@@ -17,6 +17,7 @@ import { useCart } from '../contexts/CartContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { StoreLogo } from './StoreLogo';
 import { PWAInstallButton, PushNotificationButton } from './PWAPushControls';
+import { resolveEffectiveStoreState } from '../utils/storeHours';
 
 export type AppRoute =
   | 'home'
@@ -53,7 +54,7 @@ const STORE_STATUS_META: Record<
     bannerClass: 'bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-900/60 text-amber-900 dark:text-amber-200',
   },
   TUTUP: {
-    label: 'Toko Tutup Sementara',
+    label: 'Toko Tutup',
     dotClass: 'bg-rose-400',
     bannerClass: 'bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-900/60 text-rose-900 dark:text-rose-200',
   },
@@ -69,6 +70,14 @@ export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
   const { totalItems, drawerOpen, openDrawer, closeDrawer } = useCart();
   const { theme, toggleTheme } = useTheme();
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
+  const [nowTick, setNowTick] = React.useState(() => Date.now());
+
+  React.useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowTick(Date.now());
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const navItems: Array<{ label: string; route: AppRoute; params?: Record<string, string> }> = [
     { label: 'Beranda', route: 'home' },
@@ -95,9 +104,27 @@ export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
   const operationalHours =
     appConfig?.operationalHours ||
     'Senin – Minggu, 08:00 – 22:00 WIB';
-  const activeStoreStatus = appConfig?.storeStatus || (appConfig?.maintenanceMode ? 'MAINTENANCE' : 'BUKA');
+  const resolvedState = React.useMemo(
+    () =>
+      resolveEffectiveStoreState({
+        operationalHours,
+        manualStoreStatus: appConfig?.manualStoreStatus ?? appConfig?.storeStatus,
+        maintenanceMode: Boolean(appConfig?.maintenanceMode),
+        rawStatusNote: appConfig?.storeStatusNote,
+        now: new Date(nowTick),
+      }),
+    [
+      operationalHours,
+      appConfig?.manualStoreStatus,
+      appConfig?.storeStatus,
+      appConfig?.maintenanceMode,
+      appConfig?.storeStatusNote,
+      nowTick,
+    ]
+  );
+  const activeStoreStatus = resolvedState.storeStatus;
   const statusMeta = STORE_STATUS_META[activeStoreStatus] || STORE_STATUS_META.BUKA;
-  const statusNote = (appConfig?.storeStatusNote || '').trim();
+  const statusNote = resolvedState.storeStatusNote;
 
   return (
     <>

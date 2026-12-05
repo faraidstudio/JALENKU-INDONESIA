@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   enrichProductsWithMetadata,
   getActiveSpreadsheetId,
+  getBannersConfig,
   getEmailConfig,
   getSettingsMap,
   hasServiceAccountSheets,
@@ -42,6 +43,7 @@ import {
 import type { CategoryRecord, ProductRecord, StoreStatus, UserRecord, VoucherRecord, VoucherUsageRecord } from '../../src/types/index.js';
 import { formatWibDateOnly, generateId, nowWibIso, sanitizeText, signSessionToken } from '../utils/crypto.js';
 import { resolveCheckoutFormType } from '../../src/utils/checkoutForm.js';
+import { resolveEffectiveStoreState } from '../../src/utils/storeHours.js';
 
 export const publicRouter = Router();
 
@@ -55,12 +57,21 @@ async function buildPublicConfigPayload() {
   ]);
   const firebaseWeb = getFirebaseWebConfig();
   const maintenanceMode = settings.maintenance_mode === 'true';
-  const rawStoreStatus = String(settings.store_status || '').trim().toUpperCase();
-  const storeStatus: StoreStatus = maintenanceMode
+  const operationalHours =
+    settings.operational_hours ||
+    'Senin – Minggu, 08:00 – 22:00 WIB';
+  const rawManual = String(settings.store_status || '').trim().toUpperCase();
+  const manualStoreStatus: StoreStatus = maintenanceMode
     ? 'MAINTENANCE'
-    : rawStoreStatus === 'TUTUP' || rawStoreStatus === 'MAINTENANCE' || rawStoreStatus === 'SIBUK'
-      ? (rawStoreStatus as StoreStatus)
+    : rawManual === 'TUTUP' || rawManual === 'MAINTENANCE' || rawManual === 'SIBUK'
+      ? (rawManual as StoreStatus)
       : 'BUKA';
+  const { storeStatus, storeStatusNote } = resolveEffectiveStoreState({
+    operationalHours,
+    manualStoreStatus,
+    maintenanceMode,
+    rawStatusNote: settings.store_status_note,
+  });
 
   return {
     appName: settings.app_name || 'JALENKU INDONESIA',
@@ -71,20 +82,11 @@ async function buildPublicConfigPayload() {
     announcement:
       settings.announcement ??
       'Selamat datang di JALENKU INDONESIA! Belanja produk digital favoritmu dengan harga terjangkau, proses terverifikasi, dan konfirmasi admin cepat.',
-    operationalHours:
-      settings.operational_hours ||
-      'Senin – Minggu, 08:00 – 22:00 WIB',
+    operationalHours,
     maintenanceMode,
     storeStatus,
-    storeStatusNote:
-      settings.store_status_note ??
-      (storeStatus === 'MAINTENANCE'
-        ? 'Sistem sedang dalam pemeliharaan berkala. Silakan kembali beberapa saat lagi.'
-        : storeStatus === 'TUTUP'
-          ? 'Toko sedang tutup sementara di luar jam operasional.'
-          : storeStatus === 'SIBUK'
-            ? 'Toko buka dengan antrean pesanan tinggi. Estimasi proses sedikit lebih lama.'
-            : 'Toko buka normal. Pesanan diproses otomatis & manual dengan cepat.'),
+    manualStoreStatus,
+    storeStatusNote,
     storeStatusUpdatedAt: settings.store_status_updated_at || '',
     vapidPublicKey: vapid?.publicKey || '',
     primaryColor: settings.primary_color || '#033EDD',
@@ -124,18 +126,28 @@ async function loadActiveCategories(): Promise<CategoryRecord[]> {
 publicRouter.get('/public/bootstrap', async (_req, res) => {
   try {
     await prefetchSheets(['Settings', 'Categories', 'Products', 'Digital_Stock', 'Orders', 'Order_Items']);
-    const [config, categories, rawProducts] = await Promise.all([
+    const [config, categories, rawProducts, banners] = await Promise.all([
       buildPublicConfigPayload(),
       loadActiveCategories(),
       readSheet<ProductRecord>('Products'),
+      getBannersConfig(false),
     ]);
     const enriched = await enrichProductsWithMetadata(rawProducts);
     const products = enriched
       .filter((p) => p.status === 'AKTIF')
       .sort((a, b) => b.tanggal_dibuat.localeCompare(a.tanggal_dibuat));
-    res.json({ config, categories, products });
+    res.json({ config, categories, products, banners });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memuat data toko' });
+  }
+});
+
+publicRouter.get('/banners', async (_req, res) => {
+  try {
+    const banners = await getBannersConfig(false);
+    res.json({ banners });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memuat banner' });
   }
 });
 

@@ -8,7 +8,12 @@ import { AuthModal } from './components/AuthModal';
 import { CartDrawer } from './components/CartDrawer';
 import { WhatsAppSupportBubble } from './components/WhatsAppSupportBubble';
 import { ButtonClickSpinner } from './components/ButtonClickSpinner';
-import { OfflineIndicator, PWAInstallButton, PushNotificationButton } from './components/PWAPushControls';
+import {
+  OfflineIndicator,
+  PWAInstallButton,
+  PushNotificationButton,
+  PushPermissionPrompt,
+} from './components/PWAPushControls';
 import { HomePage } from './pages/HomePage';
 import { CatalogPage } from './pages/CatalogPage';
 import { ProductDetailPage } from './pages/ProductDetailPage';
@@ -111,7 +116,7 @@ function parseLocationState(pathname: string, search: string): {
 }
 
 function AppShell() {
-  const { appConfig, user, openAuthModal } = useAuth();
+  const { appConfig, user, openAuthModal, authModalOpen } = useAuth();
   const initialLoc = React.useMemo(
     () => parseLocationState(window.location.pathname, window.location.search),
     []
@@ -388,6 +393,7 @@ function AppShell() {
         {route !== 'admin' && <WhatsAppSupportBubble />}
 
         <CartDrawer onCheckout={() => navigate('checkout')} />
+        <PushPermissionPrompt suppressed={authModalOpen} />
         <AuthModal />
       </div>
     </>

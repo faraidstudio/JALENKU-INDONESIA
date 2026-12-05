@@ -1,7 +1,8 @@
 import React from 'react';
-import { X, Plus, Minus, Trash2, ShoppingBag, ArrowRight } from 'lucide-react';
+import { Plus, Minus, Trash2, ShoppingBag, ArrowRight } from 'lucide-react';
 import { getUnitPrice, useCart } from '../contexts/CartContext';
 import { formatRupiah } from '../services/api';
+import { resolveDisplayImageUrl } from '../utils/imageUrl';
 
 interface CartDrawerProps {
   onCheckout: () => void;
@@ -48,14 +49,6 @@ export function CartDrawer({ onCheckout }: CartDrawerProps) {
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={closeDrawer}
-            aria-label="Tutup keranjang"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-blue-950/60 transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4">
@@ -78,7 +71,7 @@ export function CartDrawer({ onCheckout }: CartDrawerProps) {
                   className="flex gap-4 pb-4 border-b border-slate-100 dark:border-blue-900/50"
                 >
                   <img
-                    src={item.product.gambar}
+                    src={resolveDisplayImageUrl(item.product.gambar, 'w400')}
                     alt={item.product.nama_produk}
                     referrerPolicy="no-referrer"
                     className="w-16 h-16 rounded-lg object-cover bg-slate-100 dark:bg-[#050C24] shrink-0"

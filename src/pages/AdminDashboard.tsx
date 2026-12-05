@@ -28,17 +28,20 @@ import {
   Code2,
   Menu,
   X,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { StoreLogo } from '../components/StoreLogo';
 import { AdminOverviewSection } from './admin/AdminOverviewSection';
 import { AdminCatalogSection } from './admin/AdminCatalogSection';
+import { AdminBannersSection } from './admin/AdminBannersSection';
 import { AdminOperationsSection } from './admin/AdminOperationsSection';
 import { AdminBillingEmailSection } from './admin/AdminBillingEmailSection';
 import { AdminSystemSection } from './admin/AdminSystemSection';
 
 type AdminMenuKey =
   | 'overview'
+  | 'banners'
   | 'products'
   | 'categories'
   | 'variations'
@@ -97,6 +100,7 @@ export function AdminDashboard({
     {
       group: 'Produk & Stok',
       items: [
+        { id: 'banners', label: 'Banner Slide', icon: ImageIcon },
         { id: 'products', label: 'Katalog Produk', icon: Package },
         { id: 'categories', label: 'Kategori', icon: FolderTree },
         { id: 'variations', label: 'Variasi Produk', icon: Layers },
@@ -339,6 +343,7 @@ export function AdminDashboard({
         {(activeMenu === 'overview' || activeMenu === 'reports') && (
           <AdminOverviewSection mode={activeMenu} />
         )}
+        {activeMenu === 'banners' && <AdminBannersSection />}
         {(activeMenu === 'products' ||
           activeMenu === 'categories' ||
           activeMenu === 'variations' ||

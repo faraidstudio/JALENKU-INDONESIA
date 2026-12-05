@@ -1,10 +1,11 @@
 import { apiRequest } from './api';
-import type { CategoryRecord, ProductRecord, PublicAppConfig } from '../types';
+import type { BannerSlideRecord, CategoryRecord, ProductRecord, PublicAppConfig } from '../types';
 
 export interface StorefrontBootstrapPayload {
   config: PublicAppConfig;
   categories: CategoryRecord[];
   products: ProductRecord[];
+  banners?: BannerSlideRecord[];
 }
 
 const SNAPSHOT_STORAGE_KEY = 'jalenku_storefront_snapshot_v1';

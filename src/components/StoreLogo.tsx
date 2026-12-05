@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { resolveDisplayImageUrl } from '../utils/imageUrl';
 
 export const DEFAULT_STORE_LOGO_PATH = '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png';
 
@@ -11,7 +12,11 @@ interface StoreLogoProps {
 
 export function StoreLogo({ src, alt = 'JALENKU INDONESIA', size = 'md', className = '' }: StoreLogoProps) {
   const [failed, setFailed] = useState(false);
-  const logoSrc = src || DEFAULT_STORE_LOGO_PATH;
+  const logoSrc = resolveDisplayImageUrl(src || DEFAULT_STORE_LOGO_PATH, 's256') || DEFAULT_STORE_LOGO_PATH;
+
+  useEffect(() => {
+    setFailed(false);
+  }, [logoSrc]);
 
   // Generous symmetric padding on matching #033EDD blue background keeps the icon and wordmark
   // cleanly centered without crowding the edges.
@@ -30,6 +35,7 @@ export function StoreLogo({ src, alt = 'JALENKU INDONESIA', size = 'md', classNa
         <img
           src={logoSrc}
           alt={alt}
+          referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
           className="w-full h-full object-contain select-none"
         />

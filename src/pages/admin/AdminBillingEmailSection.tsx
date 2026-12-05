@@ -1,8 +1,20 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, Trash2, Send, Play, Save, RefreshCw, Download, Code2 } from 'lucide-react';
+import {
+  Plus,
+  Trash2,
+  Send,
+  Play,
+  Save,
+  RefreshCw,
+  Download,
+  Code2,
+  CalendarClock,
+  ExternalLink,
+} from 'lucide-react';
 import { apiRequest, formatDateId, formatRupiah } from '../../services/api';
 import { fetchAdminCached, invalidateAdminCache } from '../../services/adminCache';
 import { useToast } from '../../contexts/ToastContext';
+import { resolveDisplayImageUrl } from '../../utils/imageUrl';
 import {
   downloadExcelWorkbook,
   getWibFileDate,
@@ -14,7 +26,31 @@ import type {
   EmailConfigPayload,
   EmailLogRecord,
   EmailQueueRecord,
+  ProductRecord,
 } from '../../types';
+
+function computeScheduledSendLabel(dueDateStr: string, dueTimeStr: string, offsetDays: number): string {
+  const m = String(dueDateStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return 'Pilih tanggal jatuh tempo';
+  const safeOffset = Math.max(0, Math.min(365, Math.round(Number(offsetDays) || 0)));
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  dt.setUTCDate(dt.getUTCDate() - safeOffset);
+  const formattedDate = dt.toLocaleDateString('id-ID', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+  const hhmm = /^\d{2}:\d{2}$/.test(dueTimeStr) ? dueTimeStr : '08:00';
+  const offsetTag = safeOffset === 0 ? 'Hari H' : `H-${safeOffset}`;
+  return `${formattedDate} pukul ${hhmm} WIB (${offsetTag})`;
+}
+
+function getDefaultDueDatePlus7(): string {
+  const dt = new Date(Date.now() + 7 * 86400000);
+  return dt.toISOString().slice(0, 10);
+}
 
 export function AdminBillingEmailSection({
   tab,
@@ -25,6 +61,7 @@ export function AdminBillingEmailSection({
 }) {
   const { showToast, confirmAction } = useToast();
   const [bills, setBills] = useState<BillingRecord[]>([]);
+  const [products, setProducts] = useState<ProductRecord[]>([]);
   const [emailConfig, setEmailConfig] = useState<EmailConfigPayload | null>(null);
   const [emailLogs, setEmailLogs] = useState<EmailLogRecord[]>([]);
   const [emailQueue, setEmailQueue] = useState<EmailQueueRecord[]>([]);
@@ -32,9 +69,14 @@ export function AdminBillingEmailSection({
   const [newBill, setNewBill] = useState({
     nama_pelanggan: '',
     email: '',
+    product_id: '',
     nama_tagihan: '',
     jumlah_tagihan: 50000,
-    tanggal_jatuh_tempo: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+    tanggal_jatuh_tempo: getDefaultDueDatePlus7(),
+    waktu_jatuh_tempo: '08:00',
+    reminder_offset_days: 7,
+    use_custom_schedule: true,
+    sendImmediateEmail: false,
     keterangan: '',
   });
   const [showBillForm, setShowBillForm] = useState(false);
@@ -53,11 +95,18 @@ export function AdminBillingEmailSection({
     async (force = false) => {
       try {
         if (tab === 'billing') {
-          await fetchAdminCached<{ billing: BillingRecord[] }>('/api/admin/billing', {
-            force,
-            onImmediate: (bRes) => setBills(bRes.billing),
-            onFresh: (bRes) => setBills(bRes.billing),
-          });
+          await Promise.all([
+            fetchAdminCached<{ billing: BillingRecord[] }>('/api/admin/billing', {
+              force,
+              onImmediate: (bRes) => setBills(bRes.billing),
+              onFresh: (bRes) => setBills(bRes.billing),
+            }),
+            fetchAdminCached<{ products: ProductRecord[] }>('/api/admin/products', {
+              force,
+              onImmediate: (pRes) => setProducts(pRes.products || []),
+              onFresh: (pRes) => setProducts(pRes.products || []),
+            }),
+          ]);
         } else if (tab === 'billing-schedule' || tab === 'email-settings') {
           await fetchAdminCached<{ config: EmailConfigPayload }>('/api/admin/email-settings', {
             force,
@@ -196,7 +245,7 @@ export function AdminBillingEmailSection({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-700 text-white text-xs font-semibold"
             >
               <Plus className="w-4 h-4" />
-              Buat Tagihan Manual
+              Tambah Jadwal Tagihan
             </button>
           </div>
         </div>
@@ -205,72 +254,280 @@ export function AdminBillingEmailSection({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              await apiRequest('/api/admin/billing', {
-                method: 'POST',
-                body: JSON.stringify(newBill),
-              });
-              invalidateAdminCache('/api/admin/billing');
-              invalidateAdminCache('/api/admin/email-logs');
-              invalidateAdminCache('/api/admin/stats');
-              showToast('Tagihan berhasil dibuat dan email dikirim.', 'success');
-              setShowBillForm(false);
-              void loadData(true);
+              try {
+                await apiRequest('/api/admin/billing', {
+                  method: 'POST',
+                  body: JSON.stringify(newBill),
+                });
+                invalidateAdminCache('/api/admin/billing');
+                invalidateAdminCache('/api/admin/email-logs');
+                invalidateAdminCache('/api/admin/stats');
+                const offsetTag =
+                  Number(newBill.reminder_offset_days) === 0
+                    ? 'Hari H'
+                    : `H-${Number(newBill.reminder_offset_days)}`;
+                showToast(
+                  newBill.sendImmediateEmail
+                    ? `Jadwal tagihan disimpan (${offsetTag}) dan email awal langsung dikirim.`
+                    : `Jadwal tagihan disimpan. Pengingat email otomatis dijadwalkan pada ${offsetTag} pukul ${newBill.waktu_jatuh_tempo} WIB.`,
+                  'success'
+                );
+                setShowBillForm(false);
+                setNewBill({
+                  nama_pelanggan: '',
+                  email: '',
+                  product_id: '',
+                  nama_tagihan: '',
+                  jumlah_tagihan: 50000,
+                  tanggal_jatuh_tempo: getDefaultDueDatePlus7(),
+                  waktu_jatuh_tempo: '08:00',
+                  reminder_offset_days: 7,
+                  use_custom_schedule: true,
+                  sendImmediateEmail: false,
+                  keterangan: '',
+                });
+                void loadData(true);
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : 'Gagal menyimpan jadwal tagihan', 'error');
+              }
             }}
             className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
           >
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <input
-                type="text"
-                required
-                placeholder="Nama Pelanggan"
-                value={newBill.nama_pelanggan}
-                onChange={(e) => setNewBill({ ...newBill, nama_pelanggan: e.target.value })}
-                className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-              />
-              <input
-                type="email"
-                required
-                placeholder="Email Pelanggan"
-                value={newBill.email}
-                onChange={(e) => setNewBill({ ...newBill, email: e.target.value })}
-                className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-              />
-              <input
-                type="text"
-                required
-                placeholder="Nama Produk / Layanan Tagihan"
-                value={newBill.nama_tagihan}
-                onChange={(e) => setNewBill({ ...newBill, nama_tagihan: e.target.value })}
-                className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-              />
+            <div className="border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Tambah Jadwal Tagihan Jatuh Tempo Langganan
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Isi email penerima, pilih produk langganan untuk tombol <span className="font-semibold">PERPANJANG SEKARANG</span>, tentukan tanggal &amp; waktu jatuh tempo, serta tenggang waktu email (otomatis H-7 bila tidak diubah).
+              </p>
             </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <input
-                type="number"
-                required
-                placeholder="Nominal (Rp)"
-                value={newBill.jumlah_tagihan}
-                onChange={(e) => setNewBill({ ...newBill, jumlah_tagihan: Number(e.target.value) })}
-                className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-              />
-              <input
-                type="date"
-                required
-                value={newBill.tanggal_jatuh_tempo}
-                onChange={(e) => setNewBill({ ...newBill, tanggal_jatuh_tempo: e.target.value })}
-                className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-              />
-              <input
-                type="text"
-                placeholder="Keterangan"
-                value={newBill.keterangan}
-                onChange={(e) => setNewBill({ ...newBill, keterangan: e.target.value })}
-                className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-              />
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                  Email Penerima Pengingat *
+                </label>
+                <input
+                  type="email"
+                  required
+                  placeholder="pelanggan@email.com"
+                  value={newBill.email}
+                  onChange={(e) => setNewBill({ ...newBill, email: e.target.value })}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                  Nama Pelanggan (Opsional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Otomatis dari akun / email jika kosong"
+                  value={newBill.nama_pelanggan}
+                  onChange={(e) => setNewBill({ ...newBill, nama_pelanggan: e.target.value })}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                  Pilih Produk yang Akan Diperpanjang *
+                </label>
+                <select
+                  required={products.length > 0}
+                  value={newBill.product_id}
+                  onChange={(e) => {
+                    const pid = e.target.value;
+                    const chosen = products.find((p) => p.product_id === pid);
+                    if (chosen) {
+                      const renewalPrice = Number(
+                        chosen.harga_perpanjangan ||
+                          (chosen.harga_promo > 0 && chosen.harga_promo < chosen.harga_jual
+                            ? chosen.harga_promo
+                            : chosen.harga_jual) ||
+                          0
+                      );
+                      setNewBill({
+                        ...newBill,
+                        product_id: chosen.product_id,
+                        nama_tagihan: `Perpanjangan ${chosen.nama_produk}`,
+                        jumlah_tagihan: renewalPrice || newBill.jumlah_tagihan,
+                      });
+                    } else {
+                      setNewBill({ ...newBill, product_id: '' });
+                    }
+                  }}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  <option value="">-- Pilih Produk Katalog --</option>
+                  {products.map((p) => (
+                    <option key={p.product_id} value={p.product_id}>
+                      {p.nama_produk} ({formatRupiah(p.harga_perpanjangan || (p.harga_promo > 0 && p.harga_promo < p.harga_jual ? p.harga_promo : p.harga_jual))})
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                  Tanggal Jatuh Tempo *
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={newBill.tanggal_jatuh_tempo}
+                  onChange={(e) => setNewBill({ ...newBill, tanggal_jatuh_tempo: e.target.value })}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                  Waktu Jatuh Tempo &amp; Kirim (WIB) *
+                </label>
+                <input
+                  type="time"
+                  required
+                  value={newBill.waktu_jatuh_tempo}
+                  onChange={(e) => setNewBill({ ...newBill, waktu_jatuh_tempo: e.target.value || '08:00' })}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                  Tenggang Waktu Pengingat (Hari Sebelum Jatuh Tempo)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    max={365}
+                    required
+                    value={newBill.reminder_offset_days}
+                    onChange={(e) =>
+                      setNewBill({
+                        ...newBill,
+                        reminder_offset_days: Math.max(0, Math.min(365, Math.round(Number(e.target.value) || 0))),
+                        use_custom_schedule: true,
+                      })
+                    }
+                    className="w-24 px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      { label: 'H-7', days: 7 },
+                      { label: 'H-3', days: 3 },
+                      { label: 'H-1', days: 1 },
+                      { label: 'Hari H', days: 0 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.days}
+                        type="button"
+                        onClick={() =>
+                          setNewBill({
+                            ...newBill,
+                            reminder_offset_days: preset.days,
+                            use_custom_schedule: true,
+                          })
+                        }
+                        className={`px-2 py-1 rounded text-[10px] font-bold border ${
+                          Number(newBill.reminder_offset_days) === preset.days
+                            ? 'bg-blue-700 text-white border-blue-700'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                  Judul Tagihan / Langganan *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Perpanjangan Produk Digital"
+                  value={newBill.nama_tagihan}
+                  onChange={(e) => setNewBill({ ...newBill, nama_tagihan: e.target.value })}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                  Nominal Tagihan (Rp) *
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  placeholder="Nominal (Rp)"
+                  value={newBill.jumlah_tagihan}
+                  onChange={(e) => setNewBill({ ...newBill, jumlah_tagihan: Number(e.target.value) })}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                  Keterangan (Opsional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Catatan tambahan untuk tagihan"
+                  value={newBill.keterangan}
+                  onChange={(e) => setNewBill({ ...newBill, keterangan: e.target.value })}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+            </div>
+
+            {/* Live Scheduled Dispatch & Product CTA Redirect Preview */}
+            <div className="rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 p-3 text-xs space-y-1.5">
+              <div className="flex items-center gap-1.5 font-semibold text-blue-900 dark:text-blue-200">
+                <CalendarClock className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
+                <span>
+                  Jadwal Pengiriman Email Otomatis:{' '}
+                  {computeScheduledSendLabel(
+                    newBill.tanggal_jatuh_tempo,
+                    newBill.waktu_jatuh_tempo,
+                    newBill.reminder_offset_days
+                  )}
+                </span>
+              </div>
+              {(() => {
+                const chosen = products.find((p) => p.product_id === newBill.product_id);
+                if (!chosen) return null;
+                return (
+                  <div className="flex items-center gap-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Tombol <strong>PERPANJANG SEKARANG</strong> di email akan langsung mengarah ke halaman produk:{' '}
+                      <code className="font-mono">/products/{chosen.slug || chosen.product_id}</code>
+                    </span>
+                  </div>
+                );
+              })()}
+            </div>
+
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={newBill.sendImmediateEmail}
+                onChange={(e) => setNewBill({ ...newBill, sendImmediateEmail: e.target.checked })}
+                className="accent-blue-700"
+              />
+              Kirim juga email pemberitahuan tagihan baru langsung sekarang (selain pengingat otomatis{' '}
+              {Number(newBill.reminder_offset_days) === 0 ? 'Hari H' : `H-${newBill.reminder_offset_days}`})
+            </label>
+
             <div className="flex gap-2">
-              <button type="submit" className="px-4 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold">
-                Simpan & Kirim Tagihan
+              <button type="submit" className="px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold">
+                Simpan Jadwal Tagihan
               </button>
               <button type="button" onClick={() => setShowBillForm(false)} className="px-4 py-2 rounded-lg border text-xs">
                 Batal
@@ -285,9 +542,9 @@ export function AdminBillingEmailSection({
               <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
                 <th className="p-4">Nomor</th>
                 <th className="p-4">Pelanggan</th>
-                <th className="p-4">Tagihan</th>
+                <th className="p-4">Tagihan &amp; Produk</th>
                 <th className="p-4 text-right">Nominal</th>
-                <th className="p-4">Jatuh Tempo</th>
+                <th className="p-4">Jatuh Tempo &amp; Tenggang Email</th>
                 <th className="p-4">Status</th>
                 <th className="p-4 text-right">Aksi</th>
               </tr>
@@ -296,7 +553,7 @@ export function AdminBillingEmailSection({
               {bills.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="p-8 text-center text-xs text-slate-500">
-                    Belum ada tagihan. Klik Buat Tagihan Manual untuk membuat tagihan pertama.
+                    Belum ada tagihan. Klik Tambah Jadwal Tagihan untuk membuat jadwal pengingat pertama.
                   </td>
                 </tr>
               ) : (
@@ -307,25 +564,76 @@ export function AdminBillingEmailSection({
                       <div className="font-semibold">{b.nama_pelanggan}</div>
                       <div className="text-slate-500">{b.email}</div>
                     </td>
-                    <td className="p-4 text-xs font-medium">{b.nama_tagihan}</td>
+                    <td className="p-4 text-xs">
+                      <div className="font-medium">{b.nama_tagihan}</div>
+                      {b.product_name && (
+                        <div className="text-[11px] text-blue-700 dark:text-blue-400 mt-0.5">
+                          Perpanjang: {b.product_name}
+                        </div>
+                      )}
+                    </td>
                     <td className="p-4 text-right font-semibold tabular-nums text-xs">
                       {formatRupiah(b.jumlah_tagihan)}
                     </td>
                     <td className="p-4 text-xs">
-                      <input
-                        type="date"
-                        value={b.tanggal_jatuh_tempo}
-                        onChange={async (e) => {
-                          await apiRequest('/api/admin/billing', {
-                            method: 'POST',
-                            body: JSON.stringify({ ...b, tanggal_jatuh_tempo: e.target.value }),
-                          });
-                          invalidateAdminCache('/api/admin/billing');
-                          showToast('Tanggal jatuh tempo diperbarui.', 'success');
-                          void loadData(true);
-                        }}
-                        className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-transparent text-xs"
-                      />
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <input
+                          type="date"
+                          value={b.tanggal_jatuh_tempo}
+                          onChange={async (e) => {
+                            await apiRequest('/api/admin/billing', {
+                              method: 'POST',
+                              body: JSON.stringify({ ...b, tanggal_jatuh_tempo: e.target.value }),
+                            });
+                            invalidateAdminCache('/api/admin/billing');
+                            showToast('Tanggal jatuh tempo diperbarui.', 'success');
+                            void loadData(true);
+                          }}
+                          className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-transparent text-xs"
+                        />
+                        <input
+                          type="time"
+                          value={b.waktu_jatuh_tempo || '08:00'}
+                          onChange={async (e) => {
+                            await apiRequest('/api/admin/billing', {
+                              method: 'POST',
+                              body: JSON.stringify({ ...b, waktu_jatuh_tempo: e.target.value || '08:00' }),
+                            });
+                            invalidateAdminCache('/api/admin/billing');
+                            showToast('Waktu jatuh tempo WIB diperbarui.', 'success');
+                            void loadData(true);
+                          }}
+                          className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-transparent text-xs"
+                        />
+                        <label className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                          <span>H-</span>
+                          <input
+                            key={`${b.billing_id}-${b.reminder_offset_days ?? 7}`}
+                            type="number"
+                            min={0}
+                            max={365}
+                            defaultValue={b.reminder_offset_days ?? 7}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.currentTarget.blur();
+                              }
+                            }}
+                            onBlur={async (e) => {
+                              const prevDays = b.reminder_offset_days ?? 7;
+                              const days = Math.max(0, Math.min(365, Math.round(Number(e.target.value) || 0)));
+                              if (days === prevDays) return;
+                              await apiRequest('/api/admin/billing', {
+                                method: 'POST',
+                                body: JSON.stringify({ ...b, reminder_offset_days: days, use_custom_schedule: true }),
+                              });
+                              invalidateAdminCache('/api/admin/billing');
+                              showToast(`Tenggang waktu email diubah ke H-${days}.`, 'success');
+                              void loadData(true);
+                            }}
+                            className="w-12 px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-transparent text-xs tabular-nums"
+                          />
+                        </label>
+                      </div>
                     </td>
                     <td className="p-4 text-xs">
                       <select
@@ -907,7 +1215,7 @@ export function AdminBillingEmailSection({
               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
             />
             <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              Logo bawaan & tautan Google Drive otomatis disisipkan langsung ke email (CID inline) oleh GAS agar selalu tampil di Gmail/Outlook.
+              Logo bawaan aplikasi otomatis disisipkan langsung ke email (CID inline) oleh GAS agar selalu tampil di Gmail/Outlook.
             </p>
           </div>
           <div>
@@ -931,15 +1239,12 @@ export function AdminBillingEmailSection({
           >
             <div className="inline-flex items-center justify-center bg-[#033EDD] p-2 rounded-xl">
               <img
-                src={(() => {
-                  const raw = (emailConfig.emailLogoUrl || '').trim();
-                  if (!raw) return '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png';
-                  const mPath = raw.match(/\/(?:file\/)?d\/([a-zA-Z0-9_-]{15,})/);
-                  const mQuery = raw.match(/[?&]id=([a-zA-Z0-9_-]{15,})/);
-                  const driveId = /drive\.google\.com|googleusercontent\.com/i.test(raw) ? (mPath?.[1] || mQuery?.[1] || '') : '';
-                  return driveId ? `https://lh3.googleusercontent.com/d/${encodeURIComponent(driveId)}=s256` : raw;
-                })()}
+                src={resolveDisplayImageUrl(
+                  emailConfig.emailLogoUrl || '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png',
+                  's256'
+                )}
                 alt="JALENKU INDONESIA"
+                referrerPolicy="no-referrer"
                 className="w-12 h-12 object-contain rounded-lg"
               />
             </div>

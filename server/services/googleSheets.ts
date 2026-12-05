@@ -9,6 +9,7 @@ import {
 import { callGasWebApp } from './gasBridge.js';
 import type {
   AdminLogRecord,
+  BannerSlideRecord,
   BillingRecord,
   BillingReminderRecord,
   CategoryRecord,
@@ -1840,4 +1841,193 @@ export async function saveProductWithMetadata(product: ProductRecord): Promise<P
 
   await upsertSheetRow<ProductRecord>('Products', 'product_id', sheetRecord);
   return product;
+}
+
+export const DEFAULT_HERO_BANNERS: BannerSlideRecord[] = [
+  {
+    banner_id: 'BNR-DEFAULT-1',
+    gambar: '/src/assets/images/banner_digital_hub_1796053576559.jpg',
+    alt: 'JALENKU INDONESIA Marketplace Produk Digital',
+    eyebrow: 'Marketplace Digital Resmi',
+    title: 'Pusat Produk Digital Terlengkap',
+    subtitle: 'Top up game, voucher digital, streaming & aplikasi produktivitas dalam satu platform aman.',
+    urutan: 1,
+    status: 'AKTIF',
+    updated_at: '',
+  },
+  {
+    banner_id: 'BNR-DEFAULT-2',
+    gambar: '/src/assets/images/banner_gaming_topup_1796053577089.jpg',
+    alt: 'Top Up Game & Voucher Resmi JALENKU',
+    eyebrow: 'Top Up & Voucher Game',
+    title: 'Proses Cepat & Terverifikasi Admin',
+    subtitle: 'Masukkan User ID & server, bayar via QRIS atau Virtual Account, pesanan segera dikonfirmasi admin.',
+    urutan: 2,
+    status: 'AKTIF',
+    updated_at: '',
+  },
+  {
+    banner_id: 'BNR-DEFAULT-3',
+    gambar: '/src/assets/images/banner_streaming_cinema_1796053578312.jpg',
+    alt: 'Layanan Streaming & Hiburan Premium',
+    eyebrow: 'Streaming & Hiburan',
+    title: 'Langganan Hiburan Harga Bersahabat',
+    subtitle: 'Kelola masa aktif langganan dan perpanjangan mudah langsung dari dashboard akun.',
+    urutan: 3,
+    status: 'AKTIF',
+    updated_at: '',
+  },
+  {
+    banner_id: 'BNR-DEFAULT-4',
+    gambar: '/src/assets/images/banner_cloud_productivity_1796053578452.jpg',
+    alt: 'Aplikasi Premium & Cloud Produktivitas',
+    eyebrow: 'Aplikasi & Software Resmi',
+    title: 'Produktivitas Maksimal Tanpa Ribet',
+    subtitle: 'Lisensi resmi dan aktivasi akun diproses admin lalu dikirim ke riwayat pesanan & email.',
+    urutan: 4,
+    status: 'AKTIF',
+    updated_at: '',
+  },
+  {
+    banner_id: 'BNR-DEFAULT-5',
+    gambar: '/src/assets/images/hero_digital_marketplace_1795968735786.jpg',
+    alt: 'Poin Reward & Voucher Diskon JALENKU',
+    eyebrow: 'Loyalitas Pelanggan',
+    title: 'Kumpulkan Poin di Setiap Pembelian',
+    subtitle: 'Tukarkan poin reward menjadi voucher diskon eksklusif untuk transaksi berikutnya.',
+    urutan: 5,
+    status: 'AKTIF',
+    updated_at: '',
+  },
+];
+
+export async function getBannersConfig(includeInactive = true): Promise<BannerSlideRecord[]> {
+  const settings = await getSettingsMap();
+  const rawJson = settings.hero_banners_json;
+  let list: BannerSlideRecord[] = [];
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (Array.isArray(parsed)) {
+        list = parsed
+          .filter((item) => item && typeof item === 'object' && typeof item.gambar === 'string' && item.gambar.trim())
+          .map((item, idx) => ({
+            banner_id: String(item.banner_id || `BNR-${idx + 1}`),
+            eyebrow: String(item.eyebrow || ''),
+            title: String(item.title || 'Banner Promo'),
+            subtitle: String(item.subtitle || ''),
+            alt: String(item.alt || item.title || 'Banner JALENKU INDONESIA'),
+            gambar: String(item.gambar).trim(),
+            drive_file_id: item.drive_file_id ? String(item.drive_file_id) : undefined,
+            urutan: Number(item.urutan || idx + 1),
+            status: item.status === 'NONAKTIF' ? 'NONAKTIF' : 'AKTIF',
+            updated_at: String(item.updated_at || ''),
+          }));
+      }
+    } catch {
+      list = [];
+    }
+  }
+  if (!rawJson) {
+    list = structuredClone(DEFAULT_HERO_BANNERS);
+  }
+  const sorted = list.sort((a, b) => Number(a.urutan || 0) - Number(b.urutan || 0));
+  return includeInactive ? sorted : sorted.filter((b) => b.status === 'AKTIF');
+}
+
+export async function saveBannersConfig(banners: BannerSlideRecord[]): Promise<BannerSlideRecord[]> {
+  const normalized = banners
+    .map((b, idx) => ({
+      ...b,
+      urutan: Number(b.urutan || idx + 1),
+      status: (b.status === 'NONAKTIF' ? 'NONAKTIF' : 'AKTIF') as 'AKTIF' | 'NONAKTIF',
+      updated_at: b.updated_at || nowWibIso(),
+    }))
+    .sort((a, b) => a.urutan - b.urutan);
+
+  await upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+    setting_key: 'hero_banners_json',
+    setting_value: JSON.stringify(normalized),
+    deskripsi: 'Konfigurasi daftar banner slide halaman utama',
+  });
+  return normalized;
+}
+
+export interface BillingScheduleMeta {
+  product_id?: string;
+  product_slug?: string;
+  product_name?: string;
+  waktu_jatuh_tempo?: string;
+  reminder_offset_days?: number;
+  use_custom_schedule?: boolean;
+}
+
+export async function getBillingMetadataMap(): Promise<Record<string, BillingScheduleMeta>> {
+  const settings = await getSettingsMap();
+  try {
+    const parsed = JSON.parse(settings.billing_metadata_json || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, BillingScheduleMeta>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function saveBillingMetadata(billingId: string, meta: BillingScheduleMeta): Promise<void> {
+  const map = await getBillingMetadataMap();
+  map[billingId] = {
+    product_id: meta.product_id || '',
+    product_slug: meta.product_slug || '',
+    product_name: meta.product_name || '',
+    waktu_jatuh_tempo: meta.waktu_jatuh_tempo || '08:00',
+    reminder_offset_days:
+      meta.reminder_offset_days !== undefined && Number.isFinite(Number(meta.reminder_offset_days))
+        ? Math.max(0, Math.min(365, Math.round(Number(meta.reminder_offset_days))))
+        : 7,
+    use_custom_schedule: meta.use_custom_schedule !== false,
+  };
+  await upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+    setting_key: 'billing_metadata_json',
+    setting_value: JSON.stringify(map),
+    deskripsi: 'Metadata produk perpanjangan, waktu jatuh tempo & tenggang waktu pengingat H-N tagihan',
+  });
+}
+
+export async function deleteBillingMetadata(billingId: string): Promise<void> {
+  const map = await getBillingMetadataMap();
+  if (!(billingId in map)) return;
+  delete map[billingId];
+  await upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+    setting_key: 'billing_metadata_json',
+    setting_value: JSON.stringify(map),
+    deskripsi: 'Metadata produk perpanjangan, waktu jatuh tempo & tenggang waktu pengingat H-N tagihan',
+  });
+}
+
+export async function enrichBillingWithMetadata(bills: BillingRecord[]): Promise<BillingRecord[]> {
+  const [metaMap, subscriptions, products] = await Promise.all([
+    getBillingMetadataMap(),
+    readSheet<SubscriptionRecord>('Subscriptions'),
+    readSheet<ProductRecord>('Products'),
+  ]);
+  const subById = new Map(subscriptions.map((s) => [s.subscription_id, s]));
+  const prodById = new Map(products.map((p) => [p.product_id, p]));
+
+  return bills.map((b) => {
+    const meta = metaMap[b.billing_id];
+    const sub = b.subscription_id ? subById.get(b.subscription_id) : undefined;
+    const productId = meta?.product_id || sub?.product_id || '';
+    const product = productId ? prodById.get(productId) : undefined;
+    return {
+      ...b,
+      product_id: productId || undefined,
+      product_slug: meta?.product_slug || product?.slug || undefined,
+      product_name: meta?.product_name || product?.nama_produk || sub?.nama_produk || undefined,
+      waktu_jatuh_tempo: meta?.waktu_jatuh_tempo || '08:00',
+      reminder_offset_days:
+        meta?.reminder_offset_days !== undefined ? Number(meta.reminder_offset_days) : undefined,
+      use_custom_schedule: meta?.use_custom_schedule ?? undefined,
+    };
+  });
 }

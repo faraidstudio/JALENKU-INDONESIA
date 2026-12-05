@@ -242,6 +242,19 @@ export type BillingStatus =
   | 'TERLAMBAT'
   | 'DIBATALKAN';
 
+export interface BannerSlideRecord {
+  banner_id: string;
+  eyebrow: string;
+  title: string;
+  subtitle: string;
+  alt: string;
+  gambar: string;
+  drive_file_id?: string;
+  urutan: number;
+  status: 'AKTIF' | 'NONAKTIF';
+  updated_at: string;
+}
+
 export interface BillingRecord {
   billing_id: string;
   user_id: string;
@@ -256,6 +269,12 @@ export interface BillingRecord {
   status_tagihan: BillingStatus;
   tanggal_pembayaran: string;
   keterangan: string;
+  product_id?: string;
+  product_slug?: string;
+  product_name?: string;
+  waktu_jatuh_tempo?: string;
+  reminder_offset_days?: number;
+  use_custom_schedule?: boolean;
 }
 
 export interface EmailLogRecord {
@@ -374,6 +393,7 @@ export interface PublicAppConfig {
   operationalHours?: string;
   maintenanceMode: boolean;
   storeStatus: StoreStatus;
+  manualStoreStatus?: StoreStatus;
   storeStatusNote: string;
   storeStatusUpdatedAt?: string;
   vapidPublicKey?: string;

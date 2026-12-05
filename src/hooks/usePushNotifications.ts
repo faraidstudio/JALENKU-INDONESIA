@@ -18,11 +18,15 @@ export function usePushNotifications() {
     supported ? Notification.permission : 'unsupported'
   );
   const [subscribed, setSubscribed] = useState(false);
+  const [checking, setChecking] = useState<boolean>(supported);
   const [busy, setBusy] = useState(false);
   const lastSyncedKeyRef = useRef<string>('');
 
   const inspectExistingSubscription = useCallback(async () => {
-    if (!supported) return;
+    if (!supported) {
+      setChecking(false);
+      return;
+    }
     setPermission(Notification.permission);
     try {
       const reg = await getReadyPushRegistration();
@@ -41,6 +45,8 @@ export function usePushNotifications() {
       }
     } catch {
       setSubscribed(false);
+    } finally {
+      setChecking(false);
     }
   }, [supported, user?.role, user?.user_id]);
 
@@ -121,6 +127,7 @@ export function usePushNotifications() {
     supported,
     permission,
     subscribed,
+    checking,
     busy,
     hasVapidKey: Boolean(vapidPublicKey),
     enablePush,

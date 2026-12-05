@@ -269,3 +269,131 @@ export function OfflineIndicator() {
     </div>
   );
 }
+
+export function PushPermissionPrompt({ suppressed = false }: { suppressed?: boolean }) {
+  const { supported, permission, subscribed, checking, busy, enablePush } = usePushNotifications();
+  const { isIOS, isInstalled } = usePWAInstall();
+  const { showToast } = useToast();
+
+  // In-memory only: dismissed for current app session, re-appears every time the app is opened if not yet allowed.
+  const [dismissed, setDismissed] = useState(false);
+  const [readyToShow, setReadyToShow] = useState(false);
+
+  const needsIOSInstall = !supported && isIOS && !isInstalled;
+  const needsPushPermission = supported && (permission !== 'granted' || !subscribed);
+  const shouldPrompt = !suppressed && !dismissed && !checking && (needsPushPermission || needsIOSInstall);
+
+  useEffect(() => {
+    if (!shouldPrompt) {
+      setReadyToShow(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setReadyToShow(true);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [shouldPrompt]);
+
+  if (!shouldPrompt || !readyToShow) {
+    return null;
+  }
+
+  const isDenied = supported && permission === 'denied';
+
+  const handleAllow = async () => {
+    const res = await enablePush();
+    if (res.ok) {
+      showToast(
+        'Notifikasi push diaktifkan! Anda akan menerima pemberitahuan status toko dan pesanan.',
+        'success'
+      );
+      setDismissed(true);
+    } else if (res.reason) {
+      showToast(res.reason, 'info');
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-x-0 top-4 sm:top-auto sm:bottom-5 z-[95] px-4 sm:px-6 flex justify-center sm:justify-end pointer-events-none"
+      role="dialog"
+      aria-live="polite"
+      aria-label="Pemberitahuan Izin Notifikasi Push"
+    >
+      <div className="pointer-events-auto w-full max-w-md rounded-2xl bg-white dark:bg-[#091536] border border-blue-200 dark:border-blue-800/80 shadow-2xl shadow-[#020B2B]/25 overflow-hidden animate-modal-in">
+        <div className="h-1 w-full bg-gradient-to-r from-[#033EDD] via-[#38BDF8] to-[#F97316]" />
+        <div className="p-4 sm:p-5 flex items-start gap-3.5">
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+              isDenied
+                ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400'
+                : 'bg-gradient-to-br from-[#033EDD] to-[#022488] text-white shadow-sm'
+            }`}
+          >
+            {isDenied ? <BellOff className="w-5 h-5" /> : <BellRing className="w-5 h-5" />}
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="text-sm font-bold text-[#041954] dark:text-white font-display leading-snug">
+                {isDenied
+                  ? 'Izin Notifikasi Push Diblokir'
+                  : needsIOSInstall
+                    ? 'Aktifkan Notifikasi Push di iPhone/iPad'
+                    : 'Izinkan Notifikasi Push JALENKU'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setDismissed(true)}
+                aria-label="Tutup pemberitahuan notifikasi"
+                className="p-1 -mr-1 -mt-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white transition-colors shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              {isDenied
+                ? 'Notifikasi sedang diblokir browser. Buka Pengaturan Situs di bilah alamat browser → ubah Notifikasi ke Izinkan agar pemberitahuan toko & pesanan tetap masuk.'
+                : needsIOSInstall
+                  ? 'Ketuk ikon Bagikan (Share) di Safari → Tambah ke Layar Utama, lalu buka aplikasi dari Layar Utama untuk mengizinkan notifikasi push.'
+                  : 'Izinkan notifikasi agar Anda langsung menerima pemberitahuan saat toko buka/tutup, promo terbaru, dan pembaruan status pesanan.'}
+            </p>
+
+            <div className="mt-3.5 flex flex-wrap items-center gap-2">
+              {supported && !isDenied && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleAllow()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#033EDD] to-[#022488] hover:from-[#0334BA] hover:to-[#021C6D] text-white text-xs font-semibold shadow-sm disabled:opacity-60"
+                >
+                  <BellRing className="w-3.5 h-3.5 shrink-0" />
+                  <span>{busy ? 'Mengaktifkan...' : 'Izinkan Notifikasi'}</span>
+                </button>
+              )}
+              {isDenied && (
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#033EDD] to-[#022488] text-white text-xs font-semibold shadow-sm"
+                >
+                  Muat Ulang Setelah Izinkan
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setDismissed(true)}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-blue-800/80 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-blue-950/60"
+              >
+                {needsIOSInstall ? 'Mengerti' : 'Nanti Saja'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+

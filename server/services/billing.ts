@@ -1,7 +1,9 @@
 import {
   appendSheetRow,
+  enrichBillingWithMetadata,
   getEmailConfig,
   readSheet,
+  saveBillingMetadata,
   upsertSheetRow,
 } from './googleSheets.js';
 import { dispatchEmail } from './gasEmail.js';
@@ -11,10 +13,39 @@ import { sendAdminPushNotification, sendUserPushNotification } from './webPush.j
 import type {
   BillingRecord,
   BillingReminderRecord,
+  ProductRecord,
   SubscriptionRecord,
   UserRecord,
 } from '../../src/types/index.js';
-import { formatWibDateOnly, generateId, getWibTimeParts, nowWibIso } from '../utils/crypto.js';
+import { formatWibDateOnly, generateId, getWibTimeParts } from '../utils/crypto.js';
+
+export function normalizeTimeHhMm(raw?: string): string {
+  const m = String(raw || '').trim().match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+  if (!m) return '08:00';
+  return `${m[1].padStart(2, '0')}:${m[2]}`;
+}
+
+export function resolveBillingEmailCta(
+  bill: Pick<BillingRecord, 'billing_id' | 'product_id' | 'product_slug'>,
+  appUrl: string,
+  products?: ProductRecord[]
+): { ctaLabel: string; ctaUrl: string } {
+  const cleanBase = appUrl.replace(/\/+$/, '');
+  const matchedProd =
+    products?.find((p) => bill.product_id && p.product_id === bill.product_id) ||
+    products?.find((p) => bill.product_slug && p.slug === bill.product_slug);
+  const slugOrId = matchedProd?.slug || bill.product_slug || bill.product_id || '';
+  if (slugOrId) {
+    return {
+      ctaLabel: 'PERPANJANG SEKARANG',
+      ctaUrl: `${cleanBase}/products/${encodeURIComponent(slugOrId)}`,
+    };
+  }
+  return {
+    ctaLabel: 'BAYAR SEKARANG',
+    ctaUrl: `${cleanBase}/dashboard?tab=billing&pay=${encodeURIComponent(bill.billing_id)}`,
+  };
+}
 
 export async function createBillingRecord(params: {
   userId: string;
@@ -25,9 +56,22 @@ export async function createBillingRecord(params: {
   namaTagihan: string;
   jumlahTagihan: number;
   tanggalJatuhTempo: string;
+  waktuJatuhTempo?: string;
+  reminderOffsetDays?: number;
+  useCustomSchedule?: boolean;
+  productId?: string;
+  productSlug?: string;
+  productName?: string;
+  sendImmediateEmail?: boolean;
   statusTagihan?: BillingRecord['status_tagihan'];
   keterangan?: string;
 }): Promise<BillingRecord> {
+  const dueTime = normalizeTimeHhMm(params.waktuJatuhTempo);
+  const offsetDays =
+    params.reminderOffsetDays !== undefined && Number.isFinite(Number(params.reminderOffsetDays))
+      ? Math.max(0, Math.min(365, Math.round(Number(params.reminderOffsetDays))))
+      : 7;
+
   const bill: BillingRecord = {
     billing_id: generateId('INV'),
     user_id: params.userId,
@@ -42,51 +86,76 @@ export async function createBillingRecord(params: {
     status_tagihan: params.statusTagihan || 'BELUM DIBAYAR',
     tanggal_pembayaran: '',
     keterangan: params.keterangan || '',
+    product_id: params.productId || undefined,
+    product_slug: params.productSlug || undefined,
+    product_name: params.productName || undefined,
+    waktu_jatuh_tempo: dueTime,
+    reminder_offset_days: offsetDays,
+    use_custom_schedule: params.useCustomSchedule !== false,
   };
 
   await upsertSheetRow<BillingRecord>('Billing', 'billing_id', bill);
+  await saveBillingMetadata(bill.billing_id, {
+    product_id: bill.product_id,
+    product_slug: bill.product_slug,
+    product_name: bill.product_name,
+    waktu_jatuh_tempo: dueTime,
+    reminder_offset_days: offsetDays,
+    use_custom_schedule: params.useCustomSchedule !== false,
+  });
 
   if (bill.status_tagihan !== 'DRAFT') {
-  const appUrl = getAppBaseUrl();
+    const appUrl = getAppBaseUrl();
     const emailConfig = await getEmailConfig();
-    await createNotification({
-      userId: bill.user_id,
-      judul: `Tagihan Baru: ${bill.nama_tagihan}`,
-      pesan: `Tagihan ${bill.billing_id} sebesar Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')} jatuh tempo pada ${bill.tanggal_jatuh_tempo}.`,
-      jenis: 'TAGIHAN',
-    });
+    const cta = resolveBillingEmailCta(bill, appUrl);
+    const dueDisplay = `${bill.tanggal_jatuh_tempo} pukul ${dueTime} WIB`;
 
-    void sendUserPushNotification({
-      userId: bill.user_id,
-      title: `Tagihan Baru: ${bill.nama_tagihan}`,
-      body: `Tagihan ${bill.billing_id} senilai Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')} jatuh tempo ${bill.tanggal_jatuh_tempo}.`,
-      url: `/dashboard?tab=billing&pay=${bill.billing_id}`,
-      tag: `bill-${bill.billing_id}`,
-      statusType: 'BILLING_NEW',
-    });
+    if (bill.user_id && bill.user_id !== 'MANUAL') {
+      await createNotification({
+        userId: bill.user_id,
+        judul: `Tagihan Baru: ${bill.nama_tagihan}`,
+        pesan: `Tagihan ${bill.billing_id} sebesar Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')} jatuh tempo pada ${dueDisplay}.`,
+        jenis: 'TAGIHAN',
+      });
 
-    await dispatchEmail({
-      recipient: bill.email,
-      recipientType: 'CUSTOMER',
-      emailType: 'BILLING_NEW',
-      relatedId: bill.billing_id,
-      subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Tagihan Baru ${bill.billing_id} — ${bill.nama_tagihan}`,
-      title: 'Tagihan Baru Anda Telah Terbit',
-      recipientName: bill.nama_pelanggan,
-      bodyLines: [
-        `Tagihan baru untuk layanan ${bill.nama_tagihan} telah dibuat. Silakan lakukan pembayaran sebelum tanggal jatuh tempo.`,
-      ],
-      details: [
-        { label: 'Nomor Tagihan', value: bill.billing_id },
-        { label: 'Layanan', value: bill.nama_tagihan },
-        { label: 'Nominal', value: `Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')}` },
-        { label: 'Jatuh Tempo', value: bill.tanggal_jatuh_tempo },
-        { label: 'Status', value: bill.status_tagihan },
-      ],
-      ctaLabel: 'BAYAR SEKARANG',
-      ctaUrl: `${appUrl}/dashboard?tab=billing&pay=${bill.billing_id}`,
-      uniqueKey: `BILL_NEW:${bill.billing_id}:${bill.tanggal_jatuh_tempo}`,
-    });
+      void sendUserPushNotification({
+        userId: bill.user_id,
+        title: `Tagihan Baru: ${bill.nama_tagihan}`,
+        body: `Tagihan ${bill.billing_id} senilai Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')} jatuh tempo ${dueDisplay}.`,
+        url: bill.product_slug ? `/products/${encodeURIComponent(bill.product_slug)}` : `/dashboard?tab=billing&pay=${bill.billing_id}`,
+        tag: `bill-${bill.billing_id}`,
+        statusType: 'BILLING_NEW',
+      });
+    }
+
+    if (params.sendImmediateEmail !== false) {
+      await dispatchEmail({
+        recipient: bill.email,
+        recipientType: 'CUSTOMER',
+        emailType: 'BILLING_NEW',
+        relatedId: bill.billing_id,
+        subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Tagihan Perpanjangan ${bill.billing_id} — ${bill.nama_tagihan}`,
+        title: 'Tagihan Perpanjangan Langganan Anda Telah Terbit',
+        recipientName: bill.nama_pelanggan,
+        bodyLines: [
+          `Tagihan perpanjangan untuk ${bill.nama_tagihan} telah dijadwalkan dengan jatuh tempo pada ${dueDisplay}.`,
+          bill.product_name
+            ? `Klik tombol Perpanjang Sekarang di bawah ini untuk langsung menuju halaman produk ${bill.product_name}.`
+            : 'Silakan lakukan pembayaran sebelum tanggal jatuh tempo agar layanan tetap aktif.',
+        ],
+        details: [
+          { label: 'Nomor Tagihan', value: bill.billing_id },
+          { label: 'Produk / Layanan', value: bill.product_name || bill.nama_tagihan },
+          { label: 'Nominal', value: `Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')}` },
+          { label: 'Jatuh Tempo', value: dueDisplay },
+          { label: 'Jadwal Pengingat', value: offsetDays === 0 ? 'Hari H' : `H-${offsetDays}` },
+          { label: 'Status', value: bill.status_tagihan },
+        ],
+        ctaLabel: cta.ctaLabel,
+        ctaUrl: cta.ctaUrl,
+        uniqueKey: `BILL_NEW:${bill.billing_id}:${bill.tanggal_jatuh_tempo}`,
+      });
+    }
 
     if (emailConfig.adminBillingEvents.onCreated && emailConfig.adminEmail) {
       await dispatchEmail({
@@ -94,17 +163,25 @@ export async function createBillingRecord(params: {
         recipientType: 'ADMIN',
         emailType: 'BILLING_NEW',
         relatedId: bill.billing_id,
-        subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Tagihan Baru ${bill.billing_id}`,
-        title: 'Notifikasi Tagihan Baru',
+        subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Jadwal Tagihan ${bill.billing_id}`,
+        title: 'Notifikasi Jadwal Tagihan Baru',
         recipientName: 'Admin JALENKU',
-        bodyLines: [`Tagihan baru diterbitkan untuk pelanggan ${bill.nama_pelanggan} (${bill.email}).`],
+        bodyLines: [`Tagihan dijadwalkan untuk ${bill.nama_pelanggan} (${bill.email}) dengan pengingat ${offsetDays === 0 ? 'Hari H' : `H-${offsetDays}`}.`],
         details: [
           { label: 'Nomor Tagihan', value: bill.billing_id },
+          { label: 'Produk / Layanan', value: bill.product_name || bill.nama_tagihan },
           { label: 'Nominal', value: `Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')}` },
-          { label: 'Jatuh Tempo', value: bill.tanggal_jatuh_tempo },
+          { label: 'Jatuh Tempo', value: dueDisplay },
         ],
         uniqueKey: `ADMIN_BILL_NEW:${bill.billing_id}`,
       });
+    }
+
+    // Check immediately if scheduled H-N falls right now
+    try {
+      await runBillingReminderScheduler(false);
+    } catch {
+      // Non-fatal
     }
   }
 
@@ -112,9 +189,12 @@ export async function createBillingRecord(params: {
 }
 
 export async function generateBillingFromSubscriptions(): Promise<{ createdCount: number; bills: BillingRecord[] }> {
-  const subs = await readSheet<SubscriptionRecord>('Subscriptions');
-  const users = await readSheet<UserRecord>('Users');
-  const existingBills = await readSheet<BillingRecord>('Billing');
+  const [subs, users, existingBills, products] = await Promise.all([
+    readSheet<SubscriptionRecord>('Subscriptions'),
+    readSheet<UserRecord>('Users'),
+    readSheet<BillingRecord>('Billing'),
+    readSheet<ProductRecord>('Products'),
+  ]);
   const created: BillingRecord[] = [];
 
   for (const sub of subs) {
@@ -129,6 +209,7 @@ export async function generateBillingFromSubscriptions(): Promise<{ createdCount
 
     const user = users.find((u) => u.user_id === sub.user_id);
     if (!user) continue;
+    const prod = products.find((p) => p.product_id === sub.product_id);
 
     const bill = await createBillingRecord({
       userId: user.user_id,
@@ -139,6 +220,13 @@ export async function generateBillingFromSubscriptions(): Promise<{ createdCount
       namaTagihan: `Perpanjangan ${sub.nama_produk}`,
       jumlahTagihan: sub.harga_perpanjangan,
       tanggalJatuhTempo: sub.tanggal_berakhir,
+      waktuJatuhTempo: '08:00',
+      reminderOffsetDays: 7,
+      useCustomSchedule: true,
+      productId: prod?.product_id || sub.product_id,
+      productSlug: prod?.slug,
+      productName: prod?.nama_produk || sub.nama_produk,
+      sendImmediateEmail: false,
       statusTagihan: 'BELUM DIBAYAR',
       keterangan: `Tagihan otomatis langganan ${sub.subscription_id}`,
     });
@@ -160,11 +248,15 @@ export async function runBillingReminderScheduler(forceIgnoreTimeWindow = false)
   overdueMarked: number;
   skippedCount: number;
 }> {
-  const config = await getEmailConfig();
-  const bills = await readSheet<BillingRecord>('Billing');
+  const [config, rawBills, products] = await Promise.all([
+    getEmailConfig(),
+    readSheet<BillingRecord>('Billing'),
+    readSheet<ProductRecord>('Products'),
+  ]);
+  const bills = await enrichBillingWithMetadata(rawBills);
   const { hour, minute, dateStr: todayWib } = getWibTimeParts();
   const currentTotalMinutes = hour * 60 + minute;
-  const appUrl = process.env.APP_URL || 'http://localhost:3000';
+  const appUrl = getAppBaseUrl();
 
   let sentCount = 0;
   let overdueMarked = 0;
@@ -176,9 +268,15 @@ export async function runBillingReminderScheduler(forceIgnoreTimeWindow = false)
     }
 
     const offsetFromDue = diffDaysYmd(bill.tanggal_jatuh_tempo, todayWib);
+    const dueTime = normalizeTimeHhMm(bill.waktu_jatuh_tempo);
+    const [dueH, dueM] = dueTime.split(':').map(Number);
+    const dueTotalMinutes = dueH * 60 + dueM;
 
-    // Update status to TERLAMBAT if past due date
-    if (offsetFromDue > 0 && bill.status_tagihan !== 'TERLAMBAT') {
+    const isPastDueMoment =
+      offsetFromDue > 0 || (offsetFromDue === 0 && currentTotalMinutes > dueTotalMinutes);
+
+    // Update status to TERLAMBAT if past due date & time
+    if (isPastDueMoment && bill.status_tagihan !== 'TERLAMBAT') {
       bill.status_tagihan = 'TERLAMBAT';
       await upsertSheetRow<BillingRecord>('Billing', 'billing_id', bill);
       overdueMarked++;
@@ -186,7 +284,29 @@ export async function runBillingReminderScheduler(forceIgnoreTimeWindow = false)
 
     if (!config.autoEmailEnabled) continue;
 
-    for (const rule of config.billingScheduleRules) {
+    // Build effective rules for this bill: per-bill lead time (default H-7 if custom scheduled) + optional overdue rules
+    const matchedRules =
+      bill.use_custom_schedule || bill.reminder_offset_days !== undefined
+        ? [
+            {
+              id: `custom-${bill.billing_id}`,
+              label:
+                (bill.reminder_offset_days ?? 7) === 0
+                  ? 'Hari H'
+                  : `H-${Math.max(0, Number(bill.reminder_offset_days ?? 7))}`,
+              offsetDays: -Math.max(0, Number(bill.reminder_offset_days ?? 7)),
+              hour: dueH,
+              minute: dueM,
+              active: true,
+            },
+            ...config.billingScheduleRules.filter((r) => r.active && r.offsetDays > 0),
+          ]
+        : config.billingScheduleRules;
+
+    const cta = resolveBillingEmailCta(bill, appUrl, products);
+    const dueDisplay = `${bill.tanggal_jatuh_tempo} pukul ${dueTime} WIB`;
+
+    for (const rule of matchedRules) {
       if (!rule.active) continue;
       if (rule.offsetDays !== offsetFromDue) continue;
 
@@ -197,14 +317,14 @@ export async function runBillingReminderScheduler(forceIgnoreTimeWindow = false)
         continue;
       }
 
-      const uniqueKey = `REMINDER:${bill.billing_id}:${rule.label}:${bill.tanggal_jatuh_tempo}`;
+      const uniqueKey = `REMINDER:${bill.billing_id}:${rule.label}:${bill.tanggal_jatuh_tempo}:${dueTime}`;
       const isOverdue = rule.offsetDays > 0;
       const emailType = isOverdue ? 'BILLING_OVERDUE' : 'BILLING_REMINDER';
       const statusLabel = isOverdue
         ? `TERLAMBAT (${rule.label})`
         : rule.offsetDays === 0
         ? 'JATUH TEMPO HARI INI'
-        : `PENGINGAT (${rule.label})`;
+        : `PENGINGAT PERPANJANGAN (${rule.label})`;
 
       const res = await dispatchEmail({
         recipient: bill.email,
@@ -212,22 +332,27 @@ export async function runBillingReminderScheduler(forceIgnoreTimeWindow = false)
         emailType,
         relatedId: bill.billing_id,
         subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — ${statusLabel}: ${bill.nama_tagihan} (${bill.billing_id})`,
-        title: isOverdue ? 'Pemberitahuan Tagihan Melewati Jatuh Tempo' : 'Pengingat Jatuh Tempo Tagihan',
+        title: isOverdue
+          ? 'Pemberitahuan Tagihan Melewati Jatuh Tempo'
+          : 'Pengingat Perpanjangan Langganan Anda',
         recipientName: bill.nama_pelanggan,
         bodyLines: [
           isOverdue
-            ? `Tagihan Anda untuk ${bill.nama_tagihan} telah melewati tanggal jatuh tempo (${bill.tanggal_jatuh_tempo}). Segera selesaikan pembayaran untuk menjaga layanan tetap aktif.`
-            : `Tagihan Anda untuk ${bill.nama_tagihan} dijadwalkan jatuh tempo pada ${bill.tanggal_jatuh_tempo} (${rule.label}).`,
+            ? `Layanan langganan ${bill.nama_tagihan} telah melewati jatuh tempo (${dueDisplay}). Segera perpanjang agar layanan tetap aktif.`
+            : `Langganan Anda untuk ${bill.nama_tagihan} dijadwalkan jatuh tempo pada ${dueDisplay} (${rule.label}).`,
+          bill.product_name || bill.product_id
+            ? `Klik tombol PERPANJANG SEKARANG di bawah untuk langsung menuju produk ${bill.product_name || bill.nama_tagihan}.`
+            : 'Silakan selesaikan pembayaran tepat waktu.',
         ],
         details: [
           { label: 'Nomor Tagihan', value: bill.billing_id },
-          { label: 'Tagihan', value: bill.nama_tagihan },
+          { label: 'Produk / Layanan', value: bill.product_name || bill.nama_tagihan },
           { label: 'Nominal', value: `Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')}` },
-          { label: 'Tanggal Jatuh Tempo', value: bill.tanggal_jatuh_tempo },
+          { label: 'Jatuh Tempo', value: dueDisplay },
           { label: 'Status', value: bill.status_tagihan },
         ],
-        ctaLabel: 'BAYAR SEKARANG',
-        ctaUrl: `${appUrl}/dashboard?tab=billing&pay=${bill.billing_id}`,
+        ctaLabel: cta.ctaLabel,
+        ctaUrl: cta.ctaUrl,
         uniqueKey,
         scheduledDate: todayWib,
       });
@@ -248,14 +373,16 @@ export async function runBillingReminderScheduler(forceIgnoreTimeWindow = false)
           unique_key: uniqueKey,
         });
 
-        void sendUserPushNotification({
-          userId: bill.user_id,
-          title: `${statusLabel}: ${bill.nama_tagihan}`,
-          body: `Tagihan ${bill.billing_id} sebesar Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')} (jatuh tempo ${bill.tanggal_jatuh_tempo}).`,
-          url: `/dashboard?tab=billing&pay=${bill.billing_id}`,
-          tag: `bill-remind-${bill.billing_id}`,
-          statusType: emailType,
-        });
+        if (bill.user_id && bill.user_id !== 'MANUAL') {
+          void sendUserPushNotification({
+            userId: bill.user_id,
+            title: `${statusLabel}: ${bill.nama_tagihan}`,
+            body: `Tagihan ${bill.billing_id} sebesar Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')} (jatuh tempo ${dueDisplay}).`,
+            url: bill.product_slug ? `/products/${encodeURIComponent(bill.product_slug)}` : `/dashboard?tab=billing&pay=${bill.billing_id}`,
+            tag: `bill-remind-${bill.billing_id}`,
+            statusType: emailType,
+          });
+        }
       }
 
       if (
@@ -277,9 +404,9 @@ export async function runBillingReminderScheduler(forceIgnoreTimeWindow = false)
             recipientName: 'Admin JALENKU',
             bodyLines: [`Pelanggan ${bill.nama_pelanggan} (${bill.email}) memiliki tagihan ${bill.billing_id}.`],
             details: [
-              { label: 'Tagihan', value: bill.nama_tagihan },
+              { label: 'Produk / Tagihan', value: bill.product_name || bill.nama_tagihan },
               { label: 'Nominal', value: `Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')}` },
-              { label: 'Jatuh Tempo', value: bill.tanggal_jatuh_tempo },
+              { label: 'Jatuh Tempo', value: dueDisplay },
             ],
             uniqueKey: `ADMIN_${uniqueKey}`,
             scheduledDate: todayWib,

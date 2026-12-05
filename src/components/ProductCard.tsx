@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Package } from 'lucide-react';
 import type { CategoryRecord, ProductRecord } from '../types';
 import { formatRupiah } from '../services/api';
+import { resolveDisplayImageUrl } from '../utils/imageUrl';
 
 interface ProductCardProps {
   product: ProductRecord;
@@ -12,6 +13,11 @@ interface ProductCardProps {
 
 export function ProductCard({ product, category, onDetail, onBuy }: ProductCardProps) {
   const [imgError, setImgError] = useState(false);
+  const displayImg = resolveDisplayImageUrl(product.gambar, 'w800');
+
+  useEffect(() => {
+    setImgError(false);
+  }, [displayImg]);
 
   const hasPromo = product.harga_promo > 0 && product.harga_promo < product.harga_jual;
   const activePrice = hasPromo ? product.harga_promo : product.harga_jual;
@@ -30,9 +36,9 @@ export function ProductCard({ product, category, onDetail, onBuy }: ProductCardP
         onClick={() => onDetail(product)}
         className="relative aspect-[4/3] w-full bg-slate-100 dark:bg-[#050E26] overflow-hidden text-left"
       >
-        {!imgError && product.gambar ? (
+        {!imgError && displayImg ? (
           <img
-            src={product.gambar}
+            src={displayImg}
             alt={product.nama_produk}
             referrerPolicy="no-referrer"
             onError={() => setImgError(true)}

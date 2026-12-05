@@ -1,6 +1,6 @@
 import { google, drive_v3 } from 'googleapis';
 import { Readable } from 'stream';
-import { upsertSheetRow, readSheet } from './googleSheets.js';
+import { getBannersConfig, getEmailConfig, upsertSheetRow, readSheet } from './googleSheets.js';
 import {
   createOAuthClientFromToken,
   getRequestGoogleAccessToken,
@@ -9,7 +9,7 @@ import {
   saveWorkspaceResourceConfig,
 } from './workspaceContext.js';
 import { callGasWebApp } from './gasBridge.js';
-import type { SettingRecord } from '../../src/types/index.js';
+import type { CategoryRecord, ProductRecord, SettingRecord } from '../../src/types/index.js';
 
 export const DRIVE_SUBFOLDERS = [
   'Product Images',
@@ -304,6 +304,23 @@ export async function uploadFile(params: {
   };
 }
 
+export function extractDriveFileIdFromUrl(rawUrl?: string | null): string {
+  const raw = String(rawUrl || '').trim();
+  if (!raw) return '';
+  if (/^DRV-[A-Z0-9]+$/i.test(raw)) return raw;
+  if (/^[a-zA-Z0-9_-]{15,120}$/.test(raw)) return raw;
+  if (raw.startsWith('/api/admin/drive/file/')) {
+    const idPart = raw.slice('/api/admin/drive/file/'.length).split(/[?#]/)[0];
+    return /^[a-zA-Z0-9_-]{5,120}$/.test(idPart) ? decodeURIComponent(idPart) : '';
+  }
+  if (!/drive\.google\.com|googleusercontent\.com/i.test(raw)) return '';
+  const pathMatch = raw.match(/\/(?:file\/)?d\/([a-zA-Z0-9_-]{10,120})/);
+  if (pathMatch?.[1]) return pathMatch[1];
+  const queryMatch = raw.match(/[?&]id=([a-zA-Z0-9_-]{10,120})/);
+  if (queryMatch?.[1]) return queryMatch[1];
+  return '';
+}
+
 export async function saveProductImage(buffer: Buffer, fileName: string, mimeType: string): Promise<DriveFileMeta> {
   return uploadFile({ buffer, fileName, mimeType, folderName: 'Product Images' });
 }
@@ -312,13 +329,26 @@ export async function saveCategoryImage(buffer: Buffer, fileName: string, mimeTy
   return uploadFile({ buffer, fileName, mimeType, folderName: 'Category Images' });
 }
 
+export async function saveAppAssetImage(buffer: Buffer, fileName: string, mimeType: string): Promise<DriveFileMeta> {
+  return uploadFile({ buffer, fileName, mimeType, folderName: 'Application Assets' });
+}
+
+export async function saveEmailAssetImage(buffer: Buffer, fileName: string, mimeType: string): Promise<DriveFileMeta> {
+  return uploadFile({ buffer, fileName, mimeType, folderName: 'Email Assets' });
+}
+
 export async function deleteFile(fileId: string): Promise<boolean> {
+  const cleanId = String(fileId || '').trim();
+  if (!cleanId || !/^[a-zA-Z0-9_-]{5,120}$/.test(cleanId)) {
+    throw new Error('ID file Google Drive tidak valid.');
+  }
+
   if (!isDriveConfigured()) {
     const settings = await readSheet<SettingRecord>('Settings');
     const row = settings.find((s) => s.setting_key === PREVIEW_FILES_KEY);
     if (!row?.setting_value) return false;
     const list: DriveFileMeta[] = JSON.parse(row.setting_value);
-    const filtered = list.filter((f) => f.id !== fileId);
+    const filtered = list.filter((f) => f.id !== cleanId);
     await upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
       setting_key: PREVIEW_FILES_KEY,
       setting_value: JSON.stringify(filtered),
@@ -328,13 +358,81 @@ export async function deleteFile(fileId: string): Promise<boolean> {
   }
 
   if (shouldUseGasDriveBridge()) {
-    await callGasWebApp('deleteDriveFile', { fileId });
+    await callGasWebApp('deleteDriveFile', { fileId: cleanId });
     return true;
   }
 
   const drive = getDriveClient();
-  await drive.files.delete({ fileId, supportsAllDrives: true });
+  await drive.files.delete({ fileId: cleanId, supportsAllDrives: true });
   return true;
+}
+
+export async function deleteDriveFileByUrlOrId(urlOrId?: string | null): Promise<boolean> {
+  const fileId = extractDriveFileIdFromUrl(urlOrId);
+  if (!fileId) return false;
+  try {
+    return await deleteFile(fileId);
+  } catch (err) {
+    console.warn(
+      'Warning deleting Drive file:',
+      fileId,
+      err instanceof Error ? err.message : err
+    );
+    return false;
+  }
+}
+
+export async function cleanupUnusedDriveFile(
+  candidateUrlOrId?: string | null,
+  exclude?: { productId?: string; categoryId?: string; bannerId?: string }
+): Promise<boolean> {
+  const targetId = extractDriveFileIdFromUrl(candidateUrlOrId);
+  if (!targetId) return false;
+
+  try {
+    const [products, categories, banners, settings, emailCfg] = await Promise.all([
+      readSheet<ProductRecord>('Products').catch(() => [] as ProductRecord[]),
+      readSheet<CategoryRecord>('Categories').catch(() => [] as CategoryRecord[]),
+      getBannersConfig(true).catch(() => []),
+      readSheet<SettingRecord>('Settings').catch(() => [] as SettingRecord[]),
+      getEmailConfig().catch(() => null),
+    ]);
+
+    const referencedIds = new Set<string>();
+    for (const p of products) {
+      if (exclude?.productId && p.product_id === exclude.productId) continue;
+      const fid = extractDriveFileIdFromUrl(p.gambar);
+      if (fid) referencedIds.add(fid);
+    }
+    for (const c of categories) {
+      if (exclude?.categoryId && c.kategori_id === exclude.categoryId) continue;
+      const fid = extractDriveFileIdFromUrl(c.gambar);
+      if (fid) referencedIds.add(fid);
+    }
+    for (const b of banners) {
+      if (exclude?.bannerId && b.banner_id === exclude.bannerId) continue;
+      const fid = b.drive_file_id || extractDriveFileIdFromUrl(b.gambar);
+      if (fid) referencedIds.add(fid);
+    }
+    const logoSetting = settings.find((s) => s.setting_key === 'logo_url');
+    if (logoSetting?.setting_value) {
+      const fid = extractDriveFileIdFromUrl(logoSetting.setting_value);
+      if (fid) referencedIds.add(fid);
+    }
+    if (emailCfg?.emailLogoUrl) {
+      const fid = extractDriveFileIdFromUrl(emailCfg.emailLogoUrl);
+      if (fid) referencedIds.add(fid);
+    }
+
+    if (referencedIds.has(targetId)) {
+      return false;
+    }
+
+    return await deleteDriveFileByUrlOrId(targetId);
+  } catch (err) {
+    console.warn('cleanupUnusedDriveFile error:', err instanceof Error ? err.message : err);
+    return false;
+  }
 }
 
 export async function listDriveFiles(): Promise<DriveFileMeta[]> {

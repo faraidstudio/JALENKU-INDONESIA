@@ -14,12 +14,13 @@ import {
   CreditCard,
 } from 'lucide-react';
 import { fetchStorefrontBootstrap, readCachedStorefront } from '../services/storeCache';
-import type { CategoryRecord, ProductRecord } from '../types';
+import type { BannerSlideRecord, CategoryRecord, ProductRecord } from '../types';
 import { ProductCard } from '../components/ProductCard';
 import { useAuth } from '../contexts/AuthContext';
 import { useCart } from '../contexts/CartContext';
 import { useToast } from '../contexts/ToastContext';
 import type { AppRoute } from '../components/Navbar';
+import { resolveDisplayImageUrl } from '../utils/imageUrl';
 import {
   HeroOrnaments,
   HeroBottomWave,
@@ -34,6 +35,7 @@ interface HomePageProps {
 }
 
 interface HeroSlide {
+  banner_id: string;
   src: string;
   alt: string;
   eyebrow: string;
@@ -41,8 +43,9 @@ interface HeroSlide {
   subtitle: string;
 }
 
-const HERO_SLIDES: HeroSlide[] = [
+const DEFAULT_HERO_SLIDES: HeroSlide[] = [
   {
+    banner_id: 'BNR-01',
     src: '/src/assets/images/banner_digital_hub_1796053576559.jpg',
     alt: 'JALENKU INDONESIA Marketplace Produk Digital',
     eyebrow: 'Marketplace Digital Resmi',
@@ -50,6 +53,7 @@ const HERO_SLIDES: HeroSlide[] = [
     subtitle: 'Top up game, voucher digital, streaming & aplikasi produktivitas dalam satu platform aman.',
   },
   {
+    banner_id: 'BNR-02',
     src: '/src/assets/images/banner_gaming_topup_1796053577089.jpg',
     alt: 'Top Up Game & Voucher Resmi JALENKU',
     eyebrow: 'Top Up & Voucher Game',
@@ -57,6 +61,7 @@ const HERO_SLIDES: HeroSlide[] = [
     subtitle: 'Masukkan User ID & server, bayar via QRIS atau Virtual Account, pesanan segera dikonfirmasi admin.',
   },
   {
+    banner_id: 'BNR-03',
     src: '/src/assets/images/banner_streaming_cinema_1796053578312.jpg',
     alt: 'Layanan Streaming & Hiburan Premium',
     eyebrow: 'Streaming & Hiburan',
@@ -64,6 +69,7 @@ const HERO_SLIDES: HeroSlide[] = [
     subtitle: 'Kelola masa aktif langganan dan perpanjangan mudah langsung dari dashboard akun.',
   },
   {
+    banner_id: 'BNR-04',
     src: '/src/assets/images/banner_cloud_productivity_1796053578452.jpg',
     alt: 'Aplikasi Premium & Cloud Produktivitas',
     eyebrow: 'Aplikasi & Software Resmi',
@@ -71,6 +77,7 @@ const HERO_SLIDES: HeroSlide[] = [
     subtitle: 'Lisensi resmi dan aktivasi akun diproses admin lalu dikirim ke riwayat pesanan & email.',
   },
   {
+    banner_id: 'BNR-05',
     src: '/src/assets/images/hero_digital_marketplace_1795968735786.jpg',
     alt: 'Poin Reward & Voucher Diskon JALENKU',
     eyebrow: 'Loyalitas Pelanggan',
@@ -78,6 +85,22 @@ const HERO_SLIDES: HeroSlide[] = [
     subtitle: 'Tukarkan poin reward menjadi voucher diskon eksklusif untuk transaksi berikutnya.',
   },
 ];
+
+function mapBannerRecordsToSlides(records?: BannerSlideRecord[]): HeroSlide[] {
+  if (!records || records.length === 0) return DEFAULT_HERO_SLIDES;
+  const active = [...records]
+    .filter((b) => b.status === 'AKTIF' && Boolean(b.gambar))
+    .sort((a, b) => Number(a.urutan || 0) - Number(b.urutan || 0));
+  if (active.length === 0) return DEFAULT_HERO_SLIDES;
+  return active.map((b) => ({
+    banner_id: b.banner_id,
+    src: b.gambar,
+    alt: b.alt || b.title,
+    eyebrow: b.eyebrow,
+    title: b.title,
+    subtitle: b.subtitle,
+  }));
+}
 
 export function HomePage({ onNavigate, onSelectProduct, onGoCheckout }: HomePageProps) {
   const { appConfig } = useAuth();
@@ -91,6 +114,9 @@ export function HomePage({ onNavigate, onSelectProduct, onGoCheckout }: HomePage
   const initialStore = useMemo(() => readCachedStorefront(), []);
   const [categories, setCategories] = useState<CategoryRecord[]>(() => initialStore?.categories || []);
   const [allProducts, setAllProducts] = useState<ProductRecord[]>(() => initialStore?.products || []);
+  const [bannerRecords, setBannerRecords] = useState<BannerSlideRecord[] | undefined>(
+    () => initialStore?.banners
+  );
   const [loading, setLoading] = useState<boolean>(() => !initialStore);
 
   const [searchInput, setSearchInput] = useState('');
@@ -100,32 +126,42 @@ export function HomePage({ onNavigate, onSelectProduct, onGoCheckout }: HomePage
   const [page, setPage] = useState(1);
   const pageSize = 8;
 
+  const slides = useMemo(() => mapBannerRecordsToSlides(bannerRecords), [bannerRecords]);
+
   // Auto-sliding hero carousel state
   const [activeSlide, setActiveSlide] = useState(0);
   const [carouselPaused, setCarouselPaused] = useState(false);
-  const [failedSlides, setFailedSlides] = useState<Record<number, boolean>>({});
+  const [failedSlides, setFailedSlides] = useState<Record<string, boolean>>({});
   const touchStartX = useRef<number | null>(null);
 
-  const goToSlide = useCallback((index: number) => {
-    const total = HERO_SLIDES.length;
-    setActiveSlide(((index % total) + total) % total);
-  }, []);
+  const safeActiveSlide = slides.length > 0 ? activeSlide % slides.length : 0;
+
+  const goToSlide = useCallback(
+    (index: number) => {
+      const total = slides.length || 1;
+      setActiveSlide(((index % total) + total) % total);
+    },
+    [slides.length]
+  );
 
   const nextSlide = useCallback(() => {
-    setActiveSlide((prev) => (prev + 1) % HERO_SLIDES.length);
-  }, []);
+    const total = slides.length || 1;
+    setActiveSlide((prev) => (prev + 1) % total);
+  }, [slides.length]);
 
   const prevSlide = useCallback(() => {
-    setActiveSlide((prev) => (prev - 1 + HERO_SLIDES.length) % HERO_SLIDES.length);
-  }, []);
+    const total = slides.length || 1;
+    setActiveSlide((prev) => (prev - 1 + total) % total);
+  }, [slides.length]);
 
   useEffect(() => {
-    if (carouselPaused) return;
+    if (carouselPaused || slides.length <= 1) return;
+    const total = slides.length;
     const timer = window.setInterval(() => {
-      setActiveSlide((prev) => (prev + 1) % HERO_SLIDES.length);
+      setActiveSlide((prev) => (prev + 1) % total);
     }, 4500);
     return () => window.clearInterval(timer);
-  }, [carouselPaused]);
+  }, [carouselPaused, slides.length]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -143,6 +179,9 @@ export function HomePage({ onNavigate, onSelectProduct, onGoCheckout }: HomePage
         if (!active) return;
         setCategories(boot.categories);
         setAllProducts(boot.products);
+        if (Array.isArray(boot.banners)) {
+          setBannerRecords(boot.banners);
+        }
       } catch (err) {
         if (active && !initialStore) {
           showToast(err instanceof Error ? err.message : 'Gagal memuat katalog', 'error');
@@ -281,81 +320,89 @@ export function HomePage({ onNavigate, onSelectProduct, onGoCheckout }: HomePage
               >
                 <div
                   className="flex transition-transform duration-700 ease-out will-change-transform"
-                  style={{ transform: `translate3d(-${activeSlide * 100}%, 0, 0)` }}
+                  style={{ transform: `translate3d(-${safeActiveSlide * 100}%, 0, 0)` }}
                 >
-                  {HERO_SLIDES.map((slide, idx) => (
-                    <div
-                      key={slide.src}
-                      className="w-full shrink-0 relative aspect-[16/10] sm:aspect-[16/9] bg-gradient-to-br from-[#021244] via-[#07267D] to-[#033EDD]"
-                    >
-                      {!failedSlides[idx] ? (
-                        <img
-                          src={slide.src}
-                          alt={slide.alt}
-                          referrerPolicy="no-referrer"
-                          onError={() => setFailedSlides((prev) => ({ ...prev, [idx]: true }))}
-                          className="w-full h-full object-cover select-none"
-                          draggable={false}
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center p-6 text-blue-200/70">
-                          <Sparkles className="w-12 h-12" />
-                        </div>
-                      )}
-
-                      {/* Contrast Scrim & Slide Caption */}
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#020E36]/95 via-[#020E36]/35 to-transparent flex flex-col justify-end p-4 sm:p-6 lg:p-7">
-                        <div className="max-w-lg">
-                          <div className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-[#FB923C]">
-                            {slide.eyebrow}
+                  {slides.map((slide) => {
+                    const failKey = `${slide.banner_id}:${slide.src}`;
+                    const resolvedSrc = resolveDisplayImageUrl(slide.src, 'w1600');
+                    return (
+                      <div
+                        key={slide.banner_id}
+                        className="w-full shrink-0 relative aspect-[16/10] sm:aspect-[16/9] bg-gradient-to-br from-[#021244] via-[#07267D] to-[#033EDD]"
+                      >
+                        {!failedSlides[failKey] && resolvedSrc ? (
+                          <img
+                            src={resolvedSrc}
+                            alt={slide.alt}
+                            referrerPolicy="no-referrer"
+                            onError={() => setFailedSlides((prev) => ({ ...prev, [failKey]: true }))}
+                            className="w-full h-full object-cover select-none"
+                            draggable={false}
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center p-6 text-blue-200/70">
+                            <Sparkles className="w-12 h-12" />
                           </div>
-                          <h2 className="mt-1 text-base sm:text-xl lg:text-2xl font-bold text-white leading-snug font-display">
-                            {slide.title}
-                          </h2>
-                          <p className="mt-1 text-xs sm:text-sm text-blue-100/90 line-clamp-2">
-                            {slide.subtitle}
-                          </p>
+                        )}
+
+                        {/* Contrast Scrim & Slide Caption */}
+                        <div className="absolute inset-0 bg-gradient-to-t from-[#020E36]/95 via-[#020E36]/35 to-transparent flex flex-col justify-end p-4 sm:p-6 lg:p-7">
+                          <div className="max-w-lg">
+                            <div className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-[#FB923C]">
+                              {slide.eyebrow}
+                            </div>
+                            <h2 className="mt-1 text-base sm:text-xl lg:text-2xl font-bold text-white leading-snug font-display">
+                              {slide.title}
+                            </h2>
+                            <p className="mt-1 text-xs sm:text-sm text-blue-100/90 line-clamp-2">
+                              {slide.subtitle}
+                            </p>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 {/* Prev / Next Controls */}
-                <button
-                  type="button"
-                  onClick={prevSlide}
-                  aria-label="Banner sebelumnya"
-                  className="absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#021244]/75 hover:bg-[#021244] text-white border border-white/20 flex items-center justify-center backdrop-blur-xs transition-colors"
-                >
-                  <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={nextSlide}
-                  aria-label="Banner berikutnya"
-                  className="absolute right-2.5 sm:right-3 top-1/2 -translate-y-1/2 w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#021244]/75 hover:bg-[#021244] text-white border border-white/20 flex items-center justify-center backdrop-blur-xs transition-colors"
-                >
-                  <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" />
-                </button>
+                {slides.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={prevSlide}
+                      aria-label="Banner sebelumnya"
+                      className="absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#021244]/75 hover:bg-[#021244] text-white border border-white/20 flex items-center justify-center backdrop-blur-xs transition-colors"
+                    >
+                      <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={nextSlide}
+                      aria-label="Banner berikutnya"
+                      className="absolute right-2.5 sm:right-3 top-1/2 -translate-y-1/2 w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#021244]/75 hover:bg-[#021244] text-white border border-white/20 flex items-center justify-center backdrop-blur-xs transition-colors"
+                    >
+                      <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" />
+                    </button>
+                  </>
+                )}
 
                 {/* Slide Counter & Progress Bars */}
                 <div className="absolute bottom-3.5 right-3.5 sm:bottom-5 sm:right-5 flex items-center gap-2 z-10">
                   <div className="flex items-center gap-1.5 bg-[#021244]/75 backdrop-blur-xs px-2.5 py-1.5 rounded-xl border border-white/15">
-                    {HERO_SLIDES.map((s, idx) => (
+                    {slides.map((s, idx) => (
                       <button
-                        key={s.src}
+                        key={s.banner_id}
                         type="button"
                         onClick={() => goToSlide(idx)}
                         aria-label={`Pilih banner ${idx + 1}`}
                         className={`h-1.5 rounded-full transition-all duration-300 ${
-                          activeSlide === idx ? 'w-6 bg-[#F97316]' : 'w-2 bg-white/40 hover:bg-white/70'
+                          safeActiveSlide === idx ? 'w-6 bg-[#F97316]' : 'w-2 bg-white/40 hover:bg-white/70'
                         }`}
                       />
                     ))}
                   </div>
                   <span className="hidden sm:inline-block text-[11px] font-semibold text-blue-100 bg-[#021244]/75 px-2.5 py-1 rounded-xl border border-white/15 tabular-nums">
-                    {activeSlide + 1} / {HERO_SLIDES.length}
+                    {safeActiveSlide + 1} / {slides.length}
                   </span>
                 </div>
               </div>
