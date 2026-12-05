@@ -5,7 +5,9 @@ import {
   PUSH_UPDATED_EVENT,
   ensureAutoPushSubscribed,
   getReadyPushRegistration,
+  isEmbeddedIframe,
   isPushSupportedInBrowser,
+  requestNotificationPermissionDirect,
   syncPushSubscriptionWithServer,
 } from '../services/pushRegistration';
 
@@ -13,6 +15,7 @@ export function usePushNotifications() {
   const { appConfig, user } = useAuth();
   const vapidPublicKey = (appConfig?.vapidPublicKey || '').trim();
   const supported = isPushSupportedInBrowser();
+  const inIframe = isEmbeddedIframe();
 
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     supported ? Notification.permission : 'unsupported'
@@ -27,14 +30,25 @@ export function usePushNotifications() {
       setChecking(false);
       return;
     }
-    setPermission(Notification.permission);
+    const currentPerm = Notification.permission;
+    setPermission(currentPerm);
     try {
       const reg = await getReadyPushRegistration();
       if (!reg || !reg.pushManager) {
         setSubscribed(false);
         return;
       }
-      const existing = await reg.pushManager.getSubscription();
+      let existing = await reg.pushManager.getSubscription();
+      if (!existing && currentPerm === 'granted' && vapidPublicKey) {
+        const autoRes = await ensureAutoPushSubscribed({
+          vapidPublicKey,
+          requestPermissionIfDefault: false,
+          silent: true,
+        });
+        if (autoRes.subscribed) {
+          existing = await reg.pushManager.getSubscription();
+        }
+      }
       setSubscribed(Boolean(existing));
       if (existing) {
         const syncSig = `${existing.endpoint}|${user?.user_id || 'VISITOR'}|${user?.role || 'guest'}`;
@@ -48,7 +62,7 @@ export function usePushNotifications() {
     } finally {
       setChecking(false);
     }
-  }, [supported, user?.role, user?.user_id]);
+  }, [supported, user?.role, user?.user_id, vapidPublicKey]);
 
   useEffect(() => {
     void inspectExistingSubscription();
@@ -59,18 +73,74 @@ export function usePushNotifications() {
     const onPushUpdated = () => {
       void inspectExistingSubscription();
     };
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void inspectExistingSubscription();
+      }
+    };
+
     window.addEventListener(PUSH_UPDATED_EVENT, onPushUpdated);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    let permStatus: PermissionStatus | null = null;
+    const handlePermChange = () => {
+      void inspectExistingSubscription();
+    };
+    if (supported && navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'notifications' as PermissionName })
+        .then((status) => {
+          permStatus = status;
+          status.addEventListener('change', handlePermChange);
+        })
+        .catch(() => {});
+    }
+
     return () => {
       window.removeEventListener(PUSH_UPDATED_EVENT, onPushUpdated);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      if (permStatus) {
+        permStatus.removeEventListener('change', handlePermChange);
+      }
     };
-  }, [inspectExistingSubscription]);
+  }, [inspectExistingSubscription, supported]);
 
   const enablePush = useCallback(async (): Promise<{ ok: boolean; reason?: string }> => {
+    if (inIframe && supported && Notification.permission === 'denied') {
+      return {
+        ok: false,
+        reason:
+          'Mode preview dalam bingkai (iframe) membatasi notifikasi secara otomatis. Buka aplikasi di tab browser baru untuk mengaktifkan notifikasi push.',
+      };
+    }
+
+    // Request permission synchronously while transient user activation is active
+    let directPerm: NotificationPermission =
+      supported && typeof Notification !== 'undefined' ? Notification.permission : 'denied';
+    if (supported && directPerm === 'default') {
+      directPerm = await requestNotificationPermissionDirect();
+      setPermission(directPerm);
+    }
+
+    if (supported && directPerm !== 'granted') {
+      return {
+        ok: false,
+        reason:
+          directPerm === 'denied'
+            ? inIframe
+              ? 'Browser memblokir notifikasi di dalam tampilan preview. Buka di tab browser penuh untuk mengizinkan.'
+              : 'Izin notifikasi diblokir browser. Buka Pengaturan Situs di bilah alamat browser lalu ubah Notifikasi ke Izinkan.'
+            : 'Izin notifikasi belum disetujui.',
+      };
+    }
+
     setBusy(true);
     try {
       const res = await ensureAutoPushSubscribed({
         vapidPublicKey,
-        requestPermissionIfDefault: true,
+        requestPermissionIfDefault: false,
         silent: false,
       });
       setPermission(res.permission);
@@ -79,7 +149,7 @@ export function usePushNotifications() {
     } finally {
       setBusy(false);
     }
-  }, [vapidPublicKey]);
+  }, [inIframe, supported, vapidPublicKey]);
 
   const disablePush = useCallback(async (): Promise<{ ok: boolean }> => {
     if (!supported) return { ok: false };
@@ -125,6 +195,7 @@ export function usePushNotifications() {
 
   return {
     supported,
+    inIframe,
     permission,
     subscribed,
     checking,

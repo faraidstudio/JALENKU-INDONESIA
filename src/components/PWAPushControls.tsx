@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, BellOff, BellRing, Download, Share, Smartphone, WifiOff, X } from 'lucide-react';
+import { Bell, BellOff, BellRing, Download, ExternalLink, Share, Smartphone, WifiOff, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { usePushNotifications } from '../hooks/usePushNotifications';
 import { useToast } from '../contexts/ToastContext';
@@ -92,7 +92,7 @@ export function PWAInstallButton({
               <li className="flex items-start gap-2">
                 <span className="font-bold text-[#033EDD] dark:text-blue-400">3.</span>
                 <span>
-                  Buka aplikasi dari ikon JALENKU di Layar Utama, lalu masuk dengan akun Google agar notifikasi aktif otomatis.
+                  Buka aplikasi dari ikon JALENKU di Layar Utama, lalu ketuk Izinkan Notifikasi agar popup bilah status aktif otomatis.
                 </span>
               </li>
             </ol>
@@ -118,13 +118,16 @@ export function PushNotificationButton({
   variant?: 'icon' | 'banner';
   label?: string;
 }) {
-  const { supported, permission, subscribed, busy, enablePush, disablePush } = usePushNotifications();
+  const { supported, inIframe, permission, subscribed, busy, enablePush, disablePush } =
+    usePushNotifications();
   const { isIOS, isInstalled } = usePWAInstall();
   const { showToast } = useToast();
 
   if (!supported && variant === 'icon') {
     return null;
   }
+
+  const blockedInIframe = inIframe && permission === 'denied';
 
   const handleToggle = async () => {
     if (!supported) {
@@ -152,7 +155,7 @@ export function PushNotificationButton({
         'success'
       );
     } else {
-      showToast(res.reason || 'Izin notifikasi belum diaktifkan.', 'error');
+      showToast(res.reason || 'Izin notifikasi belum diaktifkan.', 'info');
     }
   };
 
@@ -173,33 +176,45 @@ export function PushNotificationButton({
             <div className="text-xs sm:text-sm font-bold text-[#041954] dark:text-white">
               {subscribed
                 ? 'Notifikasi Bilah Status Perangkat Aktif'
-                : label || 'Aktifkan Popup Notifikasi Bilah Status HP / Perangkat'}
+                : blockedInIframe
+                  ? 'Buka di Tab Browser untuk Mengaktifkan Notifikasi'
+                  : label || 'Aktifkan Popup Notifikasi Bilah Status HP / Perangkat'}
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
               {subscribed
                 ? 'Perangkat ini akan menampilkan popup di bilah status saat toko buka, tutup, maintenance, maupun pembaruan pesanan.'
-                : permission === 'denied'
-                  ? 'Notifikasi saat ini diblokir di browser. Buka pengaturan situs browser lalu ubah ke Izinkan.'
-                  : 'Terima pemberitahuan langsung di bilah status HP atau desktop meskipun halaman web sedang ditutup.'}
+                : blockedInIframe
+                  ? 'Tampilan preview dalam bingkai (iframe) dibatasi oleh keamanan browser. Buka situs langsung di tab baru agar notifikasi tidak terblokir otomatis.'
+                  : permission === 'denied'
+                    ? 'Notifikasi saat ini diblokir di browser. Buka ikon pengaturan di sebelah alamat web → Notifikasi → Izinkan.'
+                    : 'Terima pemberitahuan langsung di bilah status HP atau desktop meskipun halaman web sedang ditutup.'}
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleToggle()}
-          className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
-            subscribed
-              ? 'border border-slate-300 dark:border-blue-800 bg-white dark:bg-[#050C24] text-slate-700 dark:text-slate-200 hover:bg-slate-100'
-              : 'bg-gradient-to-r from-[#033EDD] to-[#022488] text-white hover:from-[#0334BA] hover:to-[#021C6D]'
-          }`}
-        >
-          {busy
-            ? 'Memproses...'
-            : subscribed
-              ? 'Nonaktifkan Notif'
-              : 'Aktifkan Notif'}
-        </button>
+        {blockedInIframe ? (
+          <a
+            href={typeof window !== 'undefined' ? window.location.href : '/'}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-[#033EDD] to-[#022488] text-white hover:from-[#0334BA] hover:to-[#021C6D] whitespace-nowrap shrink-0"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            Buka di Tab Baru
+          </a>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleToggle()}
+            className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
+              subscribed
+                ? 'border border-slate-300 dark:border-blue-800 bg-white dark:bg-[#050C24] text-slate-700 dark:text-slate-200 hover:bg-slate-100'
+                : 'bg-gradient-to-r from-[#033EDD] to-[#022488] text-white hover:from-[#0334BA] hover:to-[#021C6D]'
+            }`}
+          >
+            {busy ? 'Memproses...' : subscribed ? 'Nonaktifkan Notif' : 'Aktifkan Notif'}
+          </button>
+        )}
       </div>
     );
   }
@@ -213,7 +228,9 @@ export function PushNotificationButton({
       title={
         subscribed
           ? 'Notifikasi bilah status aktif (klik untuk nonaktifkan)'
-          : 'Aktifkan popup notifikasi ke bilah status perangkat ini'
+          : blockedInIframe
+            ? 'Buka situs di tab penuh untuk mengaktifkan notifikasi'
+            : 'Aktifkan popup notifikasi ke bilah status perangkat ini'
       }
       className={`relative p-2 rounded-lg transition-colors ${
         subscribed
@@ -271,7 +288,8 @@ export function OfflineIndicator() {
 }
 
 export function PushPermissionPrompt({ suppressed = false }: { suppressed?: boolean }) {
-  const { supported, permission, subscribed, checking, busy, enablePush } = usePushNotifications();
+  const { supported, inIframe, permission, subscribed, checking, busy, enablePush } =
+    usePushNotifications();
   const { isIOS, isInstalled } = usePWAInstall();
   const { showToast } = useToast();
 
@@ -299,6 +317,7 @@ export function PushPermissionPrompt({ suppressed = false }: { suppressed?: bool
   }
 
   const isDenied = supported && permission === 'denied';
+  const blockedInIframe = inIframe && isDenied;
 
   const handleAllow = async () => {
     const res = await enablePush();
@@ -325,22 +344,24 @@ export function PushPermissionPrompt({ suppressed = false }: { suppressed?: bool
         <div className="p-4 sm:p-5 flex items-start gap-3.5">
           <div
             className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-              isDenied
+              isDenied && !blockedInIframe
                 ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400'
                 : 'bg-gradient-to-br from-[#033EDD] to-[#022488] text-white shadow-sm'
             }`}
           >
-            {isDenied ? <BellOff className="w-5 h-5" /> : <BellRing className="w-5 h-5" />}
+            {isDenied && !blockedInIframe ? <BellOff className="w-5 h-5" /> : <BellRing className="w-5 h-5" />}
           </div>
 
           <div className="min-w-0 flex-1">
             <div className="flex items-start justify-between gap-2">
               <h3 className="text-sm font-bold text-[#041954] dark:text-white font-display leading-snug">
-                {isDenied
-                  ? 'Izin Notifikasi Push Diblokir'
-                  : needsIOSInstall
-                    ? 'Aktifkan Notifikasi Push di iPhone/iPad'
-                    : 'Izinkan Notifikasi Push JALENKU'}
+                {blockedInIframe
+                  ? 'Aktifkan Notifikasi di Tab Browser'
+                  : isDenied
+                    ? 'Izin Notifikasi Push Diblokir'
+                    : needsIOSInstall
+                      ? 'Aktifkan Notifikasi Push di iPhone/iPad'
+                      : 'Izinkan Notifikasi Push JALENKU'}
               </h3>
               <button
                 type="button"
@@ -353,14 +374,28 @@ export function PushPermissionPrompt({ suppressed = false }: { suppressed?: bool
             </div>
 
             <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              {isDenied
-                ? 'Notifikasi sedang diblokir browser. Buka Pengaturan Situs di bilah alamat browser → ubah Notifikasi ke Izinkan agar pemberitahuan toko & pesanan tetap masuk.'
-                : needsIOSInstall
-                  ? 'Ketuk ikon Bagikan (Share) di Safari → Tambah ke Layar Utama, lalu buka aplikasi dari Layar Utama untuk mengizinkan notifikasi push.'
-                  : 'Izinkan notifikasi agar Anda langsung menerima pemberitahuan saat toko buka/tutup, promo terbaru, dan pembaruan status pesanan.'}
+              {blockedInIframe
+                ? 'Mode preview dalam bingkai membatasi notifikasi browser secara otomatis. Buka aplikasi langsung di tab browser penuh agar Anda dapat mengizinkan notifikasi push.'
+                : isDenied
+                  ? 'Notifikasi saat ini diblokir di pengaturan browser Anda. Ketuk ikon pengaturan di sebelah alamat web → Izin / Notifikasi → Izinkan, lalu kembali ke tab ini.'
+                  : needsIOSInstall
+                    ? 'Ketuk ikon Bagikan (Share) di Safari → Tambah ke Layar Utama, lalu buka aplikasi dari Layar Utama untuk mengizinkan notifikasi push.'
+                    : 'Izinkan notifikasi agar Anda langsung menerima pemberitahuan saat toko buka/tutup, promo terbaru, dan pembaruan status pesanan.'}
             </p>
 
             <div className="mt-3.5 flex flex-wrap items-center gap-2">
+              {blockedInIframe && (
+                <a
+                  href={typeof window !== 'undefined' ? window.location.href : '/'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setDismissed(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#033EDD] to-[#022488] hover:from-[#0334BA] hover:to-[#021C6D] text-white text-xs font-semibold shadow-sm"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  <span>Buka di Tab Browser</span>
+                </a>
+              )}
               {supported && !isDenied && (
                 <button
                   type="button"
@@ -372,7 +407,7 @@ export function PushPermissionPrompt({ suppressed = false }: { suppressed?: bool
                   <span>{busy ? 'Mengaktifkan...' : 'Izinkan Notifikasi'}</span>
                 </button>
               )}
-              {isDenied && (
+              {isDenied && !blockedInIframe && (
                 <button
                   type="button"
                   onClick={() => window.location.reload()}
@@ -396,4 +431,5 @@ export function PushPermissionPrompt({ suppressed = false }: { suppressed?: bool
     </div>
   );
 }
+
 

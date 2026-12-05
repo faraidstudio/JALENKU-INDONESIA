@@ -2,6 +2,15 @@ import { apiRequest } from './api';
 
 export const PUSH_UPDATED_EVENT = 'jalenku:push-updated';
 
+export function isEmbeddedIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
 export function isPushSupportedInBrowser(): boolean {
   return (
     typeof window !== 'undefined' &&
@@ -10,6 +19,25 @@ export function isPushSupportedInBrowser(): boolean {
     'serviceWorker' in navigator &&
     'PushManager' in window
   );
+}
+
+export async function requestNotificationPermissionDirect(): Promise<NotificationPermission> {
+  if (typeof Notification === 'undefined') return 'denied';
+  if (Notification.permission !== 'default') return Notification.permission;
+  if (isEmbeddedIframe()) return Notification.permission;
+
+  return await new Promise<NotificationPermission>((resolve) => {
+    try {
+      const maybePromise = Notification.requestPermission((legacyResult) => {
+        resolve(legacyResult);
+      });
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise.then(resolve).catch(() => resolve(Notification.permission));
+      }
+    } catch {
+      resolve(Notification.permission);
+    }
+  });
 }
 
 export function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -42,7 +70,17 @@ async function waitForReadyWithTimeout(timeoutMs = 7000): Promise<ServiceWorkerR
 export async function getReadyPushRegistration(): Promise<ServiceWorkerRegistration | null> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
   try {
+    // Wait briefly for VitePWA's SW (/sw.js or /dev-sw.js) first so we don't race and overwrite scope '/'
     let existing = await navigator.serviceWorker.getRegistration();
+    if (!existing) {
+      const readyFirst = await waitForReadyWithTimeout(2500);
+      if (readyFirst) {
+        existing = readyFirst;
+      } else {
+        existing = await navigator.serviceWorker.getRegistration();
+      }
+    }
+
     if (!existing) {
       try {
         existing = await navigator.serviceWorker.register('/push-sw.js', { scope: '/' });
@@ -51,7 +89,7 @@ export async function getReadyPushRegistration(): Promise<ServiceWorkerRegistrat
       }
     }
 
-    const readyReg = await waitForReadyWithTimeout(7000);
+    const readyReg = await waitForReadyWithTimeout(5000);
     const reg = readyReg || existing || null;
     if (!reg || !reg.pushManager) return null;
     return reg;
@@ -120,22 +158,21 @@ export async function ensureAutoPushSubscribed(options: {
   try {
     let perm: NotificationPermission = Notification.permission;
     if (perm === 'default' && options.requestPermissionIfDefault) {
-      try {
-        perm = await Notification.requestPermission();
-      } catch {
-        perm = Notification.permission;
-      }
+      perm = await requestNotificationPermissionDirect();
     }
 
     if (perm !== 'granted') {
       window.dispatchEvent(new Event(PUSH_UPDATED_EVENT));
+      const inIframe = isEmbeddedIframe();
       return {
         ok: false,
         permission: perm,
         subscribed: false,
         reason:
           perm === 'denied'
-            ? 'Izin notifikasi diblokir browser. Buka Pengaturan Situs browser Anda lalu izinkan Notifikasi.'
+            ? inIframe
+              ? 'Browser memblokir izin notifikasi di dalam tampilan preview bingkai (iframe). Buka aplikasi di tab browser penuh untuk mengizinkan notifikasi.'
+              : 'Izin notifikasi diblokir browser. Buka Pengaturan Situs di bilah alamat browser lalu ubah Notifikasi ke Izinkan.'
             : 'Izin notifikasi belum disetujui.',
       };
     }
