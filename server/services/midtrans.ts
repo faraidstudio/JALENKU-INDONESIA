@@ -1136,7 +1136,7 @@ export async function cancelOrRefundOrderViaMidtrans(params: {
         { label: 'Nominal', value: `Rp ${Number(order.total_bayar || 0).toLocaleString('id-ID')}` },
         { label: 'Status', value: 'DIBATALKAN' },
       ],
-      ctaLabel: 'Belanja Lagi di JALENKU',
+      ctaLabel: 'Belanja Lagi di Jalenku',
       ctaUrl: `${appUrl}/products`,
       uniqueKey: `ORDER_CANCEL:${orderId}:${Date.now()}`,
       forceResend: true,

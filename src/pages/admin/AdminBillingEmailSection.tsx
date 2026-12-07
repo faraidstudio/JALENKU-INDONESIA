@@ -1339,9 +1339,9 @@ export function AdminBillingEmailSection({
           </div>
           <div
             style={{ backgroundColor: emailConfig.primaryColor || '#033EDD' }}
-            className="py-5 px-6 text-center text-white"
+            className="py-7 px-6 text-center text-white"
           >
-            <div className="inline-flex items-center justify-center bg-[#033EDD] p-2 rounded-xl">
+            <div className="inline-flex items-center justify-center bg-[#033EDD] p-1.5 rounded-[14px] border border-white/15 shadow-md">
               <img
                 src={resolveDisplayImageUrl(
                   emailConfig.emailLogoUrl || '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png',
@@ -1349,11 +1349,11 @@ export function AdminBillingEmailSection({
                 )}
                 alt="JALENKU INDONESIA"
                 referrerPolicy="no-referrer"
-                className="w-12 h-12 object-contain rounded-lg"
+                className="w-16 h-16 object-contain rounded-[10px]"
               />
             </div>
-            <div className="text-sm font-black tracking-wide mt-2"><strong>JALENKU INDONESIA</strong></div>
-            <div className="text-xs text-blue-100 mt-0.5">Pusat Produk Digital Terpercaya</div>
+            <div className="text-[17px] font-extrabold tracking-wider mt-3.5">JALENKU INDONESIA</div>
+            <div className="text-xs text-blue-100 mt-1">Pusat Produk Digital Terpercaya</div>
           </div>
         </div>
 

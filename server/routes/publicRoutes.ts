@@ -338,11 +338,11 @@ publicRouter.post('/auth/sync', async (req, res) => {
         recipientType: 'CUSTOMER',
         emailType: 'WELCOME',
         relatedId: user.user_id,
-        subject: 'Selamat Datang di Jalenku Indonesia!',
+        subject: 'Selamat Datang di Jalenku Indonesia',
         title: 'Akun Anda Berhasil Terdaftar',
         recipientName: user.nama,
         bodyLines: [
-          'Terima kasih telah bergabung di JALENKU INDONESIA — Pusat Pembelian Produk Digital Murah, Mudah, Cepat, dan Terpercaya.',
+          'Terima kasih telah bergabung di Jalenku Indonesia, pusat pembelian produk digital yang mudah, cepat, dan terpercaya.',
         ],
         uniqueKey: `WELCOME:${user.user_id}`,
       });

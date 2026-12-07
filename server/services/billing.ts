@@ -37,12 +37,12 @@ export function resolveBillingEmailCta(
   const slugOrId = matchedProd?.slug || bill.product_slug || bill.product_id || '';
   if (slugOrId) {
     return {
-      ctaLabel: 'PERPANJANG SEKARANG',
+      ctaLabel: 'Perpanjang Sekarang',
       ctaUrl: `${cleanBase}/products/${encodeURIComponent(slugOrId)}`,
     };
   }
   return {
-    ctaLabel: 'BAYAR SEKARANG',
+    ctaLabel: 'Bayar Sekarang',
     ctaUrl: `${cleanBase}/dashboard?tab=billing&pay=${encodeURIComponent(bill.billing_id)}`,
   };
 }
@@ -321,17 +321,17 @@ export async function runBillingReminderScheduler(forceIgnoreTimeWindow = false)
       const isOverdue = rule.offsetDays > 0;
       const emailType = isOverdue ? 'BILLING_OVERDUE' : 'BILLING_REMINDER';
       const statusLabel = isOverdue
-        ? `TERLAMBAT (${rule.label})`
+        ? `Tagihan Melewati Jatuh Tempo (${rule.label})`
         : rule.offsetDays === 0
-        ? 'JATUH TEMPO HARI INI'
-        : `PENGINGAT PERPANJANGAN (${rule.label})`;
+        ? 'Tagihan Jatuh Tempo Hari Ini'
+        : `Pengingat Perpanjangan (${rule.label})`;
 
       const res = await dispatchEmail({
         recipient: bill.email,
         recipientType: 'CUSTOMER',
         emailType,
         relatedId: bill.billing_id,
-        subject: `Jalenku Indonesia — ${statusLabel}: ${bill.nama_tagihan} (${bill.billing_id})`,
+        subject: `Jalenku Indonesia - ${statusLabel}: ${bill.nama_tagihan} (${bill.billing_id})`,
         title: isOverdue
           ? 'Pemberitahuan Tagihan Melewati Jatuh Tempo'
           : 'Pengingat Perpanjangan Langganan Anda',
@@ -341,7 +341,7 @@ export async function runBillingReminderScheduler(forceIgnoreTimeWindow = false)
             ? `Layanan langganan ${bill.nama_tagihan} telah melewati jatuh tempo (${dueDisplay}). Segera perpanjang agar layanan tetap aktif.`
             : `Langganan Anda untuk ${bill.nama_tagihan} dijadwalkan jatuh tempo pada ${dueDisplay} (${rule.label}).`,
           bill.product_name || bill.product_id
-            ? `Klik tombol PERPANJANG SEKARANG di bawah untuk langsung menuju produk ${bill.product_name || bill.nama_tagihan}.`
+            ? `Klik tombol Perpanjang Sekarang di bawah untuk langsung menuju produk ${bill.product_name || bill.nama_tagihan}.`
             : 'Silakan selesaikan pembayaran tepat waktu.',
         ],
         details: [

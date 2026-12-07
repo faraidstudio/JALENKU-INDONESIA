@@ -2769,7 +2769,9 @@ adminRouter.post('/admin/integrations/test-email', async (req: AuthedRequest, re
   const explicitTarget = sanitizeText(req.body?.recipient, 120);
   const fallbackTarget =
     recipientType === 'ADMIN'
-      ? diagnostics.resolvedAdminEmail || req.userRecord!.email
+      ? !diagnostics.isPlaceholderAdminEmail && diagnostics.resolvedAdminEmail
+        ? diagnostics.resolvedAdminEmail
+        : req.userRecord!.email
       : req.userRecord!.email;
   const target = explicitTarget || fallbackTarget;
   const result = await dispatchEmail({

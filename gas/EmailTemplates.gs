@@ -34,7 +34,10 @@ function formatEmailSubjectGas(rawSubject) {
 
   clean = clean
     .replace(/ADMIN JALENKU(?:\s+INDONESIA)?/gi, 'Admin ' + BOLD_BRAND_SUBJECT_GAS)
-    .replace(/JALENKU INDONESIA/gi, BOLD_BRAND_SUBJECT_GAS);
+    .replace(/JALENKU INDONESIA/gi, BOLD_BRAND_SUBJECT_GAS)
+    .replace(/\bTERLAMBAT\b/g, 'Melewati Jatuh Tempo')
+    .replace(/!+$/g, '')
+    .replace(/^\s+|\s+$/g, '');
 
   return clean || BOLD_BRAND_SUBJECT_GAS;
 }
@@ -103,8 +106,8 @@ function buildJalenkuEmailHtml(params, cfg, overrideAppUrl) {
   var color = (cfg && cfg.primaryColor) || '#033EDD';
   var resolvedLogoUrl = resolveGasLogoUrl(cfg && cfg.emailLogoUrl, overrideAppUrl);
   var logoHtml =
-    '<div style="display:inline-block;background:#033EDD;padding:6px;border-radius:14px;margin:0 auto;">' +
-    '<img data-jalenku-logo="1" src="' + escapeHtmlGas(resolvedLogoUrl) + '" alt="Jalenku Indonesia" width="72" height="72" style="display:block;width:72px;height:72px;margin:0 auto;border:0;outline:none;border-radius:10px;" />' +
+    '<div style="display:inline-block;background:#033EDD;padding:6px;border-radius:14px;border:1px solid rgba(255,255,255,0.16);box-shadow:0 4px 12px rgba(0,0,0,0.14);margin:0 auto;">' +
+    '<img data-jalenku-logo="1" src="' + escapeHtmlGas(resolvedLogoUrl) + '" alt="Jalenku Indonesia" width="64" height="64" style="display:block;width:64px;height:64px;margin:0 auto;border:0;outline:none;border-radius:10px;" />' +
     '</div>';
 
   var footer = (cfg && cfg.footerText) || 'JALENKU INDONESIA — Pusat Pembelian Produk Digital Murah, Mudah, Cepat, dan Terpercaya.';
@@ -132,19 +135,19 @@ function buildJalenkuEmailHtml(params, cfg, overrideAppUrl) {
 
   return '<!doctype html><html><body style="margin:0;padding:24px;background:#F1F5F9;font-family:\'Plus Jakarta Sans\',Arial,sans-serif;color:#0F172A;">' +
     '<div style="max-width:600px;margin:0 auto;background:#FFFFFF;border-radius:12px;overflow:hidden;border:1px solid #E2E8F0;">' +
-    '<div style="background:' + color + ';padding:24px 28px;text-align:center;color:#FFFFFF;">' + logoHtml +
-    '<div style="font-size:16px;font-weight:900;letter-spacing:0.03em;color:#FFFFFF;margin-top:8px;"><strong style="font-weight:900;">JALENKU INDONESIA</strong></div>' +
-    '<div style="font-size:12px;color:#DBEAFE;margin-top:3px;">Pusat Produk Digital Terpercaya</div></div>' +
-    '<div style="padding:28px;">' +
-    '<h2 style="margin:0 0 12px;font-size:20px;color:#0F172A;">' + highlightBrandHtmlGas(escapeHtmlGas(params.title), '#0F172A') + '</h2>' +
+    '<div style="background:' + color + ';padding:28px 24px;text-align:center;color:#FFFFFF;">' + logoHtml +
+    '<div style="font-size:17px;font-weight:800;letter-spacing:0.04em;color:#FFFFFF;margin-top:14px;">JALENKU INDONESIA</div>' +
+    '<div style="font-size:12px;color:#DBEAFE;margin-top:4px;">Pusat Produk Digital Terpercaya</div></div>' +
+    '<div style="padding:28px 24px;">' +
+    '<h2 style="margin:0 0 12px;font-size:20px;font-weight:700;color:#0F172A;">' + highlightBrandHtmlGas(escapeHtmlGas(params.title), '#0F172A') + '</h2>' +
     '<p style="margin:0 0 16px;font-size:14px;color:#334155;">Halo ' + escapeHtmlGas(params.recipientName || 'Pelanggan') + ',</p>' +
     bodyParagraphs +
     noteBox +
     (detailsRows ? '<table style="width:100%;border-collapse:collapse;margin:18px 0;">' + detailsRows + '</table>' : '') +
     cta +
     '</div>' +
-    '<div style="background:#F8FAFC;padding:18px 28px;border-top:1px solid #E2E8F0;font-size:12px;color:#64748B;">' +
-    highlightBrandHtmlGas(escapeHtmlGas(footer), '#334155') + '</div></div></body></html>';
+    '<div style="background:#F8FAFC;padding:18px 24px;border-top:1px solid #E2E8F0;font-size:12px;line-height:1.5;color:#64748B;">' +
+    escapeHtmlGas(footer) + '</div></div></body></html>';
 }
 
 function buildBillingEmailHtml(params, cfg) {
@@ -194,10 +197,10 @@ function resolveEmailContentByType(payload, cfg) {
   var d = payload.templateData || {};
   var map = {
     WELCOME: {
-      subject: 'Selamat Datang di ' + BOLD_BRAND_SUBJECT_GAS + '!',
+      subject: 'Selamat Datang di ' + BOLD_BRAND_SUBJECT_GAS,
       title: 'Akun Anda Berhasil Terdaftar',
       bodyLines: [
-        'Terima kasih telah bergabung di JALENKU INDONESIA — Pusat Pembelian Produk Digital Murah, Mudah, Cepat, dan Terpercaya.',
+        'Terima kasih telah bergabung di Jalenku Indonesia, pusat pembelian produk digital yang mudah, cepat, dan terpercaya.',
         'Anda kini dapat berbelanja produk digital, mengumpulkan poin loyalitas, dan memantau riwayat transaksi secara langsung.'
       ],
       ctaLabel: 'Mulai Belanja Sekarang',
@@ -307,17 +310,17 @@ function resolveEmailContentByType(payload, cfg) {
       ctaUrl: appUrl + '/dashboard?tab=billing&pay=' + encodeURIComponent(relatedId)
     },
     BILLING_REMINDER: {
-      subject: BOLD_BRAND_SUBJECT_GAS + ' — Pengingat Tagihan Jatuh Tempo — ' + relatedId,
+      subject: BOLD_BRAND_SUBJECT_GAS + ' - Pengingat Tagihan Jatuh Tempo - ' + relatedId,
       title: 'Pengingat Jatuh Tempo Tagihan',
       bodyLines: ['Tagihan ' + relatedId + ' akan segera jatuh tempo. Mohon selesaikan pembayaran tepat waktu.'],
-      ctaLabel: 'BAYAR SEKARANG',
+      ctaLabel: 'Bayar Sekarang',
       ctaUrl: appUrl + '/dashboard?tab=billing&pay=' + encodeURIComponent(relatedId)
     },
     BILLING_OVERDUE: {
-      subject: BOLD_BRAND_SUBJECT_GAS + ' — Pemberitahuan Keterlambatan Tagihan — ' + relatedId,
+      subject: BOLD_BRAND_SUBJECT_GAS + ' - Pemberitahuan Keterlambatan Tagihan - ' + relatedId,
       title: 'Tagihan Melewati Tanggal Jatuh Tempo',
       bodyLines: ['Tagihan ' + relatedId + ' telah melewati batas waktu jatuh tempo. Mohon segera lakukan pembayaran.'],
-      ctaLabel: 'BAYAR SEKARANG',
+      ctaLabel: 'Bayar Sekarang',
       ctaUrl: appUrl + '/dashboard?tab=billing&pay=' + encodeURIComponent(relatedId)
     },
     BILLING_UPCOMING: {

@@ -88,11 +88,12 @@ function enqueueFailedEmail(entry, htmlBody, overrideSpreadsheetId) {
 function syncAppUrlPropertyIfNeeded(payloadAppUrl) {
   var clean = String(payloadAppUrl || '').trim().replace(/\/+$/, '');
   if (!clean || isLocalhostGasUrl(clean)) return;
+  if (/^https:\/\/ais-dev-/i.test(clean)) return;
   if (!/^https:\/\//i.test(clean)) return;
   try {
     var props = PropertiesService.getScriptProperties();
     var existing = String(props.getProperty('APP_URL') || '').trim();
-    if (!existing || isLocalhostGasUrl(existing) || existing !== clean) {
+    if (!existing || isLocalhostGasUrl(existing) || /^https:\/\/ais-dev-/i.test(existing) || existing !== clean) {
       props.setProperty('APP_URL', clean);
     }
   } catch (e) {}
@@ -268,7 +269,7 @@ function sanitizeReplyToGas(raw) {
   var clean = String(raw || '').trim();
   if (!clean || clean.indexOf('@') === -1) return '';
   var lower = clean.toLowerCase();
-  if (lower === 'support@jalenku.id' || lower === 'admin@jalenku.id') return '';
+  if (/@jalenku\.id$/i.test(lower)) return '';
   return clean;
 }
 
@@ -344,22 +345,25 @@ function sendTransactionalEmail(payload) {
   var settingsAdmin = getSettingsAdminEmailGas(ssId);
   var PLACEHOLDER = 'admin@jalenku.id';
   var resolvedAdmin = '';
-  if (cfgAdmin && cfgAdmin.indexOf('@') !== -1 && cfgAdmin.toLowerCase() !== PLACEHOLDER) {
+  if (cfgAdmin && cfgAdmin.indexOf('@') !== -1 && !/@jalenku\.id$/i.test(cfgAdmin) && cfgAdmin.toLowerCase() !== PLACEHOLDER) {
     resolvedAdmin = cfgAdmin;
-  } else if (settingsAdmin && settingsAdmin.indexOf('@') !== -1 && settingsAdmin.toLowerCase() !== PLACEHOLDER) {
+  } else if (settingsAdmin && settingsAdmin.indexOf('@') !== -1 && !/@jalenku\.id$/i.test(settingsAdmin) && settingsAdmin.toLowerCase() !== PLACEHOLDER) {
     resolvedAdmin = settingsAdmin;
-  } else if (cfgAdmin && cfgAdmin.indexOf('@') !== -1) {
-    resolvedAdmin = cfgAdmin;
-  } else if (settingsAdmin && settingsAdmin.indexOf('@') !== -1) {
-    resolvedAdmin = settingsAdmin;
+  } else {
+    try {
+      var ownerEmail = String(Session.getEffectiveUser().getEmail() || '').trim();
+      if (ownerEmail && ownerEmail.indexOf('@') !== -1) {
+        resolvedAdmin = ownerEmail;
+      }
+    } catch (ownerErr) {}
   }
 
   var recipient = String(payload.recipient || '').trim();
   if (recipientType === 'ADMIN') {
     recipient = resolvedAdmin || recipient;
   }
-  if (!recipient || recipient.indexOf('@') === -1) {
-    return { ok: false, error: 'Alamat email penerima tidak valid.' };
+  if (!recipient || recipient.indexOf('@') === -1 || /@jalenku\.id$/i.test(recipient)) {
+    return { ok: false, error: 'Alamat email penerima belum diisi atau masih memakai alamat placeholder @jalenku.id.' };
   }
 
   if (!forceResend) {
@@ -396,7 +400,9 @@ function sendTransactionalEmail(payload) {
   var plainBody = buildPlainTextEmailBody(payload, htmlBody);
 
   var rawSenderName = String(payload.senderName || cfg.senderName || 'Jalenku Indonesia').trim();
-  var cleanSenderName = rawSenderName === 'JALENKU INDONESIA' ? 'Jalenku Indonesia' : rawSenderName;
+  var cleanSenderName = (!rawSenderName || /^JALENKU(?:\s+INDONESIA)?$/i.test(rawSenderName) || rawSenderName === rawSenderName.toUpperCase())
+    ? 'Jalenku Indonesia'
+    : rawSenderName;
 
   try {
     var mailOptions = {

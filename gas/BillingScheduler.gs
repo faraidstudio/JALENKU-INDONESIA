@@ -56,12 +56,12 @@ function resolveBillingCtaGas(bill, scriptCfg, prodMap) {
   var slugOrId = (prod && prod.slug) || bill.product_slug || bill.product_id || '';
   if (slugOrId) {
     return {
-      ctaLabel: 'PERPANJANG SEKARANG',
+      ctaLabel: 'Perpanjang Sekarang',
       ctaUrl: baseUrl + '/products/' + encodeURIComponent(slugOrId)
     };
   }
   return {
-    ctaLabel: 'BAYAR SEKARANG',
+    ctaLabel: 'Bayar Sekarang',
     ctaUrl: baseUrl + '/dashboard?tab=billing&pay=' + encodeURIComponent(bill.billing_id)
   };
 }
@@ -137,7 +137,7 @@ function sendBillingReminder(bill, rule, cfg, todayWib, overrideSpreadsheetId, p
     bodyLines: [
       'Langganan Anda untuk ' + bill.nama_tagihan + ' akan jatuh tempo pada ' + dueDisplay + '.',
       bill.product_name || bill.product_id
-        ? 'Klik tombol PERPANJANG SEKARANG di bawah untuk langsung menuju halaman produk ' + (bill.product_name || bill.nama_tagihan) + '.'
+        ? 'Klik tombol Perpanjang Sekarang di bawah untuk langsung menuju halaman produk ' + (bill.product_name || bill.nama_tagihan) + '.'
         : 'Silakan selesaikan pembayaran tepat waktu agar layanan Anda tetap aktif.'
     ],
     details: [
@@ -180,7 +180,7 @@ function sendOverdueReminder(bill, rule, cfg, todayWib, overrideSpreadsheetId, p
     bodyLines: [
       'Tagihan langganan Anda untuk ' + bill.nama_tagihan + ' telah melewati jatuh tempo (' + dueDisplay + ').',
       bill.product_name || bill.product_id
-        ? 'Klik tombol PERPANJANG SEKARANG di bawah untuk langsung memperpanjang produk Anda.'
+        ? 'Klik tombol Perpanjang Sekarang di bawah untuk langsung memperpanjang produk Anda.'
         : 'Mohon segera melakukan pembayaran.'
     ],
     details: [
@@ -188,7 +188,7 @@ function sendOverdueReminder(bill, rule, cfg, todayWib, overrideSpreadsheetId, p
       { label: 'Produk / Layanan', value: bill.product_name || bill.nama_tagihan },
       { label: 'Nominal', value: formatRupiahGas(bill.jumlah_tagihan) },
       { label: 'Jatuh Tempo', value: dueDisplay },
-      { label: 'Status', value: 'TERLAMBAT' }
+      { label: 'Status', value: 'Melewati Jatuh Tempo' }
     ],
     ctaLabel: cta.ctaLabel,
     ctaUrl: cta.ctaUrl
@@ -201,7 +201,7 @@ function sendOverdueReminder(bill, rule, cfg, todayWib, overrideSpreadsheetId, p
     emailType: 'BILLING_OVERDUE',
     relatedId: bill.billing_id,
     recipientName: bill.nama_pelanggan,
-    subject: 'Jalenku Indonesia — Tagihan TERLAMBAT (' + rule.label + '): ' + bill.billing_id,
+    subject: 'Jalenku Indonesia - Tagihan Melewati Jatuh Tempo (' + rule.label + '): ' + bill.billing_id,
     htmlBody: html,
     scheduledDate: todayWib,
     uniqueKey: uniqueKey,

@@ -301,7 +301,15 @@ function sanitizeReplyToAddress(raw?: string): string {
   const clean = String(raw || '').trim();
   if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return '';
   const lower = clean.toLowerCase();
-  if (lower === 'support@jalenku.id' || lower === 'admin@jalenku.id') return '';
+  if (/@jalenku\.id$/i.test(lower)) return '';
+  return clean;
+}
+
+function normalizeSenderName(raw?: string): string {
+  const clean = String(raw || '').trim();
+  if (!clean || /^JALENKU(?:\s+INDONESIA)?$/i.test(clean) || clean === clean.toUpperCase()) {
+    return 'Jalenku Indonesia';
+  }
   return clean;
 }
 
@@ -319,7 +327,10 @@ export function formatEmailSubject(rawSubject: string): string {
 
   clean = clean
     .replace(/ADMIN JALENKU(?:\s+INDONESIA)?/gi, `Admin ${BOLD_BRAND_SUBJECT}`)
-    .replace(/JALENKU INDONESIA/gi, BOLD_BRAND_SUBJECT);
+    .replace(/JALENKU INDONESIA/gi, BOLD_BRAND_SUBJECT)
+    .replace(/\bTERLAMBAT\b/g, 'Melewati Jatuh Tempo')
+    .replace(/!+$/g, '')
+    .trim();
 
   return clean || BOLD_BRAND_SUBJECT;
 }
@@ -356,28 +367,28 @@ export function renderEmailHtml(params: {
 
   const resolvedLogoUrl = resolveEmailLogoUrl(params.logoUrl);
   const logoHtml =
-    `<div style="display:inline-block;background:#033EDD;padding:6px;border-radius:14px;margin:0 auto;">` +
-    `<img data-jalenku-logo="1" src="${escapeHtml(resolvedLogoUrl)}" alt="Jalenku Indonesia" width="72" height="72" style="display:block;width:72px;height:72px;margin:0 auto;border:0;outline:none;border-radius:10px;" />` +
+    `<div style="display:inline-block;background:#033EDD;padding:6px;border-radius:14px;border:1px solid rgba(255,255,255,0.16);box-shadow:0 4px 12px rgba(0,0,0,0.14);margin:0 auto;">` +
+    `<img data-jalenku-logo="1" src="${escapeHtml(resolvedLogoUrl)}" alt="Jalenku Indonesia" width="64" height="64" style="display:block;width:64px;height:64px;margin:0 auto;border:0;outline:none;border-radius:10px;" />` +
     `</div>`;
 
   return `<!doctype html>
 <html>
 <body style="margin:0;padding:24px;background:#F1F5F9;font-family:'Plus Jakarta Sans',Arial,sans-serif;color:#0F172A;">
   <div style="max-width:600px;margin:0 auto;background:#FFFFFF;border-radius:12px;overflow:hidden;border:1px solid #E2E8F0;">
-    <div style="background:${color};padding:24px 28px;text-align:center;color:#FFFFFF;">
+    <div style="background:${color};padding:28px 24px;text-align:center;color:#FFFFFF;">
       ${logoHtml}
-      <div style="font-size:16px;font-weight:900;letter-spacing:0.03em;color:#FFFFFF;margin-top:8px;"><strong style="font-weight:900;">JALENKU INDONESIA</strong></div>
-      <div style="font-size:12px;color:#DBEAFE;margin-top:3px;">Pusat Produk Digital Terpercaya</div>
+      <div style="font-size:17px;font-weight:800;letter-spacing:0.04em;color:#FFFFFF;margin-top:14px;">JALENKU INDONESIA</div>
+      <div style="font-size:12px;color:#DBEAFE;margin-top:4px;">Pusat Produk Digital Terpercaya</div>
     </div>
-    <div style="padding:28px;">
-      <h2 style="margin:0 0 12px;font-size:20px;color:#0F172A;">${highlightBrandHtml(escapeHtml(params.title))}</h2>
+    <div style="padding:28px 24px;">
+      <h2 style="margin:0 0 12px;font-size:20px;font-weight:700;color:#0F172A;">${highlightBrandHtml(escapeHtml(params.title))}</h2>
       <p style="margin:0 0 16px;font-size:14px;color:#334155;">Halo ${escapeHtml(params.recipientName)},</p>
       ${params.bodyLines.map((l) => `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#334155;">${highlightBrandHtml(escapeHtml(l), '#0F172A')}</p>`).join('')}
       ${rowsHtml ? `<table style="width:100%;border-collapse:collapse;margin:18px 0;">${rowsHtml}</table>` : ''}
       ${ctaHtml}
     </div>
-    <div style="background:#F8FAFC;padding:18px 28px;border-top:1px solid #E2E8F0;font-size:12px;color:#64748B;">
-      ${highlightBrandHtml(escapeHtml(params.footerText || 'JALENKU INDONESIA — Pusat Pembelian Produk Digital Murah, Mudah, Cepat, dan Terpercaya.'), '#334155')}
+    <div style="background:#F8FAFC;padding:18px 24px;border-top:1px solid #E2E8F0;font-size:12px;line-height:1.5;color:#64748B;">
+      ${escapeHtml(params.footerText || 'JALENKU INDONESIA — Pusat Pembelian Produk Digital Murah, Mudah, Cepat, dan Terpercaya.')}
     </div>
   </div>
 </body>
@@ -526,16 +537,16 @@ export async function dispatchEmail(params: {
 
   if (params.recipientType === 'ADMIN') {
     targetRecipient = resolvedAdminEmail || targetRecipient;
-    if (!isValidEmailAddress(targetRecipient)) {
+    if (!isValidEmailAddress(targetRecipient) || /@jalenku\.id$/i.test(targetRecipient)) {
       return {
         ok: false,
         status: 'FAILED',
         emailId: '',
-        error: 'Alamat email admin tidak valid atau belum dikonfigurasi.',
+        error: 'Alamat email admin belum diisi atau masih memakai alamat placeholder admin@jalenku.id.',
       };
     }
   } else {
-    if (!isValidEmailAddress(targetRecipient)) {
+    if (!isValidEmailAddress(targetRecipient) || /@jalenku\.id$/i.test(targetRecipient)) {
       return {
         ok: false,
         status: 'FAILED',
@@ -650,10 +661,7 @@ export async function dispatchEmail(params: {
         logoBase64: logoPayload.logoBase64,
         logoMimeType: logoPayload.logoMimeType,
         replyTo: sanitizeReplyToAddress(config.replyToEmail),
-        senderName:
-          config.senderName && config.senderName.trim() !== 'JALENKU INDONESIA'
-            ? config.senderName.trim()
-            : 'Jalenku Indonesia',
+        senderName: normalizeSenderName(config.senderName),
         uniqueKey: params.uniqueKey,
         scheduledDate,
         forceResend: Boolean(params.forceResend),
@@ -776,10 +784,7 @@ export async function retryEmailQueueItem(queueId: string): Promise<{ ok: boolea
         logoBase64: logoPayload.logoBase64,
         logoMimeType: logoPayload.logoMimeType,
         replyTo: sanitizeReplyToAddress(config.replyToEmail),
-        senderName:
-          config.senderName && config.senderName.trim() !== 'JALENKU INDONESIA'
-            ? config.senderName.trim()
-            : 'Jalenku Indonesia',
+        senderName: normalizeSenderName(config.senderName),
         uniqueKey: `${item.unique_key}:retry:${item.attempt_count + 1}`,
         forceResend: true,
         recordLogInGas: false,
