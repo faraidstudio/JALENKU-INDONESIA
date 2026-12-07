@@ -15,6 +15,7 @@ import {
   saveGasCredentialsToWorkspace,
 } from './workspaceContext.js';
 import { callGasWebApp } from './gasBridge.js';
+import { isDriveConfigured, listDriveFiles, uploadFile } from './googleDrive.js';
 import {
   DEFAULT_EMAIL_LOGO_BASE64,
   DEFAULT_EMAIL_LOGO_MIME,
@@ -287,6 +288,118 @@ function resolveEmailLogoUrl(rawUrl?: string): string {
   return resolveEmailLogoPayload(rawUrl).resolvedUrl;
 }
 
+const BACKEND_EMAIL_LOGO_VERSION = 'fa183cd9-v3';
+const BACKEND_EMAIL_LOGO_FILENAME = 'jalenku-chat-bubble-logo-fa183cd9.png';
+let cachedBackendDriveLogoUrl = '';
+
+function isPublicHttpsImageUrl(rawUrl?: string): boolean {
+  const u = String(rawUrl || '').trim();
+  if (!/^https:\/\//i.test(u)) return false;
+  if (/^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(u)) return false;
+  if (/^https:\/\/ais-dev-/i.test(u)) return false;
+  return true;
+}
+
+async function ensureBackendPublicEmailLogoUrl(
+  effectiveLogoSetting: string,
+  settings: Record<string, string>
+): Promise<string> {
+  const trimmed = String(effectiveLogoSetting || '').trim();
+  const driveId = extractDriveFileId(trimmed);
+  if (driveId && !driveId.startsWith('DRV-')) {
+    return `https://lh3.googleusercontent.com/d/${encodeURIComponent(driveId)}=s256`;
+  }
+
+  if (!isDefaultLogoSetting(trimmed) && isPublicHttpsImageUrl(trimmed)) {
+    return trimmed;
+  }
+
+  if (cachedBackendDriveLogoUrl && isPublicHttpsImageUrl(cachedBackendDriveLogoUrl)) {
+    return cachedBackendDriveLogoUrl;
+  }
+
+  const savedVersion = String(settings.email_drive_logo_version || '').trim();
+  const savedUrl = String(settings.email_drive_logo_url || '').trim();
+  if (savedVersion === BACKEND_EMAIL_LOGO_VERSION && isPublicHttpsImageUrl(savedUrl)) {
+    cachedBackendDriveLogoUrl = savedUrl;
+    return savedUrl;
+  }
+
+  if (!isDriveConfigured()) {
+    return '';
+  }
+
+  try {
+    const existingFiles = await listDriveFiles().catch(() => []);
+    const existing = existingFiles.find(
+      (f) => f.name === BACKEND_EMAIL_LOGO_FILENAME && f.id && !f.id.startsWith('DRV-')
+    );
+    let realDriveId = existing?.id || '';
+
+    if (!realDriveId) {
+      const uploaded = await uploadFile({
+        buffer: Buffer.from(DEFAULT_EMAIL_LOGO_BASE64, 'base64'),
+        fileName: BACKEND_EMAIL_LOGO_FILENAME,
+        mimeType: DEFAULT_EMAIL_LOGO_MIME,
+        folderName: 'Email Assets',
+      });
+      if (uploaded.id && !uploaded.id.startsWith('DRV-')) {
+        realDriveId = uploaded.id;
+      }
+    }
+
+    if (realDriveId) {
+      const cdnUrl = `https://lh3.googleusercontent.com/d/${encodeURIComponent(realDriveId)}=s256`;
+      cachedBackendDriveLogoUrl = cdnUrl;
+      await Promise.all([
+        upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+          setting_key: 'email_drive_logo_url',
+          setting_value: cdnUrl,
+          deskripsi: 'URL CDN Publik Google Drive untuk Logo Email Jalenku',
+        }).catch(() => undefined),
+        upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+          setting_key: 'email_drive_logo_version',
+          setting_value: BACKEND_EMAIL_LOGO_VERSION,
+          deskripsi: 'Versi cache logo email Google Drive',
+        }).catch(() => undefined),
+      ]);
+      return cdnUrl;
+    }
+  } catch {
+    // Fall back to pure HTML code logo when Drive is temporarily unreachable
+  }
+
+  return '';
+}
+
+export function buildJalenkuHtmlCodeLogo(): string {
+  return (
+    '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 auto;background:#033EDD;border-radius:10px;width:68px;height:64px;">' +
+    '<tr><td align="center" valign="middle" style="padding:5px;">' +
+    '<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="58"><tr>' +
+    '<td width="30" valign="middle" style="padding-right:4px;">' +
+    '<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="right" style="margin-bottom:2px;"><tr>' +
+    '<td style="width:18px;border:2px solid #FF8A00;border-radius:3px;padding:2px 3px;">' +
+    '<div style="width:12px;height:2px;background:#FF8A00;margin-bottom:2px;"></div>' +
+    '<div style="width:8px;height:2px;background:#FF8A00;"></div>' +
+    '</td></tr></table>' +
+    '<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="30"><tr>' +
+    '<td width="13" valign="top" style="padding-right:2px;">' +
+    '<div style="width:11px;height:10px;border:2px solid #FF8A00;border-radius:3px;text-align:center;line-height:10px;font-size:8px;font-weight:bold;color:#FF8A00;">&#9829;&#xFE0E;</div>' +
+    '</td>' +
+    '<td width="15" valign="bottom">' +
+    '<div style="width:12px;height:11px;border:2px solid #FF8A00;border-radius:3px;padding:2px 0;text-align:center;">' +
+    '<div style="width:5px;height:5px;border:2px solid #FF8A00;border-radius:50%;margin:0 auto;"></div>' +
+    '</div></td>' +
+    '</tr></table></td>' +
+    '<td width="24" align="left" valign="middle" style="font-family:\'Plus Jakarta Sans\',Arial,sans-serif;font-weight:900;font-size:10px;line-height:11px;letter-spacing:0.3px;">' +
+    '<div style="color:#FFFFFF;">JA</div>' +
+    '<div style="color:#FF8A00;">LEN</div>' +
+    '<div style="color:#FFFFFF;">KU</div>' +
+    '</td></tr></table></td></tr></table>'
+  );
+}
+
 export const BOLD_BRAND_SUBJECT = 'Jalenku Indonesia';
 
 function normalizeMathUnicodeToAscii(str: string): string {
@@ -366,9 +479,12 @@ export function renderEmailHtml(params: {
     : '';
 
   const resolvedLogoUrl = resolveEmailLogoUrl(params.logoUrl);
+  const logoInnerHtml = isPublicHttpsImageUrl(resolvedLogoUrl)
+    ? `<img data-jalenku-logo="1" src="${escapeHtml(resolvedLogoUrl)}" alt="Jalenku Indonesia" width="64" height="64" style="display:block;width:64px;height:64px;margin:0 auto;border:0;outline:none;border-radius:10px;" />`
+    : buildJalenkuHtmlCodeLogo();
   const logoHtml =
     `<div style="display:inline-block;background:#033EDD;padding:6px;border-radius:14px;border:1px solid rgba(255,255,255,0.16);box-shadow:0 4px 12px rgba(0,0,0,0.14);margin:0 auto;">` +
-    `<img data-jalenku-logo="1" src="${escapeHtml(resolvedLogoUrl)}" alt="Jalenku Indonesia" width="64" height="64" style="display:block;width:64px;height:64px;margin:0 auto;border:0;outline:none;border-radius:10px;" />` +
+    logoInnerHtml +
     `</div>`;
 
   return `<!doctype html>
@@ -570,7 +686,9 @@ export async function dispatchEmail(params: {
     !isDefaultLogoSetting(config.emailLogoUrl) && config.emailLogoUrl
       ? config.emailLogoUrl
       : (settings.logo_url || config.emailLogoUrl);
-  const logoPayload = resolveEmailLogoPayload(effectiveEmailLogoSetting);
+  const publicDriveLogoUrl = await ensureBackendPublicEmailLogoUrl(effectiveEmailLogoSetting, settings);
+  const resolvedEmailLogoSetting = publicDriveLogoUrl || effectiveEmailLogoSetting;
+  const logoPayload = resolveEmailLogoPayload(resolvedEmailLogoSetting);
   const customTpl =
     params.recipientType === 'ADMIN'
       ? config.customTemplates?.[`ADMIN_${params.emailType}`]
@@ -580,7 +698,7 @@ export async function dispatchEmail(params: {
     ? customTpl.bodyHtml
         .replace(/\{\{nama\}\}/g, escapeHtml(params.recipientName))
         .replace(/\{\{related_id\}\}/g, escapeHtml(params.relatedId))
-        .replace(/\{\{logo_url\}\}/g, escapeHtml(logoPayload.resolvedUrl))
+        .replace(/\{\{logo_url\}\}/g, escapeHtml(publicDriveLogoUrl || logoPayload.resolvedUrl))
     : renderEmailHtml({
         title: params.title,
         recipientName: params.recipientName,
@@ -590,7 +708,7 @@ export async function dispatchEmail(params: {
         ctaUrl: params.ctaUrl,
         primaryColor: config.primaryColor,
         footerText: config.footerText,
-        logoUrl: effectiveEmailLogoSetting,
+        logoUrl: publicDriveLogoUrl || effectiveEmailLogoSetting,
       });
 
   const emailId = generateId('EML');
@@ -657,7 +775,7 @@ export async function dispatchEmail(params: {
         ctaLabel: params.ctaLabel,
         ctaUrl: params.ctaUrl,
         htmlBody,
-        emailLogoUrl: effectiveEmailLogoSetting || logoPayload.resolvedUrl,
+        emailLogoUrl: publicDriveLogoUrl || effectiveEmailLogoSetting || logoPayload.resolvedUrl,
         logoBase64: logoPayload.logoBase64,
         logoMimeType: logoPayload.logoMimeType,
         replyTo: sanitizeReplyToAddress(config.replyToEmail),
@@ -766,7 +884,13 @@ export async function retryEmailQueueItem(queueId: string): Promise<{ ok: boolea
     };
   }
 
-  const logoPayload = resolveEmailLogoPayload(config.emailLogoUrl);
+  const settings = await getSettingsMap().catch(() => ({} as Record<string, string>));
+  const effectiveLogo =
+    !isDefaultLogoSetting(config.emailLogoUrl) && config.emailLogoUrl
+      ? config.emailLogoUrl
+      : (settings.logo_url || config.emailLogoUrl);
+  const publicDriveLogoUrl = await ensureBackendPublicEmailLogoUrl(effectiveLogo, settings);
+  const logoPayload = resolveEmailLogoPayload(publicDriveLogoUrl || effectiveLogo);
   const retryNow = nowWibIso();
   try {
     const gasRes = await callGasWebApp<{ ok?: boolean; skipped?: boolean; reason?: string; error?: string }>(
@@ -780,7 +904,7 @@ export async function retryEmailQueueItem(queueId: string): Promise<{ ok: boolea
         relatedId: item.related_id,
         subject: formatEmailSubject(item.subject),
         htmlBody,
-        emailLogoUrl: config.emailLogoUrl || logoPayload.resolvedUrl,
+        emailLogoUrl: publicDriveLogoUrl || effectiveLogo || logoPayload.resolvedUrl,
         logoBase64: logoPayload.logoBase64,
         logoMimeType: logoPayload.logoMimeType,
         replyTo: sanitizeReplyToAddress(config.replyToEmail),
