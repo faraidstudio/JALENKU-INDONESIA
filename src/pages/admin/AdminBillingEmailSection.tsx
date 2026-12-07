@@ -1319,7 +1319,7 @@ export function AdminBillingEmailSection({
               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
             />
             <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              Logo bawaan aplikasi otomatis disisipkan langsung ke email (CID inline) oleh GAS agar selalu tampil di Gmail/Outlook.
+              Logo otomatis diunggah ke folder publik Google Drive (Email Assets) agar tampil langsung di bagian atas pesan email tanpa menjadi file lampiran.
             </p>
           </div>
           <div>

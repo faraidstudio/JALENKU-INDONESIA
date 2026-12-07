@@ -276,16 +276,33 @@ function resolveEmailLogoUrl(rawUrl?: string): string {
   return resolveEmailLogoPayload(rawUrl).resolvedUrl;
 }
 
-export const BOLD_BRAND_SUBJECT = '𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔';
+export const BOLD_BRAND_SUBJECT = 'Jalenku Indonesia';
+
+function normalizeMathUnicodeToAscii(str: string): string {
+  return String(str || '').replace(/[\u{1D5D4}-\u{1D5ED}]/gu, (ch) => {
+    const code = ch.codePointAt(0);
+    if (!code) return ch;
+    return String.fromCharCode(65 + (code - 0x1d5d4));
+  });
+}
+
+function sanitizeReplyToAddress(raw?: string): string {
+  const clean = String(raw || '').trim();
+  if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return '';
+  const lower = clean.toLowerCase();
+  if (lower === 'support@jalenku.id' || lower === 'admin@jalenku.id') return '';
+  return clean;
+}
 
 export function formatEmailSubject(rawSubject: string): string {
-  let clean = String(rawSubject || '').trim();
+  let clean = normalizeMathUnicodeToAscii(String(rawSubject || '')).trim();
   clean = clean
-    .replace(/^\s*\[JALENKU INDONESIA\]\s*/i, `${BOLD_BRAND_SUBJECT} — `)
-    .replace(/^\s*\[ADMIN JALENKU\]\s*/i, `Admin ${BOLD_BRAND_SUBJECT} — `)
-    .replace(/^\s*\[KONFIRMASI ADMIN\]\s*/i, `Konfirmasi Admin ${BOLD_BRAND_SUBJECT} — `)
+    .replace(/^\s*\[JALENKU INDONESIA\]\s*/i, `${BOLD_BRAND_SUBJECT} - `)
+    .replace(/^\s*\[ADMIN JALENKU\]\s*/i, `Admin ${BOLD_BRAND_SUBJECT} - `)
+    .replace(/^\s*\[KONFIRMASI ADMIN\]\s*/i, `Konfirmasi Admin ${BOLD_BRAND_SUBJECT} - `)
     .replace(/^\s*\[TEST\]\s*/i, '')
     .replace(/[\[\]]/g, '')
+    .replace(/\s*—\s*/g, ' - ')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -329,7 +346,7 @@ export function renderEmailHtml(params: {
   const resolvedLogoUrl = resolveEmailLogoUrl(params.logoUrl);
   const logoHtml =
     `<div style="display:inline-block;background:#033EDD;padding:8px;border-radius:12px;margin:0 auto;">` +
-    `<img data-jalenku-logo="1" src="${escapeHtml(resolvedLogoUrl)}" alt="JK" width="56" height="56" style="display:block;width:56px;height:56px;margin:0 auto;border:0;outline:none;border-radius:8px;" />` +
+    `<img data-jalenku-logo="1" src="${escapeHtml(resolvedLogoUrl)}" alt="Jalenku Indonesia" width="56" height="56" style="display:block;width:56px;height:56px;margin:0 auto;border:0;outline:none;border-radius:8px;" />` +
     `</div>`;
 
   return `<!doctype html>
@@ -617,8 +634,11 @@ export async function dispatchEmail(params: {
         emailLogoUrl: config.emailLogoUrl || logoPayload.resolvedUrl,
         logoBase64: logoPayload.logoBase64,
         logoMimeType: logoPayload.logoMimeType,
-        replyTo: config.replyToEmail,
-        senderName: config.senderName,
+        replyTo: sanitizeReplyToAddress(config.replyToEmail),
+        senderName:
+          config.senderName && config.senderName.trim() !== 'JALENKU INDONESIA'
+            ? config.senderName.trim()
+            : 'Jalenku Indonesia',
         uniqueKey: params.uniqueKey,
         scheduledDate,
         forceResend: Boolean(params.forceResend),
@@ -740,8 +760,11 @@ export async function retryEmailQueueItem(queueId: string): Promise<{ ok: boolea
         emailLogoUrl: config.emailLogoUrl || logoPayload.resolvedUrl,
         logoBase64: logoPayload.logoBase64,
         logoMimeType: logoPayload.logoMimeType,
-        replyTo: config.replyToEmail,
-        senderName: config.senderName,
+        replyTo: sanitizeReplyToAddress(config.replyToEmail),
+        senderName:
+          config.senderName && config.senderName.trim() !== 'JALENKU INDONESIA'
+            ? config.senderName.trim()
+            : 'Jalenku Indonesia',
         uniqueKey: `${item.unique_key}:retry:${item.attempt_count + 1}`,
         forceResend: true,
         recordLogInGas: false,

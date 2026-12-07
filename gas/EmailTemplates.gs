@@ -11,16 +11,24 @@ function escapeHtmlGas(str) {
     .replace(/"/g, '&quot;');
 }
 
-var BOLD_BRAND_SUBJECT_GAS = '𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔';
+var BOLD_BRAND_SUBJECT_GAS = 'Jalenku Indonesia';
+
+function normalizeMathUnicodeToAsciiGas(str) {
+  return String(str || '').replace(/[\uD835][\uDDD4-\uDDED]/g, function (pair) {
+    var low = pair.charCodeAt(1);
+    return String.fromCharCode(65 + (low - 0xDDD4));
+  });
+}
 
 function formatEmailSubjectGas(rawSubject) {
-  var clean = String(rawSubject || '').replace(/^\s+|\s+$/g, '');
+  var clean = normalizeMathUnicodeToAsciiGas(String(rawSubject || '')).replace(/^\s+|\s+$/g, '');
   clean = clean
-    .replace(/^\s*\[JALENKU INDONESIA\]\s*/i, BOLD_BRAND_SUBJECT_GAS + ' — ')
-    .replace(/^\s*\[ADMIN JALENKU\]\s*/i, 'Admin ' + BOLD_BRAND_SUBJECT_GAS + ' — ')
-    .replace(/^\s*\[KONFIRMASI ADMIN\]\s*/i, 'Konfirmasi Admin ' + BOLD_BRAND_SUBJECT_GAS + ' — ')
+    .replace(/^\s*\[JALENKU INDONESIA\]\s*/i, BOLD_BRAND_SUBJECT_GAS + ' - ')
+    .replace(/^\s*\[ADMIN JALENKU\]\s*/i, 'Admin ' + BOLD_BRAND_SUBJECT_GAS + ' - ')
+    .replace(/^\s*\[KONFIRMASI ADMIN\]\s*/i, 'Konfirmasi Admin ' + BOLD_BRAND_SUBJECT_GAS + ' - ')
     .replace(/^\s*\[TEST\]\s*/i, '')
     .replace(/[\[\]]/g, '')
+    .replace(/\s*—\s*/g, ' - ')
     .replace(/\s+/g, ' ')
     .replace(/^\s+|\s+$/g, '');
 
@@ -85,7 +93,7 @@ function buildJalenkuEmailHtml(params, cfg, overrideAppUrl) {
   var resolvedLogoUrl = resolveGasLogoUrl(cfg && cfg.emailLogoUrl, overrideAppUrl);
   var logoHtml =
     '<div style="display:inline-block;background:#033EDD;padding:8px;border-radius:12px;margin:0 auto;">' +
-    '<img data-jalenku-logo="1" src="' + escapeHtmlGas(resolvedLogoUrl) + '" alt="JK" width="56" height="56" style="display:block;width:56px;height:56px;margin:0 auto;border:0;outline:none;border-radius:8px;" />' +
+    '<img data-jalenku-logo="1" src="' + escapeHtmlGas(resolvedLogoUrl) + '" alt="Jalenku Indonesia" width="56" height="56" style="display:block;width:56px;height:56px;margin:0 auto;border:0;outline:none;border-radius:8px;" />' +
     '</div>';
 
   var footer = (cfg && cfg.footerText) || 'JALENKU INDONESIA — Pusat Pembelian Produk Digital Murah, Mudah, Cepat, dan Terpercaya.';
@@ -323,10 +331,10 @@ function resolveEmailContentByType(payload, cfg) {
       ctaUrl: appUrl + '/dashboard'
     },
     TEST_EMAIL: {
-      subject: 'Uji Koneksi Email GAS ' + BOLD_BRAND_SUBJECT_GAS,
-      title: 'Pengujian Sistem Email GAS Berhasil',
+      subject: BOLD_BRAND_SUBJECT_GAS + ' - Konfirmasi Pengaturan Email Akun',
+      title: 'Pengiriman Email Otomatis Sudah Aktif',
       bodyLines: [
-        'Email uji ini membuktikan koneksi Web App Google Apps Script ke sistem JALENKU INDONESIA berjalan normal dengan zona waktu Asia/Jakarta (WIB).'
+        'Pengaturan pengiriman email otomatis untuk toko Jalenku Indonesia telah aktif dan berjalan normal dengan zona waktu Asia/Jakarta (WIB).'
       ]
     }
   };

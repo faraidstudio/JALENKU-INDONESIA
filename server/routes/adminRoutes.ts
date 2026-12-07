@@ -707,8 +707,8 @@ adminRouter.post('/admin/orders/:id/fulfill', async (req: AuthedRequest, res) =>
         relatedId: order.order_id,
         subject:
           nextStatus === 'SELESAI'
-            ? `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pesanan ${order.order_id} Dikonfirmasi & Selesai`
-            : `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pesanan ${order.order_id} Sedang Diproses`,
+            ? `Jalenku Indonesia — Pesanan ${order.order_id} Dikonfirmasi & Selesai`
+            : `Jalenku Indonesia — Pesanan ${order.order_id} Sedang Diproses`,
         title:
           nextStatus === 'SELESAI'
             ? 'Pesanan Digital Anda Telah Dikonfirmasi'
@@ -879,7 +879,7 @@ adminRouter.post('/admin/customers/:id/notify', async (req: AuthedRequest, res) 
       recipientType: 'CUSTOMER',
       emailType: 'ADMIN_MESSAGE',
       relatedId: user.user_id,
-      subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — ${judul}`,
+      subject: `Jalenku Indonesia — ${judul}`,
       title: judul,
       recipientName: user.nama,
       bodyLines: [pesan],
@@ -1102,7 +1102,7 @@ adminRouter.post('/admin/billing/:id/remind', async (req: AuthedRequest, res) =>
     recipientType: 'CUSTOMER',
     emailType: 'BILLING_REMINDER',
     relatedId: bill.billing_id,
-    subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pengingat Perpanjangan ${bill.billing_id} — ${bill.nama_tagihan}`,
+    subject: `Jalenku Indonesia — Pengingat Perpanjangan ${bill.billing_id} — ${bill.nama_tagihan}`,
     title: 'Pengingat Perpanjangan Langganan',
     recipientName: bill.nama_pelanggan,
     bodyLines: [
@@ -2779,17 +2779,17 @@ adminRouter.post('/admin/integrations/test-email', async (req: AuthedRequest, re
     relatedId: 'TEST-SYSTEM',
     subject:
       recipientType === 'ADMIN'
-        ? 'Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Uji Notifikasi Email Admin'
-        : 'Uji Koneksi Email GAS 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔',
+        ? 'Admin Jalenku Indonesia - Notifikasi Email Admin Aktif'
+        : 'Jalenku Indonesia - Konfirmasi Pengaturan Email Akun',
     title:
       recipientType === 'ADMIN'
-        ? 'Pengujian Notifikasi Email Admin Berhasil'
-        : 'Pengujian Sistem Email Otomatis Berhasil',
-    recipientName: recipientType === 'ADMIN' ? 'Admin JALENKU' : req.userRecord!.nama,
+        ? 'Notifikasi Email Admin Sudah Aktif'
+        : 'Pengiriman Email Otomatis Sudah Aktif',
+    recipientName: recipientType === 'ADMIN' ? 'Admin Jalenku' : req.userRecord!.nama,
     bodyLines: [
       recipientType === 'ADMIN'
-        ? `Email uji ini memastikan notifikasi Admin aktif dan dikirim ke kotak masuk ${target}.`
-        : 'Email ini dikirim melalui pengujian sistem integrasi JALENKU INDONESIA (Backend -> GAS Web App -> MailApp).',
+        ? `Pengaturan notifikasi Admin Jalenku Indonesia telah aktif dan terhubung ke kotak masuk ${target}.`
+        : 'Pengaturan pengiriman email otomatis untuk akun Anda di Jalenku Indonesia telah aktif dan berjalan normal.',
     ],
     uniqueKey: `TEST_EMAIL:${recipientType}:${Date.now()}`,
     forceResend: true,

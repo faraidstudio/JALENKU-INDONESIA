@@ -134,7 +134,7 @@ export async function createBillingRecord(params: {
         recipientType: 'CUSTOMER',
         emailType: 'BILLING_NEW',
         relatedId: bill.billing_id,
-        subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Tagihan Perpanjangan ${bill.billing_id} — ${bill.nama_tagihan}`,
+        subject: `Jalenku Indonesia — Tagihan Perpanjangan ${bill.billing_id} — ${bill.nama_tagihan}`,
         title: 'Tagihan Perpanjangan Langganan Anda Telah Terbit',
         recipientName: bill.nama_pelanggan,
         bodyLines: [
@@ -163,7 +163,7 @@ export async function createBillingRecord(params: {
         recipientType: 'ADMIN',
         emailType: 'BILLING_NEW',
         relatedId: bill.billing_id,
-        subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Jadwal Tagihan ${bill.billing_id}`,
+        subject: `Admin Jalenku Indonesia — Jadwal Tagihan ${bill.billing_id}`,
         title: 'Notifikasi Jadwal Tagihan Baru',
         recipientName: 'Admin JALENKU',
         bodyLines: [`Tagihan dijadwalkan untuk ${bill.nama_pelanggan} (${bill.email}) dengan pengingat ${offsetDays === 0 ? 'Hari H' : `H-${offsetDays}`}.`],
@@ -331,7 +331,7 @@ export async function runBillingReminderScheduler(forceIgnoreTimeWindow = false)
         recipientType: 'CUSTOMER',
         emailType,
         relatedId: bill.billing_id,
-        subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — ${statusLabel}: ${bill.nama_tagihan} (${bill.billing_id})`,
+        subject: `Jalenku Indonesia — ${statusLabel}: ${bill.nama_tagihan} (${bill.billing_id})`,
         title: isOverdue
           ? 'Pemberitahuan Tagihan Melewati Jatuh Tempo'
           : 'Pengingat Perpanjangan Langganan Anda',
@@ -396,7 +396,7 @@ export async function runBillingReminderScheduler(forceIgnoreTimeWindow = false)
             recipientType: 'ADMIN',
             emailType: isOverdue ? 'BILLING_OVERDUE' : 'BILLING_UPCOMING',
             relatedId: bill.billing_id,
-            subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — ${statusLabel}: ${bill.nama_pelanggan}`,
+            subject: `Admin Jalenku Indonesia — ${statusLabel}: ${bill.nama_pelanggan}`,
             title: `Notifikasi Admin — ${statusLabel}`,
             recipientName: 'Admin JALENKU',
             bodyLines: [`Pelanggan ${bill.nama_pelanggan} (${bill.email}) memiliki tagihan ${bill.billing_id}.`],

@@ -425,7 +425,7 @@ customerRouter.post('/customer/vouchers/redeem', async (req: AuthedRequest, res)
         recipientType: 'CUSTOMER',
         emailType: 'VOUCHER_REDEEMED',
         relatedId: personalCode,
-        subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Penukaran Poin Berhasil — Kode ${personalCode}`,
+        subject: `Jalenku Indonesia - Penukaran Poin Berhasil - Kode ${personalCode}`,
         title: 'Voucher Anda Siap Digunakan',
         recipientName: user.nama,
         bodyLines: [

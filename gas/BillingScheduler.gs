@@ -158,7 +158,7 @@ function sendBillingReminder(bill, rule, cfg, todayWib, overrideSpreadsheetId, p
     emailType: 'BILLING_REMINDER',
     relatedId: bill.billing_id,
     recipientName: bill.nama_pelanggan,
-    subject: '𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pengingat Perpanjangan (' + rule.label + '): ' + bill.nama_tagihan,
+    subject: 'Jalenku Indonesia — Pengingat Perpanjangan (' + rule.label + '): ' + bill.nama_tagihan,
     htmlBody: html,
     scheduledDate: todayWib,
     uniqueKey: uniqueKey,
@@ -201,7 +201,7 @@ function sendOverdueReminder(bill, rule, cfg, todayWib, overrideSpreadsheetId, p
     emailType: 'BILLING_OVERDUE',
     relatedId: bill.billing_id,
     recipientName: bill.nama_pelanggan,
-    subject: '𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Tagihan TERLAMBAT (' + rule.label + '): ' + bill.billing_id,
+    subject: 'Jalenku Indonesia — Tagihan TERLAMBAT (' + rule.label + '): ' + bill.billing_id,
     htmlBody: html,
     scheduledDate: todayWib,
     uniqueKey: uniqueKey,
@@ -228,8 +228,8 @@ function sendAdminBillingEventNotification(bill, rule, cfg, isOverdue, todayWib,
     emailType: isOverdue ? 'BILLING_OVERDUE' : 'BILLING_UPCOMING',
     relatedId: bill.billing_id,
     subject: isOverdue
-      ? 'Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Tagihan Terlambat (' + rule.label + '): ' + bill.billing_id
-      : 'Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pengingat Tagihan (' + rule.label + '): ' + bill.billing_id,
+      ? 'Admin Jalenku Indonesia — Tagihan Terlambat (' + rule.label + '): ' + bill.billing_id
+      : 'Admin Jalenku Indonesia — Pengingat Tagihan (' + rule.label + '): ' + bill.billing_id,
     title: isOverdue ? 'Tagihan Pelanggan Melewati Jatuh Tempo' : 'Tagihan Pelanggan Mendekati Jatuh Tempo',
     recipientName: 'Admin JALENKU',
     bodyLines: [

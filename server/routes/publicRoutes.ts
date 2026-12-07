@@ -338,7 +338,7 @@ publicRouter.post('/auth/sync', async (req, res) => {
         recipientType: 'CUSTOMER',
         emailType: 'WELCOME',
         relatedId: user.user_id,
-        subject: 'Selamat Datang di 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔!',
+        subject: 'Selamat Datang di Jalenku Indonesia!',
         title: 'Akun Anda Berhasil Terdaftar',
         recipientName: user.nama,
         bodyLines: [
@@ -351,7 +351,7 @@ publicRouter.post('/auth/sync', async (req, res) => {
         recipientType: 'ADMIN',
         emailType: 'NEW_CUSTOMER',
         relatedId: user.user_id,
-        subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pelanggan Baru: ${user.nama}`,
+        subject: `Admin Jalenku Indonesia — Pelanggan Baru: ${user.nama}`,
         title: 'Registrasi Pelanggan Baru',
         recipientName: 'Admin JALENKU',
         bodyLines: [`Pelanggan baru mendaftar: ${user.nama} (${user.email}).`],

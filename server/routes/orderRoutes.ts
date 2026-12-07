@@ -338,7 +338,7 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
         recipientType: 'CUSTOMER',
         emailType: 'ORDER_CREATED',
         relatedId: orderId,
-        subject: `𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Konfirmasi Pesanan ${orderId}`,
+        subject: `Jalenku Indonesia — Konfirmasi Pesanan ${orderId}`,
         title: 'Pesanan Anda Telah Dibuat',
         recipientName: namaPelanggan,
         bodyLines: [
@@ -363,7 +363,7 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
         recipientType: 'ADMIN',
         emailType: 'NEW_ORDER',
         relatedId: orderId,
-        subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pesanan Baru ${orderId}`,
+        subject: `Admin Jalenku Indonesia — Pesanan Baru ${orderId}`,
         title: 'Pesanan Baru Masuk',
         recipientName: 'Admin JALENKU',
         bodyLines: [`Pelanggan ${namaPelanggan} (${email}) membuat pesanan ${orderId} senilai Rp ${totalBayar.toLocaleString('id-ID')}.`],

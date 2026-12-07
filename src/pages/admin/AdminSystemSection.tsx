@@ -2313,6 +2313,9 @@ export function AdminSystemSection({
               Uji Email Admin
             </button>
           </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Jika pengujian mengirim ke alamat Gmail yang sama dengan pemilik GAS dan sempat masuk folder Spam, klik <strong>Bukan spam</strong> sekali di Gmail agar pengirim dipercaya.
+          </p>
         </div>
 
         {/* Sinkronisasi Antar Perangkat (Multi-Device) */}

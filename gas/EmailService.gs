@@ -98,96 +98,178 @@ function syncAppUrlPropertyIfNeeded(payloadAppUrl) {
   } catch (e) {}
 }
 
-function cacheDefaultEmailLogoBase64(b64, mimeType) {
-  if (!b64 || b64.length > 8500) return;
-  try {
-    var props = PropertiesService.getScriptProperties();
-    props.setProperty('CACHED_EMAIL_LOGO_B64', String(b64));
-    props.setProperty('CACHED_EMAIL_LOGO_MIME', String(mimeType || 'image/png'));
-  } catch (e) {}
+function isPublicLogoUrlGas(url) {
+  var u = String(url || '').trim();
+  if (!/^https:\/\//i.test(u)) return false;
+  if (isLocalhostGasUrl(u)) return false;
+  if (/^https:\/\/ais-dev-/i.test(u)) return false;
+  return true;
 }
 
-function resolveEmailLogoBlob(payload, cfg, fallbackLogoUrl) {
-  // 1. Prioritas utama: Base64 langsung dari backend (anti error localhost/CORS/Vercel)
-  if (payload && payload.logoBase64) {
-    try {
+function isUrlFetchableImageGas(url) {
+  if (!isPublicLogoUrlGas(url)) return false;
+  try {
+    var resp = UrlFetchApp.fetch(url, {
+      muteHttpExceptions: true,
+      followRedirects: false
+    });
+    if (resp.getResponseCode() !== 200) return false;
+    var headers = resp.getHeaders() || {};
+    var ctype = String(headers['Content-Type'] || headers['content-type'] || '').toLowerCase();
+    return ctype.indexOf('image/') === 0;
+  } catch (e) {
+    return false;
+  }
+}
+
+function ensurePublicDriveLogoUrlGas(payload) {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var cachedUrl = String(props.getProperty('DRIVE_EMAIL_LOGO_URL') || '').trim();
+    if (cachedUrl && /^https:\/\/lh3\.googleusercontent\.com\/d\//i.test(cachedUrl)) {
+      return cachedUrl;
+    }
+
+    var rootFolder = getRootDriveFolder();
+    var foldersMap = typeof ensureDriveSubfoldersMap === 'function'
+      ? ensureDriveSubfoldersMap(rootFolder, true)
+      : {};
+    var targetFolder = foldersMap['Email Assets'] || rootFolder;
+
+    var logoFile = null;
+    var existing = targetFolder.getFilesByName('jalenku-email-logo.png');
+    while (existing.hasNext()) {
+      var candidate = existing.next();
+      if (!candidate.isTrashed()) {
+        logoFile = candidate;
+        break;
+      }
+    }
+
+    if (!logoFile && payload && payload.logoBase64) {
       var mime = String(payload.logoMimeType || 'image/png');
       var bytes = Utilities.base64Decode(String(payload.logoBase64));
-      cacheDefaultEmailLogoBase64(payload.logoBase64, mime);
-      var blob1 = Utilities.newBlob(bytes, mime, 'jalenkuLogo');
-      blob1.setName('jalenkuLogo');
-      return blob1;
-    } catch (e) {}
-  }
+      var blob = Utilities.newBlob(bytes, mime, 'jalenku-email-logo.png');
+      logoFile = targetFolder.createFile(blob);
+    }
 
-  // 2. Google Drive file ID -> baca langsung lewat DriveApp (anti blokir proxy Gmail)
-  var rawLogoSetting = (payload && payload.emailLogoUrl) || (cfg && cfg.emailLogoUrl) || '';
+    if (!logoFile) return '';
+
+    try {
+      logoFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    } catch (shareErr) {}
+
+    var cdnUrl = 'https://lh3.googleusercontent.com/d/' + encodeURIComponent(logoFile.getId()) + '=s256';
+    if (isUrlFetchableImageGas(cdnUrl)) {
+      try {
+        props.setProperty('DRIVE_EMAIL_LOGO_URL', cdnUrl);
+      } catch (propErr) {}
+      return cdnUrl;
+    }
+  } catch (e) {}
+  return '';
+}
+
+function resolvePublicEmailLogoUrl(payload, cfg, fallbackLogoUrl) {
+  var rawLogoSetting = String((payload && payload.emailLogoUrl) || (cfg && cfg.emailLogoUrl) || '').trim();
   var driveId = extractDriveFileIdGas(rawLogoSetting);
   if (driveId) {
     try {
-      var fileBlob = DriveApp.getFileById(driveId).getBlob();
-      fileBlob.setName('jalenkuLogo');
-      return fileBlob;
+      DriveApp.getFileById(driveId).setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
     } catch (e) {}
+    return 'https://lh3.googleusercontent.com/d/' + encodeURIComponent(driveId) + '=s256';
   }
 
-  // 3. Ambil gambar dari URL publik HTTPS (non-localhost)
-  if (fallbackLogoUrl && /^https?:\/\//i.test(fallbackLogoUrl) && !isLocalhostGasUrl(fallbackLogoUrl)) {
-    try {
-      var resp = UrlFetchApp.fetch(fallbackLogoUrl, {
-        muteHttpExceptions: true,
-        followRedirects: true
-      });
-      if (resp.getResponseCode() === 200) {
-        var fetchedBlob = resp.getBlob();
-        var ctype = String(fetchedBlob.getContentType() || '').toLowerCase();
-        if (ctype.indexOf('image/') === 0) {
-          fetchedBlob.setName('jalenkuLogo');
-          return fetchedBlob;
-        }
-      }
-    } catch (e) {}
+  var isDefaultPath = !rawLogoSetting ||
+    rawLogoSetting === '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png' ||
+    rawLogoSetting === '/assets/jalenku-email-logo.png' ||
+    rawLogoSetting.charAt(0) === '/';
+
+  if (!isDefaultPath && isPublicLogoUrlGas(rawLogoSetting)) {
+    return rawLogoSetting;
   }
 
-  // 4. Fallback dari cache ScriptProperties (dipakai saat Scheduler 15 menit jalan otomatis)
-  try {
-    var props = PropertiesService.getScriptProperties();
-    var cachedB64 = String(props.getProperty('CACHED_EMAIL_LOGO_B64') || '');
-    var cachedMime = String(props.getProperty('CACHED_EMAIL_LOGO_MIME') || 'image/png');
-    if (cachedB64) {
-      var cachedBytes = Utilities.base64Decode(cachedB64);
-      var blobCached = Utilities.newBlob(cachedBytes, cachedMime, 'jalenkuLogo');
-      blobCached.setName('jalenkuLogo');
-      return blobCached;
-    }
-  } catch (e) {}
+  var driveCdnUrl = ensurePublicDriveLogoUrlGas(payload);
+  if (driveCdnUrl) {
+    return driveCdnUrl;
+  }
 
-  return null;
+  if (isUrlFetchableImageGas(fallbackLogoUrl)) {
+    return fallbackLogoUrl;
+  }
+
+  return '';
 }
 
-function applyEmailLogoToHtml(htmlBody, hasInlineBlob, fallbackLogoUrl) {
+function applyEmailLogoToHtml(htmlBody, publicLogoUrl) {
   var html = String(htmlBody || '');
-  var targetSrc = hasInlineBlob ? 'cid:jalenkuLogo' : escapeHtmlGas(fallbackLogoUrl);
+  var cleanUrl = String(publicLogoUrl || '').trim();
 
-  html = html.replace(/\{\{logo_url\}\}/g, targetSrc);
-
-  // Perbaiki tag img yang memakai data-jalenku-logo="1" (baik src sebelum maupun sesudah atribut)
-  html = html.replace(/(<img\b[^>]*data-jalenku-logo="1"[^>]*\bsrc=")[^"]*(")/gi, '$1' + targetSrc + '$2');
-  html = html.replace(/(<img\b[^>]*\bsrc=")[^"]*("[^>]*data-jalenku-logo="1")/gi, '$1' + targetSrc + '$2');
-
-  // Perbaiki tag img header lama, path relatif /assets/..., localhost, atau URL Drive
-  if (hasInlineBlob) {
-    html = html.replace(/(<img\b[^>]*\balt="(?:JALENKU INDONESIA|JK)"[^>]*\bsrc=")[^"]*(")/gi, '$1cid:jalenkuLogo$2');
-    html = html.replace(/(<img\b[^>]*\bsrc=")[^"]*("[^>]*\balt="(?:JALENKU INDONESIA|JK)")/gi, '$1cid:jalenkuLogo$2');
-    html = html.replace(/(<img\b[^>]*\bsrc=")(?:[^"]*(?:Jalenku_Chat_Bubble_Logo|jalenku-email-logo)[^"]*)(")/gi, '$1cid:jalenkuLogo$2');
-    html = html.replace(/(<img\b[^>]*\bsrc=")\/assets\/[^"]*(")/gi, '$1cid:jalenkuLogo$2');
-    html = html.replace(/(<img\b[^>]*\bsrc=")https?:\/\/(?:drive\.google\.com|lh3\.googleusercontent\.com)[^"]*(")/gi, '$1cid:jalenkuLogo$2');
-  } else {
-    html = html.replace(/(<img\b[^>]*\bsrc=")\/assets\/[^"]*(")/gi, '$1' + escapeHtmlGas(fallbackLogoUrl) + '$2');
-    html = html.replace(/(<img\b[^>]*\bsrc=")https?:\/\/(?:localhost|127\.0\.0\.1)[^"]*(")/gi, '$1' + escapeHtmlGas(fallbackLogoUrl) + '$2');
+  if (cleanUrl) {
+    var escUrl = escapeHtmlGas(cleanUrl);
+    html = html.replace(/\{\{logo_url\}\}/g, escUrl);
+    html = html.replace(/(<img\b[^>]*data-jalenku-logo="1"[^>]*\bsrc=")[^"]*(")/gi, '$1' + escUrl + '$2');
+    html = html.replace(/(<img\b[^>]*\bsrc=")[^"]*("[^>]*data-jalenku-logo="1")/gi, '$1' + escUrl + '$2');
+    html = html.replace(/(<img\b[^>]*\balt="(?:JALENKU INDONESIA|Jalenku Indonesia|JK)"[^>]*\bsrc=")[^"]*(")/gi, '$1' + escUrl + '$2');
+    html = html.replace(/(<img\b[^>]*\bsrc=")[^"]*("[^>]*\balt="(?:JALENKU INDONESIA|Jalenku Indonesia|JK)")/gi, '$1' + escUrl + '$2');
+    html = html.replace(/(<img\b[^>]*\bsrc=")cid:jalenkuLogo(")/gi, '$1' + escUrl + '$2');
+    html = html.replace(/(<img\b[^>]*\bsrc=")\/assets\/[^"]*(")/gi, '$1' + escUrl + '$2');
+    html = html.replace(/(<img\b[^>]*\bsrc=")https?:\/\/(?:localhost|127\.0\.0\.1)[^"]*(")/gi, '$1' + escUrl + '$2');
+    return html;
   }
 
+  // Fallback elegan berbasis HTML bila logo belum punya URL publik (tanpa file lampiran)
+  var badgeHtml = '<span style="display:inline-block;width:56px;height:56px;line-height:56px;text-align:center;background:#FFFFFF;color:#033EDD;font-size:22px;font-weight:900;border-radius:10px;font-family:Arial,sans-serif;">JK</span>';
+  html = html.replace(/<img\b[^>]*data-jalenku-logo="1"[^>]*>/gi, badgeHtml);
+  html = html.replace(/<img\b[^>]*\bsrc="cid:jalenkuLogo"[^>]*>/gi, badgeHtml);
+  html = html.replace(/<img\b[^>]*\bsrc="\/assets\/[^"]*"[^>]*>/gi, badgeHtml);
   return html;
+}
+
+function sanitizeReplyToGas(raw) {
+  var clean = String(raw || '').trim();
+  if (!clean || clean.indexOf('@') === -1) return '';
+  var lower = clean.toLowerCase();
+  if (lower === 'support@jalenku.id' || lower === 'admin@jalenku.id') return '';
+  return clean;
+}
+
+function buildPlainTextEmailBody(payload, htmlBody) {
+  var lines = [];
+  if (payload && payload.title) lines.push(String(payload.title));
+  if (payload && payload.recipientName) lines.push('Halo ' + String(payload.recipientName) + ',');
+  if (payload && Array.isArray(payload.bodyLines) && payload.bodyLines.length > 0) {
+    for (var i = 0; i < payload.bodyLines.length; i++) {
+      lines.push(String(payload.bodyLines[i]));
+    }
+  }
+  if (payload && Array.isArray(payload.details) && payload.details.length > 0) {
+    lines.push('');
+    for (var j = 0; j < payload.details.length; j++) {
+      var d = payload.details[j];
+      if (d && d.label) lines.push(String(d.label) + ': ' + String(d.value || ''));
+    }
+  }
+  if (payload && payload.ctaUrl) {
+    lines.push('');
+    lines.push((payload.ctaLabel ? String(payload.ctaLabel) + ': ' : '') + String(payload.ctaUrl));
+  }
+  if (lines.length >= 2) {
+    return lines.join('\n\n') + '\n\n--\nJalenku Indonesia';
+  }
+  var stripped = String(htmlBody || '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<\/(p|div|tr|h1|h2|h3|li)>/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return stripped || 'Jalenku Indonesia';
 }
 
 function getSettingsAdminEmailGas(overrideSpreadsheetId) {
@@ -271,35 +353,27 @@ function sendTransactionalEmail(payload) {
     : resolved.subject;
   var rawLogoSetting = (payload && payload.emailLogoUrl) || (cfg && cfg.emailLogoUrl) || '';
   var fallbackLogoUrl = resolveGasLogoUrl(rawLogoSetting, payload && payload.appUrl);
-  var logoBlob = resolveEmailLogoBlob(payload, cfg, fallbackLogoUrl);
-  var htmlBody = applyEmailLogoToHtml(resolved.htmlBody, Boolean(logoBlob), fallbackLogoUrl);
+  var publicLogoUrl = resolvePublicEmailLogoUrl(payload, cfg, fallbackLogoUrl);
+  var htmlBody = applyEmailLogoToHtml(resolved.htmlBody, publicLogoUrl);
+  var plainBody = buildPlainTextEmailBody(payload, htmlBody);
+
+  var rawSenderName = String(payload.senderName || cfg.senderName || 'Jalenku Indonesia').trim();
+  var cleanSenderName = rawSenderName === 'JALENKU INDONESIA' ? 'Jalenku Indonesia' : rawSenderName;
 
   try {
     var mailOptions = {
       to: recipient,
       subject: subject,
+      body: plainBody,
       htmlBody: htmlBody,
-      name: payload.senderName || cfg.senderName || 'JALENKU INDONESIA'
+      name: cleanSenderName
     };
-    if (logoBlob && htmlBody.indexOf('cid:jalenkuLogo') !== -1) {
-      mailOptions.inlineImages = { jalenkuLogo: logoBlob };
-    }
-    var replyTo = payload.replyTo || cfg.replyToEmail || '';
-    if (replyTo && replyTo.indexOf('@') !== -1) {
+    var replyTo = sanitizeReplyToGas(payload.replyTo || cfg.replyToEmail || '');
+    if (replyTo) {
       mailOptions.replyTo = replyTo;
     }
 
-    try {
-      MailApp.sendEmail(mailOptions);
-    } catch (inlineErr) {
-      if (mailOptions.inlineImages) {
-        delete mailOptions.inlineImages;
-        mailOptions.htmlBody = applyEmailLogoToHtml(resolved.htmlBody, false, fallbackLogoUrl);
-        MailApp.sendEmail(mailOptions);
-      } else {
-        throw inlineErr;
-      }
-    }
+    MailApp.sendEmail(mailOptions);
 
     var emailId = shouldRecordLog
       ? recordEmailLog({
