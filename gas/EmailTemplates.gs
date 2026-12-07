@@ -68,13 +68,24 @@ function resolveGasLogoUrl(rawUrl, overrideAppUrl) {
   var prefUrl = String(overrideAppUrl || '').trim().replace(/\/+$/, '');
   var base = (prefUrl && !isLocalhostGasUrl(prefUrl)) ? prefUrl : ((cfgUrl && !isLocalhostGasUrl(cfgUrl)) ? cfgUrl : 'https://jalenkuindonesia.vercel.app');
 
-  if (!pathOrUrl || pathOrUrl === '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png' || pathOrUrl === '/assets/jalenku-email-logo.png') {
-    return base + '/assets/jalenku-email-logo.png';
-  }
-
   var driveId = extractDriveFileIdGas(pathOrUrl);
   if (driveId) {
     return 'https://lh3.googleusercontent.com/d/' + encodeURIComponent(driveId) + '=s256';
+  }
+
+  var isDefaultPath = !pathOrUrl ||
+    pathOrUrl === '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png' ||
+    pathOrUrl === '/assets/jalenku-email-logo.png' ||
+    /\/assets\/(?:aistudio\/Jalenku_Chat_Bubble_Logo|jalenku-email-logo)/i.test(pathOrUrl);
+
+  if (isDefaultPath) {
+    try {
+      var cachedDriveLogo = String(PropertiesService.getScriptProperties().getProperty('DRIVE_EMAIL_LOGO_URL') || '').trim();
+      if (cachedDriveLogo && /^https:\/\//i.test(cachedDriveLogo)) {
+        return cachedDriveLogo;
+      }
+    } catch (e) {}
+    return base + '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png';
   }
 
   if (pathOrUrl.charAt(0) === '/') {
@@ -92,8 +103,8 @@ function buildJalenkuEmailHtml(params, cfg, overrideAppUrl) {
   var color = (cfg && cfg.primaryColor) || '#033EDD';
   var resolvedLogoUrl = resolveGasLogoUrl(cfg && cfg.emailLogoUrl, overrideAppUrl);
   var logoHtml =
-    '<div style="display:inline-block;background:#033EDD;padding:8px;border-radius:12px;margin:0 auto;">' +
-    '<img data-jalenku-logo="1" src="' + escapeHtmlGas(resolvedLogoUrl) + '" alt="Jalenku Indonesia" width="56" height="56" style="display:block;width:56px;height:56px;margin:0 auto;border:0;outline:none;border-radius:8px;" />' +
+    '<div style="display:inline-block;background:#033EDD;padding:6px;border-radius:14px;margin:0 auto;">' +
+    '<img data-jalenku-logo="1" src="' + escapeHtmlGas(resolvedLogoUrl) + '" alt="Jalenku Indonesia" width="72" height="72" style="display:block;width:72px;height:72px;margin:0 auto;border:0;outline:none;border-radius:10px;" />' +
     '</div>';
 
   var footer = (cfg && cfg.footerText) || 'JALENKU INDONESIA — Pusat Pembelian Produk Digital Murah, Mudah, Cepat, dan Terpercaya.';

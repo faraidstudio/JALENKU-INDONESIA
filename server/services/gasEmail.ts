@@ -219,6 +219,14 @@ function getMimeFromExt(filePath: string): string {
   return 'image/png';
 }
 
+function isDefaultLogoSetting(rawUrl?: string): boolean {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return true;
+  if (DEFAULT_LOGO_PATHS.has(trimmed)) return true;
+  if (/\/assets\/(?:aistudio\/Jalenku_Chat_Bubble_Logo|jalenku-email-logo)/i.test(trimmed)) return true;
+  return false;
+}
+
 function resolveEmailLogoPayload(rawUrl?: string): {
   resolvedUrl: string;
   logoBase64?: string;
@@ -226,11 +234,10 @@ function resolveEmailLogoPayload(rawUrl?: string): {
 } {
   const trimmed = (rawUrl || '').trim();
   const base = getAppBaseUrl();
-  const isDefaultLogo = !trimmed || DEFAULT_LOGO_PATHS.has(trimmed);
 
-  if (isDefaultLogo) {
+  if (isDefaultLogoSetting(trimmed)) {
     return {
-      resolvedUrl: `${base}/assets/jalenku-email-logo.png`,
+      resolvedUrl: `${base}/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png`,
       logoBase64: DEFAULT_EMAIL_LOGO_BASE64,
       logoMimeType: DEFAULT_EMAIL_LOGO_MIME,
     };
@@ -259,16 +266,20 @@ function resolveEmailLogoPayload(rawUrl?: string): {
           logoMimeType: getMimeFromExt(candidatePath),
         };
       } catch {
-        // Fall back to absolute URL
+        // Fall back to default chat bubble logo base64 below
       }
     }
     return {
-      resolvedUrl: `${base}${trimmed}`,
+      resolvedUrl: `${base}/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png`,
+      logoBase64: DEFAULT_EMAIL_LOGO_BASE64,
+      logoMimeType: DEFAULT_EMAIL_LOGO_MIME,
     };
   }
 
   return {
     resolvedUrl: trimmed,
+    logoBase64: DEFAULT_EMAIL_LOGO_BASE64,
+    logoMimeType: DEFAULT_EMAIL_LOGO_MIME,
   };
 }
 
@@ -345,8 +356,8 @@ export function renderEmailHtml(params: {
 
   const resolvedLogoUrl = resolveEmailLogoUrl(params.logoUrl);
   const logoHtml =
-    `<div style="display:inline-block;background:#033EDD;padding:8px;border-radius:12px;margin:0 auto;">` +
-    `<img data-jalenku-logo="1" src="${escapeHtml(resolvedLogoUrl)}" alt="Jalenku Indonesia" width="56" height="56" style="display:block;width:56px;height:56px;margin:0 auto;border:0;outline:none;border-radius:8px;" />` +
+    `<div style="display:inline-block;background:#033EDD;padding:6px;border-radius:14px;margin:0 auto;">` +
+    `<img data-jalenku-logo="1" src="${escapeHtml(resolvedLogoUrl)}" alt="Jalenku Indonesia" width="72" height="72" style="display:block;width:72px;height:72px;margin:0 auto;border:0;outline:none;border-radius:10px;" />` +
     `</div>`;
 
   return `<!doctype html>
@@ -544,7 +555,11 @@ export async function dispatchEmail(params: {
     }
   }
 
-  const logoPayload = resolveEmailLogoPayload(config.emailLogoUrl);
+  const effectiveEmailLogoSetting =
+    !isDefaultLogoSetting(config.emailLogoUrl) && config.emailLogoUrl
+      ? config.emailLogoUrl
+      : (settings.logo_url || config.emailLogoUrl);
+  const logoPayload = resolveEmailLogoPayload(effectiveEmailLogoSetting);
   const customTpl =
     params.recipientType === 'ADMIN'
       ? config.customTemplates?.[`ADMIN_${params.emailType}`]
@@ -564,7 +579,7 @@ export async function dispatchEmail(params: {
         ctaUrl: params.ctaUrl,
         primaryColor: config.primaryColor,
         footerText: config.footerText,
-        logoUrl: config.emailLogoUrl,
+        logoUrl: effectiveEmailLogoSetting,
       });
 
   const emailId = generateId('EML');
@@ -631,7 +646,7 @@ export async function dispatchEmail(params: {
         ctaLabel: params.ctaLabel,
         ctaUrl: params.ctaUrl,
         htmlBody,
-        emailLogoUrl: config.emailLogoUrl || logoPayload.resolvedUrl,
+        emailLogoUrl: effectiveEmailLogoSetting || logoPayload.resolvedUrl,
         logoBase64: logoPayload.logoBase64,
         logoMimeType: logoPayload.logoMimeType,
         replyTo: sanitizeReplyToAddress(config.replyToEmail),

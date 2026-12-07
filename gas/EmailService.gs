@@ -111,23 +111,39 @@ function isUrlFetchableImageGas(url) {
   try {
     var resp = UrlFetchApp.fetch(url, {
       muteHttpExceptions: true,
-      followRedirects: false
+      followRedirects: true
     });
-    if (resp.getResponseCode() !== 200) return false;
+    var code = resp.getResponseCode();
+    if (code < 200 || code >= 300) return false;
     var headers = resp.getHeaders() || {};
     var ctype = String(headers['Content-Type'] || headers['content-type'] || '').toLowerCase();
-    return ctype.indexOf('image/') === 0;
+    if (ctype.indexOf('image/') !== 0) return false;
+    var bytes = resp.getContent();
+    return Boolean(bytes && bytes.length > 100);
   } catch (e) {
     return false;
   }
 }
 
 function ensurePublicDriveLogoUrlGas(payload) {
+  var EMAIL_LOGO_VERSION = 'fa183cd9-v2';
+  var EMAIL_LOGO_FILENAME = 'jalenku-chat-bubble-logo-fa183cd9.png';
   try {
     var props = PropertiesService.getScriptProperties();
+    var cachedVersion = String(props.getProperty('DRIVE_EMAIL_LOGO_VERSION') || '').trim();
     var cachedUrl = String(props.getProperty('DRIVE_EMAIL_LOGO_URL') || '').trim();
-    if (cachedUrl && /^https:\/\/lh3\.googleusercontent\.com\/d\//i.test(cachedUrl)) {
-      return cachedUrl;
+    if (cachedVersion === EMAIL_LOGO_VERSION && cachedUrl && isPublicLogoUrlGas(cachedUrl)) {
+      var cachedDriveId = extractDriveFileIdGas(cachedUrl);
+      if (cachedDriveId) {
+        try {
+          var existingFile = DriveApp.getFileById(cachedDriveId);
+          if (existingFile && !existingFile.isTrashed()) {
+            return cachedUrl;
+          }
+        } catch (fileErr) {}
+      } else if (isUrlFetchableImageGas(cachedUrl)) {
+        return cachedUrl;
+      }
     }
 
     var rootFolder = getRootDriveFolder();
@@ -137,10 +153,10 @@ function ensurePublicDriveLogoUrlGas(payload) {
     var targetFolder = foldersMap['Email Assets'] || rootFolder;
 
     var logoFile = null;
-    var existing = targetFolder.getFilesByName('jalenku-email-logo.png');
+    var existing = targetFolder.getFilesByName(EMAIL_LOGO_FILENAME);
     while (existing.hasNext()) {
       var candidate = existing.next();
-      if (!candidate.isTrashed()) {
+      if (!candidate.isTrashed() && candidate.getSize() > 100) {
         logoFile = candidate;
         break;
       }
@@ -149,22 +165,42 @@ function ensurePublicDriveLogoUrlGas(payload) {
     if (!logoFile && payload && payload.logoBase64) {
       var mime = String(payload.logoMimeType || 'image/png');
       var bytes = Utilities.base64Decode(String(payload.logoBase64));
-      var blob = Utilities.newBlob(bytes, mime, 'jalenku-email-logo.png');
+      var blob = Utilities.newBlob(bytes, mime, EMAIL_LOGO_FILENAME);
       logoFile = targetFolder.createFile(blob);
     }
 
     if (!logoFile) return '';
 
+    var sharedOk = false;
     try {
       logoFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      sharedOk = true;
     } catch (shareErr) {}
 
-    var cdnUrl = 'https://lh3.googleusercontent.com/d/' + encodeURIComponent(logoFile.getId()) + '=s256';
-    if (isUrlFetchableImageGas(cdnUrl)) {
+    var fileId = encodeURIComponent(logoFile.getId());
+    var candidates = [
+      'https://lh3.googleusercontent.com/d/' + fileId + '=s256',
+      'https://drive.google.com/thumbnail?id=' + fileId + '&sz=w256',
+      'https://drive.google.com/uc?export=view&id=' + fileId
+    ];
+
+    for (var i = 0; i < candidates.length; i++) {
+      if (isUrlFetchableImageGas(candidates[i])) {
+        try {
+          props.setProperty('DRIVE_EMAIL_LOGO_URL', candidates[i]);
+          props.setProperty('DRIVE_EMAIL_LOGO_VERSION', EMAIL_LOGO_VERSION);
+        } catch (propErr) {}
+        return candidates[i];
+      }
+    }
+
+    if (sharedOk) {
+      var defaultCdnUrl = candidates[0];
       try {
-        props.setProperty('DRIVE_EMAIL_LOGO_URL', cdnUrl);
-      } catch (propErr) {}
-      return cdnUrl;
+        props.setProperty('DRIVE_EMAIL_LOGO_URL', defaultCdnUrl);
+        props.setProperty('DRIVE_EMAIL_LOGO_VERSION', EMAIL_LOGO_VERSION);
+      } catch (propErr2) {}
+      return defaultCdnUrl;
     }
   } catch (e) {}
   return '';
@@ -181,11 +217,12 @@ function resolvePublicEmailLogoUrl(payload, cfg, fallbackLogoUrl) {
   }
 
   var isDefaultPath = !rawLogoSetting ||
-    rawLogoSetting === '/assets/aistudio/Jalenku_Chat_Bubble_Logo_fa183cd9.png' ||
-    rawLogoSetting === '/assets/jalenku-email-logo.png' ||
-    rawLogoSetting.charAt(0) === '/';
+    rawLogoSetting.charAt(0) === '/' ||
+    isLocalhostGasUrl(rawLogoSetting) ||
+    /^https:\/\/ais-dev-/i.test(rawLogoSetting) ||
+    /\/assets\/(?:aistudio\/Jalenku_Chat_Bubble_Logo|jalenku-email-logo)/i.test(rawLogoSetting);
 
-  if (!isDefaultPath && isPublicLogoUrlGas(rawLogoSetting)) {
+  if (!isDefaultPath && isUrlFetchableImageGas(rawLogoSetting)) {
     return rawLogoSetting;
   }
 
@@ -215,11 +252,12 @@ function applyEmailLogoToHtml(htmlBody, publicLogoUrl) {
     html = html.replace(/(<img\b[^>]*\bsrc=")cid:jalenkuLogo(")/gi, '$1' + escUrl + '$2');
     html = html.replace(/(<img\b[^>]*\bsrc=")\/assets\/[^"]*(")/gi, '$1' + escUrl + '$2');
     html = html.replace(/(<img\b[^>]*\bsrc=")https?:\/\/(?:localhost|127\.0\.0\.1)[^"]*(")/gi, '$1' + escUrl + '$2');
+    html = html.replace(/(<img\b[^>]*\bsrc=")https?:\/\/ais-dev-[^"]*(")/gi, '$1' + escUrl + '$2');
     return html;
   }
 
-  // Fallback elegan berbasis HTML bila logo belum punya URL publik (tanpa file lampiran)
-  var badgeHtml = '<span style="display:inline-block;width:56px;height:56px;line-height:56px;text-align:center;background:#FFFFFF;color:#033EDD;font-size:22px;font-weight:900;border-radius:10px;font-family:Arial,sans-serif;">JK</span>';
+  // Fallback berbasis HTML bila logo belum punya URL publik (tanpa file lampiran)
+  var badgeHtml = '<span style="display:inline-block;width:64px;height:64px;line-height:64px;text-align:center;background:#FFFFFF;color:#033EDD;font-size:22px;font-weight:900;border-radius:12px;font-family:Arial,sans-serif;">JK</span>';
   html = html.replace(/<img\b[^>]*data-jalenku-logo="1"[^>]*>/gi, badgeHtml);
   html = html.replace(/<img\b[^>]*\bsrc="cid:jalenkuLogo"[^>]*>/gi, badgeHtml);
   html = html.replace(/<img\b[^>]*\bsrc="\/assets\/[^"]*"[^>]*>/gi, badgeHtml);

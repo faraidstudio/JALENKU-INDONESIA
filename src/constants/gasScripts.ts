@@ -34,7 +34,7 @@ export const GAS_SCRIPT_FILES: GasScriptFileItem[] = [
   {
     fileName: 'EmailService.gs',
     scriptName: 'EmailService',
-    description: 'Pengiriman email transaksional HTML & inline logo CID via MailApp, anti-duplikasi Email_Logs, serta antrean retry Email_Queue.',
+    description: 'Pengiriman email transaksional HTML dengan logo header publik via Google Drive, anti-duplikasi Email_Logs, serta antrean retry Email_Queue.',
     code: emailServiceGs,
   },
   {
