@@ -903,7 +903,11 @@ function uploadDriveFileBridge(payload) {
 
     var created = targetFolder.createFile(blob);
     if (isPublic) {
-      created.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      try {
+        created.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      } catch (shareErr) {
+        // File sudah tersimpan di folder target; abaikan jika kebijakan domain membatasi setSharing
+      }
     }
 
     var fileId = created.getId();

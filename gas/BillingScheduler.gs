@@ -335,7 +335,7 @@ function processScheduledReminders(overrideSpreadsheetId) {
           } catch (e) {}
         }
 
-        if (!res.skipped || res.reason === 'CUSTOMER_RECIPIENT_MATCHES_ADMIN') {
+        if (!res.skipped) {
           sendAdminBillingEventNotification(bill, rule, cfg, isOverdue, nowWib.dateStr, overrideSpreadsheetId);
         }
       }

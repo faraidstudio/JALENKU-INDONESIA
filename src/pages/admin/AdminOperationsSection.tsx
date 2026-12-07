@@ -116,7 +116,10 @@ export function AdminOperationsSection({
     if (!fulfillOrder) return;
     setActionBusy(true);
     try {
-      await apiRequest(`/api/admin/orders/${fulfillOrder.order_id}/fulfill`, {
+      const res = await apiRequest<{
+        order: AdminOrder;
+        emailResult?: { ok: boolean; status: string; error?: string };
+      }>(`/api/admin/orders/${fulfillOrder.order_id}/fulfill`, {
         method: 'POST',
         body: JSON.stringify({
           status: fulfillStatus,
@@ -129,9 +132,16 @@ export function AdminOperationsSection({
       invalidateAdminCache('/api/admin/stats');
       const noteSuffix = fulfillResult.trim() ? ' dengan catatan admin' : '';
       const statusLabel = fulfillStatus === 'DIPROSES' ? 'ditandai sedang diproses' : 'dikonfirmasi selesai';
+      const emailSent = res.emailResult?.ok && res.emailResult?.status === 'SENT';
       showToast(
-        `Pesanan ${fulfillOrder.order_id} ${statusLabel}${noteSuffix}${fulfillSendEmail ? ' & email notifikasi terkirim' : ''}.`,
-        'success'
+        `Pesanan ${fulfillOrder.order_id} ${statusLabel}${noteSuffix}${
+          fulfillSendEmail
+            ? emailSent
+              ? ' & email notifikasi terkirim.'
+              : ` (email belum terkirim: ${res.emailResult?.error || res.emailResult?.status || 'GAS belum aktif'}).`
+            : '.'
+        }`,
+        fulfillSendEmail && res.emailResult && !emailSent ? 'info' : 'success'
       );
       setFulfillOrder(null);
       setFulfillResult('');
@@ -281,11 +291,27 @@ export function AdminOperationsSection({
                 e.preventDefault();
                 setActionBusy(true);
                 try {
-                  await apiRequest(`/api/admin/customers/${notifyCustomer.user_id}/notify`, {
+                  const res = await apiRequest<{
+                    ok: boolean;
+                    emailResult?: { ok: boolean; status: string; error?: string };
+                  }>(`/api/admin/customers/${notifyCustomer.user_id}/notify`, {
                     method: 'POST',
                     body: JSON.stringify({ judul: notifySubject, pesan: notifyMessage, sendEmail: notifyEmailToo }),
                   });
-                  showToast('Pesan/notifikasi terkirim ke pelanggan.', 'success');
+                  const emailSent = res.emailResult?.ok && res.emailResult?.status === 'SENT';
+                  if (notifyEmailToo && res.emailResult && !emailSent) {
+                    showToast(
+                      `Notifikasi dalam aplikasi terkirim, tetapi email gagal: ${res.emailResult.error || res.emailResult.status}`,
+                      'error'
+                    );
+                  } else {
+                    showToast(
+                      notifyEmailToo
+                        ? 'Pesan & email notifikasi berhasil dikirim ke pelanggan.'
+                        : 'Pesan/notifikasi terkirim ke pelanggan.',
+                      'success'
+                    );
+                  }
                   setNotifyCustomer(null);
                   setNotifySubject('');
                   setNotifyMessage('');

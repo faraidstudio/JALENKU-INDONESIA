@@ -99,7 +99,7 @@ function syncAppUrlPropertyIfNeeded(payloadAppUrl) {
 }
 
 function cacheDefaultEmailLogoBase64(b64, mimeType) {
-  if (!b64 || b64.length > 180000) return;
+  if (!b64 || b64.length > 8500) return;
   try {
     var props = PropertiesService.getScriptProperties();
     props.setProperty('CACHED_EMAIL_LOGO_B64', String(b64));
@@ -253,17 +253,6 @@ function sendTransactionalEmail(payload) {
       if (Array.isArray(cfg.enabledCustomerTypes) && cfg.enabledCustomerTypes.length > 0 && emailType && cfg.enabledCustomerTypes.indexOf(emailType) === -1) {
         return { ok: false, skipped: true, error: 'Jenis email pelanggan ' + emailType + ' dinonaktifkan.' };
       }
-      var hasRealAdmin =
-        (cfgAdmin && cfgAdmin.indexOf('@') !== -1 && cfgAdmin.toLowerCase() !== PLACEHOLDER) ||
-        (settingsAdmin && settingsAdmin.indexOf('@') !== -1 && settingsAdmin.toLowerCase() !== PLACEHOLDER);
-      var recLower = recipient.toLowerCase();
-      var matchesAdmin =
-        (resolvedAdmin && recLower === resolvedAdmin.toLowerCase() && (!hasRealAdmin || recLower !== PLACEHOLDER)) ||
-        (cfgAdmin && recLower === cfgAdmin.toLowerCase() && (!hasRealAdmin || recLower !== PLACEHOLDER)) ||
-        (settingsAdmin && recLower === settingsAdmin.toLowerCase() && (!hasRealAdmin || recLower !== PLACEHOLDER));
-      if (emailType !== 'TEST_EMAIL' && emailType !== 'ADMIN_MESSAGE' && matchesAdmin) {
-        return { ok: true, skipped: true, reason: 'CUSTOMER_RECIPIENT_MATCHES_ADMIN' };
-      }
     }
     if (recipientType === 'ADMIN') {
       if (cfg.adminEmailEnabled === false) {
@@ -275,6 +264,7 @@ function sendTransactionalEmail(payload) {
     }
   }
 
+  var shouldRecordLog = !(payload && payload.recordLogInGas === false);
   var resolved = resolveEmailContentByType(payload, cfg);
   var subject = typeof formatEmailSubjectGas === 'function'
     ? formatEmailSubjectGas(resolved.subject)
@@ -299,34 +289,53 @@ function sendTransactionalEmail(payload) {
       mailOptions.replyTo = replyTo;
     }
 
-    MailApp.sendEmail(mailOptions);
+    try {
+      MailApp.sendEmail(mailOptions);
+    } catch (inlineErr) {
+      if (mailOptions.inlineImages) {
+        delete mailOptions.inlineImages;
+        mailOptions.htmlBody = applyEmailLogoToHtml(resolved.htmlBody, false, fallbackLogoUrl);
+        MailApp.sendEmail(mailOptions);
+      } else {
+        throw inlineErr;
+      }
+    }
 
-    var emailId = recordEmailLog({
-      recipient: recipient,
-      recipientType: recipientType,
-      emailType: payload.emailType || '',
-      relatedId: payload.relatedId || '',
-      subject: subject,
-      scheduledDate: payload.scheduledDate,
-      status: 'SENT',
-      errorMessage: '',
-      uniqueKey: payload.uniqueKey || ''
-    }, ssId);
+    var emailId = shouldRecordLog
+      ? recordEmailLog({
+          recipient: recipient,
+          recipientType: recipientType,
+          emailType: payload.emailType || '',
+          relatedId: payload.relatedId || '',
+          subject: subject,
+          scheduledDate: payload.scheduledDate,
+          status: 'SENT',
+          errorMessage: '',
+          uniqueKey: payload.uniqueKey || ''
+        }, ssId)
+      : 'EML-' + new Date().getTime().toString(36).toUpperCase();
 
-    return { ok: true, emailId: emailId, remainingQuota: MailApp.getRemainingDailyQuota() };
+    var remainingQuota = null;
+    try {
+      remainingQuota = MailApp.getRemainingDailyQuota();
+    } catch (qErr) {}
+
+    return { ok: true, emailId: emailId, remainingQuota: remainingQuota };
   } catch (err) {
     var msg = err && err.message ? err.message : String(err);
-    recordEmailLog({
-      recipient: recipient,
-      recipientType: recipientType,
-      emailType: payload.emailType || '',
-      relatedId: payload.relatedId || '',
-      subject: subject,
-      scheduledDate: payload.scheduledDate,
-      status: 'FAILED',
-      errorMessage: msg,
-      uniqueKey: payload.uniqueKey || ''
-    }, ssId);
+    if (shouldRecordLog) {
+      recordEmailLog({
+        recipient: recipient,
+        recipientType: recipientType,
+        emailType: payload.emailType || '',
+        relatedId: payload.relatedId || '',
+        subject: subject,
+        scheduledDate: payload.scheduledDate,
+        status: 'FAILED',
+        errorMessage: msg,
+        uniqueKey: payload.uniqueKey || ''
+      }, ssId);
+    }
 
     if (payload.enqueueOnFailure) {
       enqueueFailedEmail({

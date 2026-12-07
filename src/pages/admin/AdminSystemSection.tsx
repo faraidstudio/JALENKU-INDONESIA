@@ -2250,27 +2250,67 @@ export function AdminSystemSection({
               type="email"
               value={testEmailTarget}
               onChange={(e) => setTestEmailTarget(e.target.value)}
-              placeholder="Email penerima uji (kosongkan = email admin)"
+              placeholder="Email penerima uji (kosongkan = email akun / admin)"
               className="w-full sm:flex-1 sm:min-w-[240px] px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             />
             <button
+              type="button"
               onClick={async () => {
-                const res = await apiRequest<{ ok: boolean; status: string; error?: string }>(
-                  '/api/admin/integrations/test-email',
-                  {
-                    method: 'POST',
-                    body: JSON.stringify({ recipient: testEmailTarget }),
-                  }
-                );
+                const res = await apiRequest<{
+                  ok: boolean;
+                  status: string;
+                  error?: string;
+                  targetRecipient?: string;
+                  diagnostics?: { isPlaceholderAdminEmail?: boolean; resolvedAdminEmail?: string };
+                }>('/api/admin/integrations/test-email', {
+                  method: 'POST',
+                  body: JSON.stringify({ recipient: testEmailTarget, recipientType: 'CUSTOMER' }),
+                });
+                const sentOk = res.ok && res.status === 'SENT';
                 showToast(
-                  res.ok ? `Email uji tercatat (${res.status}).` : res.error || 'Gagal',
-                  res.ok ? 'success' : 'error'
+                  sentOk
+                    ? `Email uji pelanggan terkirim ke ${res.targetRecipient || testEmailTarget || 'penerima'}.`
+                    : res.error || `Email uji belum terkirim (${res.status}).`,
+                  sentOk ? 'success' : 'error'
                 );
               }}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold"
             >
               <Mail className="w-3.5 h-3.5" />
-              Kirim Email Uji (TEST)
+              Uji Email Pelanggan
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const res = await apiRequest<{
+                  ok: boolean;
+                  status: string;
+                  error?: string;
+                  targetRecipient?: string;
+                  diagnostics?: { isPlaceholderAdminEmail?: boolean; resolvedAdminEmail?: string };
+                }>('/api/admin/integrations/test-email', {
+                  method: 'POST',
+                  body: JSON.stringify({ recipient: testEmailTarget, recipientType: 'ADMIN' }),
+                });
+                const sentOk = res.ok && res.status === 'SENT';
+                if (sentOk && res.diagnostics?.isPlaceholderAdminEmail && !testEmailTarget.trim()) {
+                  showToast(
+                    `Email uji dikirim ke placeholder ${res.targetRecipient}. Ubah Email Admin ke Gmail aktif Anda!`,
+                    'error'
+                  );
+                } else {
+                  showToast(
+                    sentOk
+                      ? `Email uji Admin terkirim ke ${res.targetRecipient || 'Admin'}.`
+                      : res.error || `Email uji Admin belum terkirim (${res.status}).`,
+                    sentOk ? 'success' : 'error'
+                  );
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-xs font-semibold"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              Uji Email Admin
             </button>
           </div>
         </div>
@@ -2471,7 +2511,7 @@ export function AdminSystemSection({
               </ul>
             </li>
             <li>
-              Jalankan fungsi <code className="font-mono font-semibold">setupDatabase</code> sekali di <code>Code.gs</code> untuk otorisasi izin Gmail/MailApp, Sheets &amp; Drive.
+              Jalankan fungsi <code className="font-mono font-semibold">setupDatabase</code> sekali di <code>Code.gs</code> untuk otorisasi izin Gmail/MailApp, Sheets &amp; Drive. Jika muncul error <code>Access denied: DriveApp.</code> saat mengunggah gambar, jalankan ulang <code>setupDatabase</code> → klik <strong>Review Permissions → Allow</strong>, lalu perbarui deployment Web App.
             </li>
             <li>
               Klik <strong>Deploy → Manage deployments → Edit (ikon pensil) → Version: New version → Deploy</strong> dengan pengaturan <em>Execute as: Me</em> dan <em>Who has access: Anyone</em>.
@@ -3109,6 +3149,11 @@ export function AdminSystemSection({
               onChange={(e) => setSettings({ ...settings, email_admin: e.target.value })}
               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             />
+            {(!settings.email_admin || settings.email_admin.trim().toLowerCase() === 'admin@jalenku.id') && (
+              <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                Masih memakai alamat bawaan <span className="font-mono">admin@jalenku.id</span>. Ganti ke alamat Gmail aktif Anda agar notifikasi Admin masuk ke kotak masuk Anda.
+              </p>
+            )}
           </div>
           <div>
             <label className="block text-xs font-medium mb-1">Nomor WhatsApp Admin</label>

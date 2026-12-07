@@ -29,10 +29,15 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
     previousUrl?: string
   ): Promise<string | null> => {
     const validType =
-      /image\/(jpeg|jpg|pjpeg|png|webp)/i.test(file.type) ||
-      /\.(jpe?g|png|webp)$/i.test(file.name);
+      /^image\//i.test(file.type) ||
+      /\.(jpe?g|jfif|pjpeg|png|apng|webp|gif|bmp|avif|heic|heif|ico|cur|tiff?|svg|jxl)$/i.test(
+        file.name
+      );
     if (!validType) {
-      showToast('Format gambar harus JPG, PNG, atau WEBP (maks. 5 MB).', 'error');
+      showToast(
+        'File harus berupa gambar (JPG, PNG, WEBP, GIF, BMP, AVIF, HEIC, ICO, TIFF, SVG, dll., maks. 5 MB).',
+        'error'
+      );
       return null;
     }
     if (file.size > 5 * 1024 * 1024) {
@@ -336,7 +341,7 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
                   {uploadingImageKind === 'category' ? 'Mengunggah...' : 'Unggah Gambar ke Drive'}
                   <input
                     type="file"
-                    accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                    accept="image/*,.jpg,.jpeg,.jfif,.png,.apng,.webp,.gif,.bmp,.avif,.heic,.heif,.ico,.tiff,.tif,.svg"
                     disabled={uploadingImageKind === 'category'}
                     className="hidden"
                     onChange={async (e) => {
@@ -872,7 +877,7 @@ export function AdminCatalogSection({ tab }: { tab: 'products' | 'categories' | 
                 {uploadingImageKind === 'product' ? 'Mengunggah...' : 'Unggah Gambar ke Drive'}
                 <input
                   type="file"
-                  accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                  accept="image/*,.jpg,.jpeg,.jfif,.png,.apng,.webp,.gif,.bmp,.avif,.heic,.heif,.ico,.tiff,.tif,.svg"
                   disabled={uploadingImageKind === 'product'}
                   className="hidden"
                   onChange={async (e) => {

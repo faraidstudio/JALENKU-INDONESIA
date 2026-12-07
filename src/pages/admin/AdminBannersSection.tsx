@@ -62,11 +62,15 @@ export function AdminBannersSection() {
     void loadBanners();
   }, [loadBanners]);
 
-  const handleUploadBannerJpg = async (file: File) => {
-    const isJpeg =
-      /image\/jpe?g|image\/pjpeg/i.test(file.type) || /\.(jpe?g)$/i.test(file.name);
-    if (!isJpeg) {
-      showToast('Gambar banner slide wajib berformat .JPG atau .JPEG.', 'error');
+  const handleUploadBannerImage = async (file: File) => {
+    const isImage =
+      /^image\//i.test(file.type) ||
+      /\.(jpe?g|jfif|pjpeg|png|apng|webp|gif|bmp|avif|heic|heif|ico|cur|tiff?|svg|jxl)$/i.test(file.name);
+    if (!isImage) {
+      showToast(
+        'File harus berupa gambar (JPG, PNG, WEBP, GIF, BMP, AVIF, HEIC, ICO, TIFF, SVG, dll.).',
+        'error'
+      );
       return;
     }
     if (file.size > 5 * 1024 * 1024) {
@@ -90,9 +94,9 @@ export function AdminBannersSection() {
         gambar: res.file.url,
         drive_file_id: res.file.id,
       }));
-      showToast(`Gambar JPG berhasil diunggah ke Google Drive (${res.file.name}).`, 'success');
+      showToast(`Gambar banner berhasil diunggah ke Google Drive (${res.file.name}).`, 'success');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal mengunggah gambar JPG ke Drive', 'error');
+      showToast(err instanceof Error ? err.message : 'Gagal mengunggah gambar banner ke Drive', 'error');
     } finally {
       setUploading(false);
     }
@@ -106,7 +110,7 @@ export function AdminBannersSection() {
       return;
     }
     if (!editing.gambar?.trim()) {
-      showToast('Unggah gambar JPG banner ke Google Drive terlebih dahulu.', 'error');
+      showToast('Unggah gambar banner ke Google Drive terlebih dahulu.', 'error');
       return;
     }
 
@@ -201,7 +205,7 @@ export function AdminBannersSection() {
             Manajemen Banner Slide Beranda
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Unggah gambar banner berformat <span className="font-semibold">.JPG / .JPEG</span> ke Google Drive, atur urutan &amp; preview setiap slide. Saat banner diganti atau dihapus, file di Google Drive ikut terhapus otomatis.
+            Unggah gambar banner (JPG, PNG, WEBP, GIF, AVIF, SVG, atau format gambar lainnya) ke Google Drive, atur urutan &amp; preview setiap slide. Saat banner diganti atau dihapus, file di Google Drive ikut terhapus otomatis.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -244,7 +248,7 @@ export function AdminBannersSection() {
               {editing.banner_id ? `Edit / Ganti Banner (${editing.banner_id})` : 'Tambah Banner Slide Baru'}
             </h3>
             <span className="text-[11px] font-medium text-blue-700 dark:text-blue-400">
-              Format Unggahan: .JPG / .JPEG · Maks 5 MB · Google Drive
+              Semua Format Gambar · Maks 5 MB · Google Drive
             </span>
           </div>
 
@@ -323,7 +327,7 @@ export function AdminBannersSection() {
 
               <div className="space-y-2">
                 <label className="block text-xs font-medium">
-                  Unggah Gambar Banner (.JPG ke Google Drive) *
+                  Unggah Gambar Banner (Semua Format ke Google Drive) *
                 </label>
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#033EDD] hover:bg-[#022EA8] text-white text-xs font-semibold cursor-pointer">
@@ -335,17 +339,17 @@ export function AdminBannersSection() {
                     {uploading
                       ? 'Mengunggah ke Drive...'
                       : editing.gambar
-                        ? 'Ganti Gambar JPG (Drive)'
-                        : 'Pilih & Unggah JPG ke Drive'}
+                        ? 'Ganti Gambar (Drive)'
+                        : 'Pilih & Unggah Gambar ke Drive'}
                     <input
                       type="file"
-                      accept=".jpg,.jpeg,image/jpeg"
+                      accept="image/*,.jpg,.jpeg,.jfif,.png,.apng,.webp,.gif,.bmp,.avif,.heic,.heif,.ico,.tiff,.tif,.svg"
                       disabled={uploading}
                       className="hidden"
                       onChange={(e) => {
                         const file = e.target.files?.[0];
                         e.target.value = '';
-                        if (file) void handleUploadBannerJpg(file);
+                        if (file) void handleUploadBannerImage(file);
                       }}
                     />
                   </label>
@@ -382,7 +386,7 @@ export function AdminBannersSection() {
                 ) : (
                   <div className="w-full h-full flex flex-col items-center justify-center text-blue-200/80 gap-2 p-4 text-center">
                     <ImageIcon className="w-8 h-8" />
-                    <span className="text-xs">Belum ada gambar JPG diunggah</span>
+                    <span className="text-xs">Belum ada gambar diunggah</span>
                   </div>
                 )}
                 <div className="absolute inset-0 bg-gradient-to-t from-[#020E36]/95 via-[#020E36]/35 to-transparent flex flex-col justify-end p-4">
@@ -443,7 +447,7 @@ export function AdminBannersSection() {
             Belum ada banner slide khusus
           </p>
           <p className="text-xs text-slate-500">
-            Klik "Tambah Banner Slide" untuk mengunggah gambar JPG ke Google Drive atau "Reset 5 Banner Default".
+            Klik "Tambah Banner Slide" untuk mengunggah gambar ke Google Drive atau "Reset 5 Banner Default".
           </p>
         </div>
       ) : (

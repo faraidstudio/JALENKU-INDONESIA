@@ -505,44 +505,44 @@ export function syncVerifiedAdminHeadersToRuntime(): {
 
   if (
     store.gasWebAppUrlOverride &&
-    !explicitGasUrlOverride &&
+    store.gasWebAppUrlOverride.trim() &&
     !nextGasUrl.trim() &&
     !envGasUrl
   ) {
-    nextGasUrl = store.gasWebAppUrlOverride;
+    nextGasUrl = store.gasWebAppUrlOverride.trim();
     explicitGasUrlOverride = true;
     gasChanged = true;
   }
 
   if (
     store.gasSharedSecretOverride &&
-    !explicitGasSecretOverride &&
+    store.gasSharedSecretOverride.trim() &&
     !nextGasSecret.trim() &&
     !envGasSecret
   ) {
-    nextGasSecret = store.gasSharedSecretOverride;
+    nextGasSecret = store.gasSharedSecretOverride.trim();
     explicitGasSecretOverride = true;
     gasChanged = true;
   }
 
   if (
     store.spreadsheetIdOverride &&
-    !explicitSpreadsheetOverride &&
+    store.spreadsheetIdOverride.trim() &&
     !nextSheet.trim() &&
     !envSheet
   ) {
-    nextSheet = store.spreadsheetIdOverride;
+    nextSheet = store.spreadsheetIdOverride.trim();
     explicitSpreadsheetOverride = true;
     workspaceChanged = true;
   }
 
   if (
     store.rootFolderIdOverride &&
-    !explicitRootFolderOverride &&
+    store.rootFolderIdOverride.trim() &&
     !nextFolder.trim() &&
     !envFolder
   ) {
-    nextFolder = store.rootFolderIdOverride;
+    nextFolder = store.rootFolderIdOverride.trim();
     explicitRootFolderOverride = true;
     workspaceChanged = true;
   }

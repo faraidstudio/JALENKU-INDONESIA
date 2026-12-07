@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type NextFunction, type Response } from 'express';
 import multer from 'multer';
 import { requireAdmin, type AuthedRequest } from '../middleware/auth.js';
 import {
@@ -66,7 +66,9 @@ import {
 import { callGasWebApp } from '../services/gasBridge.js';
 import {
   dispatchEmail,
+  getEmailDiagnostics,
   getGasAdminView,
+  processPendingEmailQueue,
   retryEmailQueueItem,
   saveGasAdminConfig,
   testGasConnection,
@@ -118,31 +120,27 @@ import type {
 } from '../../src/types/index.js';
 import { formatWibDateOnly, generateId, isSafeHttpUrl, nowWibIso, sanitizeText } from '../utils/crypto.js';
 import { resolveCheckoutFormType } from '../../src/utils/checkoutForm.js';
+import { detectImageAsset, isSafeImageAssetUrl } from '../utils/imageValidation.js';
 
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 },
 });
 
-function detectImageTypeFromBuffer(buf: Buffer): 'jpeg' | 'png' | 'webp' | null {
-  if (!buf || buf.length < 12) return null;
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpeg';
-  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'png';
-  if (
-    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buf.subarray(8, 12).toString('ascii') === 'WEBP'
-  ) {
-    return 'webp';
-  }
-  return null;
-}
-
-function isSafeImageAssetUrl(raw: string): boolean {
-  const s = raw.trim();
-  if (!s) return false;
-  if (s.startsWith('/assets/') || s.startsWith('/src/assets/')) return true;
-  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s)) return true;
-  return isSafeHttpUrl(s);
+function handleSingleUpload(req: AuthedRequest, res: Response, next: NextFunction) {
+  upload.single('file')(req, res, (err: unknown) => {
+    if (err) {
+      if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+        res.status(400).json({ error: 'Ukuran file maksimal 5 MB.' });
+        return;
+      }
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal memproses file yang diunggah.',
+      });
+      return;
+    }
+    next();
+  });
 }
 
 export const adminRouter = Router();
@@ -175,6 +173,17 @@ adminRouter.use((_req, _res, next) => {
   if (promoted.gasChanged) {
     invalidateCloudHydrationCache();
     ensureWorkspaceHydratedFromCloud()
+      .then(async () => {
+        if (isSheetsConfigured()) {
+          const gas = getRuntimeGasCredentials();
+          if (gas.webAppUrl || gas.sharedSecret) {
+            await saveGasAdminConfig({
+              ...(gas.webAppUrl ? { webAppUrl: gas.webAppUrl } : {}),
+              ...(gas.sharedSecret ? { sharedSecret: gas.sharedSecret } : {}),
+            }).catch(() => {});
+          }
+        }
+      })
       .catch(() => {})
       .finally(() => next());
     return;
@@ -393,7 +402,7 @@ adminRouter.post('/admin/banners', async (req: AuthedRequest, res) => {
       return;
     }
     if (!isSafeImageAssetUrl(gambar)) {
-      res.status(400).json({ error: 'Gambar banner JPG wajib diunggah atau menggunakan URL gambar yang valid.' });
+      res.status(400).json({ error: 'Gambar banner wajib diunggah atau menggunakan URL gambar yang valid.' });
       return;
     }
 
@@ -688,6 +697,7 @@ adminRouter.post('/admin/orders/:id/fulfill', async (req: AuthedRequest, res) =>
     parallelTasks.push(upsertSheetRow<DigitalStockRecord>('Digital_Stock', 'kode_id', singleStockToUpsert));
   }
 
+  let emailResult: Awaited<ReturnType<typeof dispatchEmail>> | undefined;
   if (sendEmail && order.email) {
     parallelTasks.push(
       dispatchEmail({
@@ -727,6 +737,8 @@ adminRouter.post('/admin/orders/:id/fulfill', async (req: AuthedRequest, res) =>
         ctaUrl: `${appUrl}/dashboard?tab=orders&order=${order.order_id}`,
         uniqueKey: `ORDER_${nextStatus}:${order.order_id}:${Date.now()}`,
         forceResend: true,
+      }).then((r) => {
+        emailResult = r;
       })
     );
   }
@@ -749,7 +761,7 @@ adminRouter.post('/admin/orders/:id/fulfill', async (req: AuthedRequest, res) =>
   }
 
   await Promise.all(parallelTasks);
-  res.json({ order: updated });
+  res.json({ order: updated, ...(emailResult ? { emailResult } : {}) });
 });
 
 adminRouter.post('/admin/orders/:id/check-midtrans', async (req, res) => {
@@ -860,8 +872,9 @@ adminRouter.post('/admin/customers/:id/notify', async (req: AuthedRequest, res) 
     url: '/dashboard?tab=notifications',
     tag: `msg-${user.user_id}`,
   });
+  let emailResult: Awaited<ReturnType<typeof dispatchEmail>> | undefined;
   if (sendEmail && user.email) {
-    await dispatchEmail({
+    emailResult = await dispatchEmail({
       recipient: user.email,
       recipientType: 'CUSTOMER',
       emailType: 'ADMIN_MESSAGE',
@@ -871,9 +884,10 @@ adminRouter.post('/admin/customers/:id/notify', async (req: AuthedRequest, res) 
       recipientName: user.nama,
       bodyLines: [pesan],
       uniqueKey: `ADMIN_MSG:${user.user_id}:${Date.now()}`,
+      forceResend: true,
     });
   }
-  res.json({ ok: true });
+  res.json({ ok: true, ...(emailResult ? { emailResult } : {}) });
 });
 
 adminRouter.delete('/admin/customers/:id', async (req: AuthedRequest, res) => {
@@ -1169,14 +1183,26 @@ adminRouter.put('/admin/email-settings', async (req: AuthedRequest, res) => {
 
 adminRouter.get('/admin/email-logs', async (_req, res) => {
   await prefetchSheets(['Email_Logs', 'Email_Queue']);
-  const [logs, queue] = await Promise.all([
+  const [logs, queue, diagnostics] = await Promise.all([
     readSheet<EmailLogRecord>('Email_Logs'),
     readSheet<EmailQueueRecord>('Email_Queue'),
+    getEmailDiagnostics(),
   ]);
   res.json({
     logs: logs.sort((a, b) => b.sent_at.localeCompare(a.sent_at)),
     queue: queue.sort((a, b) => b.scheduled_at.localeCompare(a.scheduled_at)),
+    diagnostics,
   });
+});
+
+adminRouter.post('/admin/email-queue/process', async (req: AuthedRequest, res) => {
+  const result = await processPendingEmailQueue();
+  await recordAdminLog(
+    req.userRecord!.firebase_uid,
+    'PROCESS_EMAIL_QUEUE',
+    `Pending=${result.totalPending}, Sent=${result.sentCount}, Failed=${result.failedCount}`
+  ).catch(() => {});
+  res.json(result);
 });
 
 adminRouter.post('/admin/email-queue/:id/retry', async (req: AuthedRequest, res) => {
@@ -1862,7 +1888,11 @@ adminRouter.get('/admin/drive/files', async (_req, res) => {
     const files = await listDriveFiles();
     res.json({ files });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memuat file Google Drive' });
+    const formatted = formatGoogleWorkspaceError(err);
+    res.status(formatted.status).json({
+      error: formatted.message,
+      ...(formatted.code ? { code: formatted.code } : {}),
+    });
   }
 });
 
@@ -1880,7 +1910,7 @@ adminRouter.post('/admin/drive/init-folders', async (req: AuthedRequest, res) =>
   }
 });
 
-adminRouter.post('/admin/upload-image', upload.single('file'), async (req: AuthedRequest, res) => {
+adminRouter.post('/admin/upload-image', handleSingleUpload, async (req: AuthedRequest, res) => {
   try {
     if (!req.file) {
       res.status(400).json({ error: 'File gambar wajib dipilih.' });
@@ -1889,22 +1919,12 @@ adminRouter.post('/admin/upload-image', upload.single('file'), async (req: Authe
 
     const kind = sanitizeText(req.body?.kind || req.query?.kind, 30) || 'product';
     const previousUrl = sanitizeText(req.body?.previousUrl, 500);
-    const detected = detectImageTypeFromBuffer(req.file.buffer);
-    const lowerName = (req.file.originalname || '').toLowerCase();
-    const mime = (req.file.mimetype || '').toLowerCase();
+    const detected = detectImageAsset(req.file.buffer, req.file.mimetype, req.file.originalname);
 
-    if (kind === 'banner') {
-      const isJpegMime = mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/pjpeg' || !mime;
-      const isJpegExt = /\.(jpe?g)$/.test(lowerName) || !lowerName.includes('.');
-      if (detected !== 'jpeg' || !isJpegMime || !isJpegExt) {
-        res.status(400).json({
-          error: 'Gambar banner slide wajib berformat JPG/JPEG (.jpg atau .jpeg) yang valid.',
-        });
-        return;
-      }
-    } else if (!detected) {
+    if (!detected) {
       res.status(400).json({
-        error: 'Format file tidak didukung. Gunakan file gambar JPG, PNG, atau WEBP (maks. 5 MB).',
+        error:
+          'Format file tidak didukung atau terindikasi tidak aman. Gunakan file gambar valid (JPG/JPEG, PNG, WEBP, GIF, BMP, AVIF, HEIC, ICO, TIFF, atau SVG aman, maks. 5 MB).',
       });
       return;
     }
@@ -1917,20 +1937,17 @@ adminRouter.post('/admin/upload-image', upload.single('file'), async (req: Authe
       'email-logo': 'Email Assets',
     };
     const folderName: DriveFolderName = folderMap[kind] || 'Application Assets';
-    const ext = detected === 'png' ? 'png' : detected === 'webp' ? 'webp' : 'jpg';
     const safeStem = (req.file.originalname || kind)
       .replace(/\.[^/.]+$/, '')
       .replace(/[^a-zA-Z0-9_-]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 48) || kind;
-    const fileName = `${kind}-${safeStem}-${Date.now().toString(36)}.${ext}`;
-    const finalMime =
-      detected === 'png' ? 'image/png' : detected === 'webp' ? 'image/webp' : 'image/jpeg';
+    const fileName = `${kind}-${safeStem}-${Date.now().toString(36)}.${detected.ext}`;
 
     const meta = await uploadFile({
       buffer: req.file.buffer,
       fileName,
-      mimeType: finalMime,
+      mimeType: detected.mimeType,
       folderName,
     });
 
@@ -1941,11 +1958,15 @@ adminRouter.post('/admin/upload-image', upload.single('file'), async (req: Authe
     await recordAdminLog(req.userRecord!.firebase_uid, 'UPLOAD_IMAGE_DRIVE', `${kind}: ${meta.name} (${meta.id})`);
     res.json({ file: meta });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal mengunggah gambar ke Google Drive' });
+    const formatted = formatGoogleWorkspaceError(err);
+    res.status(formatted.status).json({
+      error: formatted.message,
+      ...(formatted.code ? { code: formatted.code } : {}),
+    });
   }
 });
 
-adminRouter.post('/admin/drive/upload', upload.single('file'), async (req: AuthedRequest, res) => {
+adminRouter.post('/admin/drive/upload', handleSingleUpload, async (req: AuthedRequest, res) => {
   try {
     if (!req.file) {
       res.status(400).json({ error: 'File wajib diunggah.' });
@@ -1963,17 +1984,33 @@ adminRouter.post('/admin/drive/upload', upload.single('file'), async (req: Authe
     const folder: DriveFolderName = allowedFolders.includes(requestedFolder)
       ? requestedFolder
       : 'Product Images';
+
+    const imageAsset = detectImageAsset(req.file.buffer, req.file.mimetype, req.file.originalname);
+    const isSvgAttempt =
+      req.file.mimetype?.toLowerCase() === 'image/svg+xml' ||
+      /\.svg$/i.test(req.file.originalname || '');
+    if (isSvgAttempt && !imageAsset) {
+      res.status(400).json({
+        error: 'File SVG mengandung elemen skrip yang tidak diperbolehkan.',
+      });
+      return;
+    }
+
     const safeName = (req.file.originalname || 'upload.bin').replace(/[^a-zA-Z0-9._-]+/g, '_');
     const meta = await uploadFile({
       buffer: req.file.buffer,
       fileName: safeName,
-      mimeType: req.file.mimetype || 'application/octet-stream',
+      mimeType: imageAsset?.mimeType || req.file.mimetype || 'application/octet-stream',
       folderName: folder,
     });
     await recordAdminLog(req.userRecord!.firebase_uid, 'UPLOAD_DRIVE', `${meta.name} (${folder})`);
     res.json({ file: meta });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal mengunggah ke Drive' });
+    const formatted = formatGoogleWorkspaceError(err);
+    res.status(formatted.status).json({
+      error: formatted.message,
+      ...(formatted.code ? { code: formatted.code } : {}),
+    });
   }
 });
 
@@ -1984,7 +2021,11 @@ adminRouter.delete('/admin/drive/files/:id', async (req: AuthedRequest, res) => 
     await recordAdminLog(req.userRecord!.firebase_uid, 'DELETE_DRIVE', fileId);
     res.json({ ok });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menghapus file' });
+    const formatted = formatGoogleWorkspaceError(err);
+    res.status(formatted.status).json({
+      error: formatted.message,
+      ...(formatted.code ? { code: formatted.code } : {}),
+    });
   }
 });
 
@@ -2000,7 +2041,11 @@ adminRouter.get('/admin/drive/file/:id', async (req: AuthedRequest, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="${downloaded.name.replace(/"/g, '')}"`);
     res.send(downloaded.data);
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal mengunduh file dari Drive' });
+    const formatted = formatGoogleWorkspaceError(err);
+    res.status(formatted.status).json({
+      error: formatted.message,
+      ...(formatted.code ? { code: formatted.code } : {}),
+    });
   }
 });
 
@@ -2580,6 +2625,18 @@ function formatGoogleWorkspaceError(err: unknown): {
   }
 
   if (
+    lower.includes('access denied: driveapp') ||
+    (lower.includes('access denied') && lower.includes('driveapp'))
+  ) {
+    return {
+      status: 403,
+      code: 'GAS_DRIVEAPP_ACCESS_DENIED',
+      message:
+        'Akses Google Drive di Google Apps Script ditolak (Access denied: DriveApp). Buka script.google.com → jalankan fungsi setupDatabase() di Code.gs dan klik Izinkan/Allow akses Google Drive → kemudian klik Deploy → Manage deployments → Edit → Version: New version → Deploy (pastikan Execute as: Me dan Who has access: Anyone).',
+    };
+  }
+
+  if (
     lower.includes('insufficient authentication scopes') ||
     lower.includes('insufficientpermissions') ||
     lower.includes('insufficient permission') ||
@@ -2707,20 +2764,35 @@ adminRouter.post('/admin/integrations/init-db', async (req: AuthedRequest, res) 
 });
 
 adminRouter.post('/admin/integrations/test-email', async (req: AuthedRequest, res) => {
-  const target = sanitizeText(req.body.recipient, 120) || req.userRecord!.email;
+  const diagnostics = await getEmailDiagnostics();
+  const recipientType = req.body?.recipientType === 'ADMIN' ? 'ADMIN' : 'CUSTOMER';
+  const explicitTarget = sanitizeText(req.body?.recipient, 120);
+  const fallbackTarget =
+    recipientType === 'ADMIN'
+      ? diagnostics.resolvedAdminEmail || req.userRecord!.email
+      : req.userRecord!.email;
+  const target = explicitTarget || fallbackTarget;
   const result = await dispatchEmail({
     recipient: target,
-    recipientType: 'CUSTOMER',
-    emailType: 'TEST_EMAIL',
+    recipientType,
+    emailType: recipientType === 'ADMIN' ? 'NEW_ORDER' : 'TEST_EMAIL',
     relatedId: 'TEST-SYSTEM',
-    subject: 'Uji Koneksi Email GAS 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔',
-    title: 'Pengujian Sistem Email Otomatis Berhasil',
-    recipientName: req.userRecord!.nama,
+    subject:
+      recipientType === 'ADMIN'
+        ? 'Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Uji Notifikasi Email Admin'
+        : 'Uji Koneksi Email GAS 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔',
+    title:
+      recipientType === 'ADMIN'
+        ? 'Pengujian Notifikasi Email Admin Berhasil'
+        : 'Pengujian Sistem Email Otomatis Berhasil',
+    recipientName: recipientType === 'ADMIN' ? 'Admin JALENKU' : req.userRecord!.nama,
     bodyLines: [
-      'Email ini dikirim melalui pengujian sistem integrasi JALENKU INDONESIA (Backend -> GAS Web App -> GmailApp).',
+      recipientType === 'ADMIN'
+        ? `Email uji ini memastikan notifikasi Admin aktif dan dikirim ke kotak masuk ${target}.`
+        : 'Email ini dikirim melalui pengujian sistem integrasi JALENKU INDONESIA (Backend -> GAS Web App -> MailApp).',
     ],
-    uniqueKey: `TEST_EMAIL:${Date.now()}`,
+    uniqueKey: `TEST_EMAIL:${recipientType}:${Date.now()}`,
     forceResend: true,
   });
-  res.json(result);
+  res.json({ ...result, targetRecipient: target, diagnostics });
 });

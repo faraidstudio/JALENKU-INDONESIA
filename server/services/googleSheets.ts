@@ -121,9 +121,10 @@ export const DEFAULT_EMAIL_CONFIG: EmailConfigPayload = {
   maxRetries: 3,
   enabledCustomerTypes: [
     'WELCOME', 'ORDER_CREATED', 'PAYMENT_SUCCESS', 'PAYMENT_PENDING', 'PAYMENT_EXPIRED',
-    'PRODUCT_DELIVERED', 'ORDER_COMPLETED', 'SUBSCRIPTION_REMINDER', 'RENEWAL_CONFIRMED',
-    'BILLING_NEW', 'BILLING_REMINDER', 'BILLING_OVERDUE', 'BILLING_PAID',
-    'VOUCHER_REDEEMED', 'POINTS_AWARDED',
+    'PRODUCT_DELIVERED', 'ORDER_COMPLETED', 'ORDER_REFUNDED', 'ORDER_CANCELLED',
+    'SUBSCRIPTION_REMINDER', 'RENEWAL_CONFIRMED', 'BILLING_NEW', 'BILLING_REMINDER',
+    'BILLING_OVERDUE', 'BILLING_PAID', 'VOUCHER_REDEEMED', 'POINTS_AWARDED',
+    'ADMIN_MESSAGE', 'TEST_EMAIL',
   ],
   enabledAdminTypes: [
     'NEW_CUSTOMER', 'NEW_ORDER', 'PAYMENT_SUCCESS', 'PAYMENT_FAILED', 'MANUAL_ORDER_REQUIRED',
@@ -1715,9 +1716,21 @@ export async function getEmailConfig(): Promise<EmailConfigPayload> {
   if (!jsonRow || !jsonRow.setting_value) return structuredClone(DEFAULT_EMAIL_CONFIG);
   try {
     const parsed = JSON.parse(jsonRow.setting_value) as Partial<EmailConfigPayload>;
+    const mergedCustomerTypes = Array.isArray(parsed.enabledCustomerTypes)
+      ? Array.from(
+          new Set([
+            ...parsed.enabledCustomerTypes,
+            'ORDER_REFUNDED',
+            'ORDER_CANCELLED',
+            'ADMIN_MESSAGE',
+            'TEST_EMAIL',
+          ])
+        )
+      : DEFAULT_EMAIL_CONFIG.enabledCustomerTypes;
     return {
       ...DEFAULT_EMAIL_CONFIG,
       ...parsed,
+      enabledCustomerTypes: mergedCustomerTypes,
       adminBillingEvents: {
         ...DEFAULT_EMAIL_CONFIG.adminBillingEvents,
         ...(parsed.adminBillingEvents || {}),

@@ -402,6 +402,35 @@ function resolveAdminInbox(
   return { resolvedAdminEmail, adminInboxSet };
 }
 
+export interface EmailDiagnostics {
+  gasConfigured: boolean;
+  gasSource: 'app_settings' | 'env' | 'none';
+  resolvedAdminEmail: string;
+  isPlaceholderAdminEmail: boolean;
+  autoEmailEnabled: boolean;
+  customerEmailEnabled: boolean;
+  adminEmailEnabled: boolean;
+}
+
+export async function getEmailDiagnostics(): Promise<EmailDiagnostics> {
+  const [config, gasCfg, settings] = await Promise.all([
+    getEmailConfig(),
+    getGasRuntimeConfig(),
+    getSettingsMap().catch(() => ({} as Record<string, string>)),
+  ]);
+  const { resolvedAdminEmail } = resolveAdminInbox(config, settings);
+  const cleanAdmin = resolvedAdminEmail.trim().toLowerCase();
+  return {
+    gasConfigured: gasCfg.configured,
+    gasSource: gasCfg.source,
+    resolvedAdminEmail,
+    isPlaceholderAdminEmail: !cleanAdmin || cleanAdmin === 'admin@jalenku.id',
+    autoEmailEnabled: config.autoEmailEnabled !== false,
+    customerEmailEnabled: config.customerEmailEnabled !== false,
+    adminEmailEnabled: config.adminEmailEnabled !== false,
+  };
+}
+
 export async function dispatchEmail(params: {
   recipient: string;
   recipientType: 'CUSTOMER' | 'ADMIN';
@@ -464,7 +493,7 @@ export async function dispatchEmail(params: {
     }
   }
 
-  const { resolvedAdminEmail, adminInboxSet } = resolveAdminInbox(config, settings);
+  const { resolvedAdminEmail } = resolveAdminInbox(config, settings);
   let targetRecipient = String(params.recipient || '').trim();
 
   if (params.recipientType === 'ADMIN') {
@@ -484,18 +513,6 @@ export async function dispatchEmail(params: {
         status: 'FAILED',
         emailId: '',
         error: 'Alamat email pelanggan tidak valid.',
-      };
-    }
-    if (
-      params.emailType !== 'TEST_EMAIL' &&
-      params.emailType !== 'ADMIN_MESSAGE' &&
-      adminInboxSet.has(targetRecipient.toLowerCase())
-    ) {
-      return {
-        ok: true,
-        status: 'SKIPPED_DUPLICATE',
-        emailId: '',
-        error: 'Email pelanggan dilewati karena alamat penerima sama dengan email Admin.',
       };
     }
   }
@@ -538,6 +555,9 @@ export async function dispatchEmail(params: {
   const scheduledDate = params.scheduledDate || formatWibDateOnly();
 
   if (!gasCfg.configured) {
+    const notConfiguredMsg =
+      'URL Web App GAS atau Shared Secret belum aktif di server (tersimpan di antrean preview).';
+    console.warn(`[Email] ${params.recipientType}/${params.emailType} -> ${targetRecipient} ditahan (QUEUED_PREVIEW): ${notConfiguredMsg}`);
     const previewLog: EmailLogRecord = {
       email_id: emailId,
       recipient: targetRecipient,
@@ -548,7 +568,7 @@ export async function dispatchEmail(params: {
       scheduled_date: scheduledDate,
       sent_at: now,
       status: 'QUEUED_PREVIEW',
-      error_message: 'URL Web App GAS atau Shared Secret belum diatur di Pengaturan Integrasi Admin (tersimpan di antrean preview).',
+      error_message: notConfiguredMsg,
       unique_key: params.uniqueKey,
     };
     await appendSheetRow<EmailLogRecord>('Email_Logs', previewLog);
@@ -566,11 +586,18 @@ export async function dispatchEmail(params: {
       sent_at: '',
       unique_key: params.uniqueKey,
     });
-    return { ok: true, status: 'QUEUED_PREVIEW', emailId };
+    return { ok: false, status: 'QUEUED_PREVIEW', emailId, error: notConfiguredMsg };
   }
 
   try {
-    await callGasWebApp(
+    const gasRes = await callGasWebApp<{
+      ok?: boolean;
+      skipped?: boolean;
+      reason?: string;
+      error?: string;
+      emailId?: string;
+      remainingQuota?: number;
+    }>(
       'sendEmail',
       {
         spreadsheetId: getActiveSpreadsheetId() || '',
@@ -595,9 +622,29 @@ export async function dispatchEmail(params: {
         uniqueKey: params.uniqueKey,
         scheduledDate,
         forceResend: Boolean(params.forceResend),
+        recordLogInGas: false,
       },
       { webAppUrl: gasCfg.webAppUrl, sharedSecret: gasCfg.sharedSecret }
     );
+
+    if (gasRes.skipped) {
+      const skipMsg = gasRes.error || gasRes.reason || 'Email dilewati oleh aturan GAS.';
+      console.warn(`[Email] ${params.recipientType}/${params.emailType} -> ${targetRecipient} dilewati GAS: ${skipMsg}`);
+      await appendSheetRow<EmailLogRecord>('Email_Logs', {
+        email_id: emailId,
+        recipient: targetRecipient,
+        recipient_type: params.recipientType,
+        email_type: params.emailType,
+        related_id: params.relatedId,
+        subject: finalSubject,
+        scheduled_date: scheduledDate,
+        sent_at: now,
+        status: 'SKIPPED_DUPLICATE',
+        error_message: skipMsg,
+        unique_key: params.uniqueKey,
+      });
+      return { ok: false, status: 'SKIPPED_DUPLICATE', emailId, error: skipMsg };
+    }
 
     await appendSheetRow<EmailLogRecord>('Email_Logs', {
       email_id: emailId,
@@ -615,6 +662,7 @@ export async function dispatchEmail(params: {
     return { ok: true, status: 'SENT', emailId };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : 'Gagal mengirim ke GAS';
+    console.warn(`[Email] ${params.recipientType}/${params.emailType} -> ${targetRecipient} GAGAL: ${errMsg}`);
     await appendSheetRow<EmailLogRecord>('Email_Logs', {
       email_id: emailId,
       recipient: targetRecipient,
@@ -676,8 +724,9 @@ export async function retryEmailQueueItem(queueId: string): Promise<{ ok: boolea
   }
 
   const logoPayload = resolveEmailLogoPayload(config.emailLogoUrl);
+  const retryNow = nowWibIso();
   try {
-    await callGasWebApp(
+    const gasRes = await callGasWebApp<{ ok?: boolean; skipped?: boolean; reason?: string; error?: string }>(
       'sendEmail',
       {
         spreadsheetId: getActiveSpreadsheetId() || '',
@@ -695,23 +744,88 @@ export async function retryEmailQueueItem(queueId: string): Promise<{ ok: boolea
         senderName: config.senderName,
         uniqueKey: `${item.unique_key}:retry:${item.attempt_count + 1}`,
         forceResend: true,
+        recordLogInGas: false,
       },
       { webAppUrl: gasCfg.webAppUrl, sharedSecret: gasCfg.sharedSecret }
     );
 
-    await upsertSheetRow<EmailQueueRecord>('Email_Queue', 'queue_id', {
-      ...item,
-      status: 'SENT',
-      attempt_count: item.attempt_count + 1,
-      sent_at: nowWibIso(),
-    });
+    if (gasRes.skipped) {
+      const skipMsg = gasRes.error || gasRes.reason || 'Email dilewati oleh aturan GAS.';
+      return { ok: false, error: skipMsg };
+    }
+
+    await Promise.all([
+      upsertSheetRow<EmailQueueRecord>('Email_Queue', 'queue_id', {
+        ...item,
+        status: 'SENT',
+        attempt_count: item.attempt_count + 1,
+        sent_at: retryNow,
+      }),
+      appendSheetRow<EmailLogRecord>('Email_Logs', {
+        email_id: generateId('EML'),
+        recipient: item.recipient,
+        recipient_type: item.recipient_type,
+        email_type: item.email_type,
+        related_id: item.related_id,
+        subject: formatEmailSubject(item.subject),
+        scheduled_date: formatWibDateOnly(),
+        sent_at: retryNow,
+        status: 'SENT',
+        error_message: '',
+        unique_key: `${item.unique_key}:retry:${item.attempt_count + 1}`,
+      }),
+    ]);
     return { ok: true };
   } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Gagal kirim ulang';
     await upsertSheetRow<EmailQueueRecord>('Email_Queue', 'queue_id', {
       ...item,
-      status: 'RETRY',
+      status: item.attempt_count + 1 >= config.maxRetries ? 'FAILED' : 'RETRY',
       attempt_count: item.attempt_count + 1,
     });
-    return { ok: false, error: err instanceof Error ? err.message : 'Gagal kirim ulang' };
+    return { ok: false, error: errMsg };
   }
+}
+
+export async function processPendingEmailQueue(): Promise<{
+  ok: boolean;
+  totalPending: number;
+  sentCount: number;
+  failedCount: number;
+  error?: string;
+}> {
+  const gasCfg = await getGasRuntimeConfig();
+  if (!gasCfg.configured) {
+    return {
+      ok: false,
+      totalPending: 0,
+      sentCount: 0,
+      failedCount: 0,
+      error: 'URL Web App GAS dan Shared Secret belum aktif di server.',
+    };
+  }
+
+  const queue = await readSheet<EmailQueueRecord>('Email_Queue');
+  const pending = queue.filter((q) => q.status === 'QUEUED' || q.status === 'RETRY');
+  let sentCount = 0;
+  let failedCount = 0;
+  let lastError: string | undefined;
+
+  for (const item of pending) {
+    const res = await retryEmailQueueItem(item.queue_id);
+    if (res.ok) {
+      sentCount++;
+    } else {
+      failedCount++;
+      if (res.error) lastError = res.error;
+    }
+  }
+
+  return {
+    ok: failedCount === 0,
+    totalPending: pending.length,
+    sentCount,
+    failedCount,
+    ...(lastError ? { error: lastError } : {}),
+  };
 }

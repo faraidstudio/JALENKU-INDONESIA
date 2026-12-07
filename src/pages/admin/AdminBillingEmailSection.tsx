@@ -65,6 +65,16 @@ export function AdminBillingEmailSection({
   const [emailConfig, setEmailConfig] = useState<EmailConfigPayload | null>(null);
   const [emailLogs, setEmailLogs] = useState<EmailLogRecord[]>([]);
   const [emailQueue, setEmailQueue] = useState<EmailQueueRecord[]>([]);
+  const [emailDiagnostics, setEmailDiagnostics] = useState<{
+    gasConfigured: boolean;
+    gasSource: string;
+    resolvedAdminEmail: string;
+    isPlaceholderAdminEmail: boolean;
+    autoEmailEnabled: boolean;
+    customerEmailEnabled: boolean;
+    adminEmailEnabled: boolean;
+  } | null>(null);
+  const [processingQueue, setProcessingQueue] = useState(false);
 
   const [newBill, setNewBill] = useState({
     nama_pelanggan: '',
@@ -114,15 +124,29 @@ export function AdminBillingEmailSection({
             onFresh: (eCfg) => setEmailConfig(eCfg.config),
           });
         } else {
-          await fetchAdminCached<{ logs: EmailLogRecord[]; queue: EmailQueueRecord[] }>('/api/admin/email-logs', {
+          await fetchAdminCached<{
+            logs: EmailLogRecord[];
+            queue: EmailQueueRecord[];
+            diagnostics?: {
+              gasConfigured: boolean;
+              gasSource: string;
+              resolvedAdminEmail: string;
+              isPlaceholderAdminEmail: boolean;
+              autoEmailEnabled: boolean;
+              customerEmailEnabled: boolean;
+              adminEmailEnabled: boolean;
+            };
+          }>('/api/admin/email-logs', {
             force,
             onImmediate: (eLog) => {
               setEmailLogs(eLog.logs);
               setEmailQueue(eLog.queue);
+              if (eLog.diagnostics) setEmailDiagnostics(eLog.diagnostics);
             },
             onFresh: (eLog) => {
               setEmailLogs(eLog.logs);
               setEmailQueue(eLog.queue);
+              if (eLog.diagnostics) setEmailDiagnostics(eLog.diagnostics);
             },
           });
         }
@@ -1008,6 +1032,26 @@ export function AdminBillingEmailSection({
           </div>
         </div>
 
+        {emailDiagnostics && (!emailDiagnostics.gasConfigured || emailDiagnostics.isPlaceholderAdminEmail || !emailDiagnostics.autoEmailEnabled) && (
+          <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/90 dark:bg-amber-950/30 p-4 text-xs text-amber-900 dark:text-amber-200 space-y-1">
+            {!emailDiagnostics.gasConfigured && (
+              <div>
+                <strong>GAS Web App belum aktif di server:</strong> Simpan ulang <em>URL Web App GAS</em> dan <em>Shared Secret</em> di menu Integrasi Google, Midtrans &amp; GAS agar pengiriman email langsung berjalan.
+              </div>
+            )}
+            {emailDiagnostics.isPlaceholderAdminEmail && (
+              <div>
+                <strong>Email Admin masih placeholder ({emailDiagnostics.resolvedAdminEmail || 'kosong'}):</strong> Ubah <em>Email Admin Penerima Notifikasi</em> ke Gmail aktif Anda agar notifikasi Admin tidak nyasar.
+              </div>
+            )}
+            {!emailDiagnostics.autoEmailEnabled && (
+              <div>
+                <strong>Pengiriman Email Otomatis sedang nonaktif</strong> di Pengaturan Email.
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
@@ -1016,7 +1060,7 @@ export function AdminBillingEmailSection({
                 <th className="p-4">Penerima</th>
                 <th className="p-4">Jenis</th>
                 <th className="p-4">Subjek</th>
-                <th className="p-4">Status</th>
+                <th className="p-4">Status &amp; Keterangan</th>
                 <th className="p-4 text-right">Aksi</th>
               </tr>
             </thead>
@@ -1030,14 +1074,31 @@ export function AdminBillingEmailSection({
               ) : (
                 emailLogs.map((l) => (
                   <tr key={l.email_id}>
-                    <td className="p-4 text-xs text-slate-500">{formatDateId(l.sent_at)}</td>
+                    <td className="p-4 text-xs text-slate-500 whitespace-nowrap">{formatDateId(l.sent_at)}</td>
                     <td className="p-4 text-xs">
                       <div className="font-semibold">{l.recipient}</div>
                       <div className="text-slate-500">{l.recipient_type}</div>
                     </td>
                     <td className="p-4 font-mono text-xs">{l.email_type}</td>
                     <td className="p-4 text-xs">{l.subject}</td>
-                    <td className="p-4 text-xs font-semibold">{l.status}</td>
+                    <td className="p-4 text-xs">
+                      <span
+                        className={`inline-block font-semibold px-2 py-0.5 rounded ${
+                          l.status === 'SENT'
+                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                            : l.status === 'FAILED'
+                              ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300'
+                              : 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
+                        }`}
+                      >
+                        {l.status}
+                      </span>
+                      {l.error_message && (
+                        <div className="mt-1 text-[11px] text-rose-600 dark:text-rose-400 max-w-xs break-words">
+                          {l.error_message}
+                        </div>
+                      )}
+                    </td>
                     <td className="p-4 text-right">
                       <button
                         type="button"
@@ -1076,7 +1137,45 @@ export function AdminBillingEmailSection({
 
         {emailQueue.length > 0 && (
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
-            <h3 className="text-sm font-bold">Antrean Retry Email ({emailQueue.length})</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold">Antrean Email ({emailQueue.length})</h3>
+              {emailQueue.some((q) => q.status === 'QUEUED' || q.status === 'RETRY') && (
+                <button
+                  type="button"
+                  disabled={processingQueue}
+                  onClick={async () => {
+                    setProcessingQueue(true);
+                    try {
+                      const res = await apiRequest<{
+                        ok: boolean;
+                        totalPending: number;
+                        sentCount: number;
+                        failedCount: number;
+                        error?: string;
+                      }>('/api/admin/email-queue/process', { method: 'POST' });
+                      invalidateAdminCache('/api/admin/email-logs');
+                      showToast(
+                        res.totalPending === 0
+                          ? 'Tidak ada email tertunda di antrean.'
+                          : res.sentCount > 0 && res.failedCount === 0
+                            ? `${res.sentCount} email antrean berhasil dikirim.`
+                            : `Terkirim ${res.sentCount}/${res.totalPending}. ${res.error || ''}`,
+                        res.failedCount === 0 ? 'success' : 'error'
+                      );
+                      void loadData(true);
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : 'Gagal memproses antrean email', 'error');
+                    } finally {
+                      setProcessingQueue(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold disabled:opacity-60"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {processingQueue ? 'Mengirim Antrean...' : 'Kirim Semua Antrean'}
+                </button>
+              )}
+            </div>
             <div className="space-y-2">
               {emailQueue.slice(0, 10).map((q) => (
                 <div key={q.queue_id} className="flex items-center justify-between gap-2 text-xs p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
@@ -1174,6 +1273,11 @@ export function AdminBillingEmailSection({
               onChange={(e) => setEmailConfig({ ...emailConfig, adminEmail: e.target.value })}
               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             />
+            {(!emailConfig.adminEmail || emailConfig.adminEmail.trim().toLowerCase() === 'admin@jalenku.id') && (
+              <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                Masih memakai placeholder <span className="font-mono">admin@jalenku.id</span>. Ganti ke alamat Gmail Anda agar notifikasi Admin masuk ke email Anda.
+              </p>
+            )}
           </div>
           <div>
             <label className="block text-xs font-medium mb-1">Nama Pengirim</label>

@@ -346,19 +346,17 @@ publicRouter.post('/auth/sync', async (req, res) => {
         ],
         uniqueKey: `WELCOME:${user.user_id}`,
       });
-      if (emailConfig.adminEmail) {
-        await dispatchEmail({
-          recipient: emailConfig.adminEmail,
-          recipientType: 'ADMIN',
-          emailType: 'NEW_CUSTOMER',
-          relatedId: user.user_id,
-          subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pelanggan Baru: ${user.nama}`,
-          title: 'Registrasi Pelanggan Baru',
-          recipientName: 'Admin JALENKU',
-          bodyLines: [`Pelanggan baru mendaftar: ${user.nama} (${user.email}).`],
-          uniqueKey: `ADMIN_NEW_CUST:${user.user_id}`,
-        });
-      }
+      await dispatchEmail({
+        recipient: emailConfig.adminEmail || '',
+        recipientType: 'ADMIN',
+        emailType: 'NEW_CUSTOMER',
+        relatedId: user.user_id,
+        subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pelanggan Baru: ${user.nama}`,
+        title: 'Registrasi Pelanggan Baru',
+        recipientName: 'Admin JALENKU',
+        bodyLines: [`Pelanggan baru mendaftar: ${user.nama} (${user.email}).`],
+        uniqueKey: `ADMIN_NEW_CUST:${user.user_id}`,
+      });
     }
     res.json({ user, isNew, ...(sheetsWarning ? { sheetsWarning } : {}) });
   } catch (err) {

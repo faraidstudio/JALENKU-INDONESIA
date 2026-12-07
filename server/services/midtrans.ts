@@ -546,9 +546,9 @@ export async function processMidtransNotification(payload: {
             ],
             uniqueKey: `BILL_PAID:${bill.billing_id}`,
           });
-            if (emailConfig.adminBillingEvents.onPaid && emailConfig.adminEmail) {
+          if (emailConfig.adminBillingEvents.onPaid) {
             await dispatchEmail({
-              recipient: emailConfig.adminEmail,
+              recipient: emailConfig.adminEmail || '',
               recipientType: 'ADMIN',
               emailType: 'BILLING_PAID',
               relatedId: bill.billing_id,
@@ -675,23 +675,21 @@ export async function processMidtransNotification(payload: {
       });
 
       // Admin notification email
-      if (emailConfig.adminEmail) {
-        await dispatchEmail({
-          recipient: emailConfig.adminEmail,
-          recipientType: 'ADMIN',
-          emailType: 'MANUAL_ORDER_REQUIRED',
-          relatedId: orderId,
-          subject: `Konfirmasi Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pesanan Baru ${orderId}`,
-          title: 'Pesanan Baru Menunggu Konfirmasi Admin',
-          recipientName: 'Admin JALENKU',
-          bodyLines: [
-            `Order ${orderId} dari ${order.nama_pelanggan} (${order.email}) senilai Rp ${order.total_bayar.toLocaleString('id-ID')} telah dibayar dan menunggu konfirmasi manual Admin.`,
-          ],
-          ctaLabel: 'Konfirmasi Pesanan di Admin',
-          ctaUrl: `${appUrl}/admin?tab=orders-pending`,
-          uniqueKey: `ADMIN_PAY_SUCCESS:${orderId}`,
-        });
-      }
+      await dispatchEmail({
+        recipient: emailConfig.adminEmail || '',
+        recipientType: 'ADMIN',
+        emailType: 'MANUAL_ORDER_REQUIRED',
+        relatedId: orderId,
+        subject: `Konfirmasi Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pesanan Baru ${orderId}`,
+        title: 'Pesanan Baru Menunggu Konfirmasi Admin',
+        recipientName: 'Admin JALENKU',
+        bodyLines: [
+          `Order ${orderId} dari ${order.nama_pelanggan} (${order.email}) senilai Rp ${order.total_bayar.toLocaleString('id-ID')} telah dibayar dan menunggu konfirmasi manual Admin.`,
+        ],
+        ctaLabel: 'Konfirmasi Pesanan di Admin',
+        ctaUrl: `${appUrl}/admin?tab=orders-pending`,
+        uniqueKey: `ADMIN_PAY_SUCCESS:${orderId}`,
+      });
 
       // Web Push status-bar notifications (Customer + Admin)
       void Promise.all([
@@ -747,19 +745,17 @@ export async function processMidtransNotification(payload: {
         bodyLines: [`Pesanan ${orderId} berstatus ${nextStatus}. Anda dapat membuat pesanan baru kapan saja.`],
         uniqueKey: `PAY_${nextStatus}:${orderId}`,
       });
-      if (emailConfig.adminEmail) {
-        await dispatchEmail({
-          recipient: emailConfig.adminEmail,
-          recipientType: 'ADMIN',
-          emailType: 'PAYMENT_FAILED',
-          relatedId: orderId,
-          subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pembayaran ${nextStatus}: ${orderId}`,
-          title: `Transaksi Pelanggan ${nextStatus}`,
-          recipientName: 'Admin JALENKU',
-          bodyLines: [`Pesanan ${orderId} oleh ${order.nama_pelanggan} (${order.email}) berstatus ${nextStatus}.`],
-          uniqueKey: `ADMIN_PAY_${nextStatus}:${orderId}`,
-        });
-      }
+      await dispatchEmail({
+        recipient: emailConfig.adminEmail || '',
+        recipientType: 'ADMIN',
+        emailType: 'PAYMENT_FAILED',
+        relatedId: orderId,
+        subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pembayaran ${nextStatus}: ${orderId}`,
+        title: `Transaksi Pelanggan ${nextStatus}`,
+        recipientName: 'Admin JALENKU',
+        bodyLines: [`Pesanan ${orderId} oleh ${order.nama_pelanggan} (${order.email}) berstatus ${nextStatus}.`],
+        uniqueKey: `ADMIN_PAY_${nextStatus}:${orderId}`,
+      });
       void sendUserPushNotification({
         userId: order.user_id,
         title: `Pembayaran ${nextStatus} — ${orderId}`,

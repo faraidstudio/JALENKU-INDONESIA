@@ -358,26 +358,24 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
         uniqueKey: `ORDER_CREATED:${orderId}`,
       });
 
-      if (emailConfig.adminEmail) {
-        await dispatchEmail({
-          recipient: emailConfig.adminEmail,
-          recipientType: 'ADMIN',
-          emailType: 'NEW_ORDER',
-          relatedId: orderId,
-          subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pesanan Baru ${orderId}`,
-          title: 'Pesanan Baru Masuk',
-          recipientName: 'Admin JALENKU',
-          bodyLines: [`Pelanggan ${namaPelanggan} (${email}) membuat pesanan ${orderId} senilai Rp ${totalBayar.toLocaleString('id-ID')}.`],
-          details: [
-            { label: 'Nomor Order', value: orderId },
-            { label: 'Pelanggan', value: `${namaPelanggan} (${email})` },
-            { label: 'Total Pembayaran', value: `Rp ${totalBayar.toLocaleString('id-ID')}` },
-          ],
-          ctaLabel: 'Lihat Pesanan di Admin',
-          ctaUrl: `${appUrl}/admin?tab=orders-all`,
-          uniqueKey: `ADMIN_NEW_ORDER:${orderId}`,
-        });
-      }
+      await dispatchEmail({
+        recipient: emailConfig.adminEmail || '',
+        recipientType: 'ADMIN',
+        emailType: 'NEW_ORDER',
+        relatedId: orderId,
+        subject: `Admin 𝗝𝗔𝗟𝗘𝗡𝗞𝗨 𝗜𝗡𝗗𝗢𝗡𝗘𝗦𝗜𝗔 — Pesanan Baru ${orderId}`,
+        title: 'Pesanan Baru Masuk',
+        recipientName: 'Admin JALENKU',
+        bodyLines: [`Pelanggan ${namaPelanggan} (${email}) membuat pesanan ${orderId} senilai Rp ${totalBayar.toLocaleString('id-ID')}.`],
+        details: [
+          { label: 'Nomor Order', value: orderId },
+          { label: 'Pelanggan', value: `${namaPelanggan} (${email})` },
+          { label: 'Total Pembayaran', value: `Rp ${totalBayar.toLocaleString('id-ID')}` },
+        ],
+        ctaLabel: 'Lihat Pesanan di Admin',
+        ctaUrl: `${appUrl}/admin?tab=orders-all`,
+        uniqueKey: `ADMIN_NEW_ORDER:${orderId}`,
+      });
 
       // Web Push status-bar notifications (best-effort non-blocking)
       void Promise.all([

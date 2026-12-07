@@ -25,11 +25,24 @@ function doPost(e) {
 
     // Health & Email Actions
     if (action === 'ping') {
+      var quota = null;
+      var emailPermissionError = '';
+      try {
+        quota = MailApp.getRemainingDailyQuota();
+      } catch (mailErr) {
+        emailPermissionError = mailErr && mailErr.message ? mailErr.message : String(mailErr);
+      }
+      if (emailPermissionError) {
+        return jsonResponse({
+          ok: false,
+          error: 'Izin pengiriman email GAS (MailApp) belum diberikan: ' + emailPermissionError + '. Jalankan fungsi setupDatabase() di Google Apps Script Editor, klik Review Permissions -> Allow, lalu Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.'
+        });
+      }
       return jsonResponse({
         ok: true,
         service: 'JALENKU GAS Integrated Service',
         timezone: TIMEZONE,
-        remainingDailyEmailQuota: MailApp.getRemainingDailyQuota(),
+        remainingDailyEmailQuota: quota,
         workspace: getWorkspaceBridgeConfig()
       });
     }

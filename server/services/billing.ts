@@ -157,9 +157,9 @@ export async function createBillingRecord(params: {
       });
     }
 
-    if (emailConfig.adminBillingEvents.onCreated && emailConfig.adminEmail) {
+    if (emailConfig.adminBillingEvents.onCreated) {
       await dispatchEmail({
-        recipient: emailConfig.adminEmail,
+        recipient: emailConfig.adminEmail || '',
         recipientType: 'ADMIN',
         emailType: 'BILLING_NEW',
         relatedId: bill.billing_id,
@@ -385,15 +385,12 @@ export async function runBillingReminderScheduler(forceIgnoreTimeWindow = false)
         }
       }
 
-      if (
-        res.status !== 'SKIPPED_DUPLICATE' ||
-        (res.error && res.error.includes('sama dengan email Admin'))
-      ) {
+      if (res.status !== 'SKIPPED_DUPLICATE') {
         // Admin alert for upcoming or overdue
         const notifyAdmin =
           (isOverdue && config.adminBillingEvents.onOverdue) ||
           (!isOverdue && config.adminBillingEvents.onUpcoming);
-        if (notifyAdmin && config.adminEmail) {
+        if (notifyAdmin) {
           await dispatchEmail({
             recipient: emailConfigSafe(config.adminEmail),
             recipientType: 'ADMIN',

@@ -285,11 +285,15 @@ export async function uploadFile(params: {
 
   const fileId = created.data.id!;
   if (isPublic) {
-    await drive.permissions.create({
-      fileId,
-      supportsAllDrives: true,
-      requestBody: { role: 'reader', type: 'anyone' },
-    });
+    try {
+      await drive.permissions.create({
+        fileId,
+        supportsAllDrives: true,
+        requestBody: { role: 'reader', type: 'anyone' },
+      });
+    } catch {
+      // File already created; ignore sharing override error if domain policy restricts it
+    }
   }
 
   return {
