@@ -127,7 +127,7 @@ function isUrlFetchableImageGas(url) {
 }
 
 function ensurePublicDriveLogoUrlGas(payload) {
-  var EMAIL_LOGO_VERSION = 'fa183cd9-v2';
+  var EMAIL_LOGO_VERSION = 'fa183cd9-v3';
   var EMAIL_LOGO_FILENAME = 'jalenku-chat-bubble-logo-fa183cd9.png';
   try {
     var props = PropertiesService.getScriptProperties();
@@ -139,6 +139,9 @@ function ensurePublicDriveLogoUrlGas(payload) {
         try {
           var existingFile = DriveApp.getFileById(cachedDriveId);
           if (existingFile && !existingFile.isTrashed()) {
+            try {
+              existingFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+            } catch (sErr) {}
             return cachedUrl;
           }
         } catch (fileErr) {}
@@ -147,23 +150,59 @@ function ensurePublicDriveLogoUrlGas(payload) {
       }
     }
 
-    var rootFolder = getRootDriveFolder();
-    var foldersMap = typeof ensureDriveSubfoldersMap === 'function'
-      ? ensureDriveSubfoldersMap(rootFolder, true)
-      : {};
-    var targetFolder = foldersMap['Email Assets'] || rootFolder;
+    var targetFolder = null;
+    try {
+      var rootFolder = getRootDriveFolder();
+      if (rootFolder) {
+        var foldersMap = typeof ensureDriveSubfoldersMap === 'function'
+          ? ensureDriveSubfoldersMap(rootFolder, true)
+          : {};
+        targetFolder = foldersMap['Email Assets'] || rootFolder;
+      }
+    } catch (rootErr) {}
+
+    if (!targetFolder) {
+      try {
+        var assetFolders = DriveApp.getFoldersByName('Email Assets');
+        while (assetFolders.hasNext()) {
+          var af = assetFolders.next();
+          if (!af.isTrashed()) {
+            targetFolder = af;
+            break;
+          }
+        }
+        if (!targetFolder) {
+          targetFolder = DriveApp.getRootFolder();
+        }
+      } catch (rfErr) {}
+    }
 
     var logoFile = null;
-    var existing = targetFolder.getFilesByName(EMAIL_LOGO_FILENAME);
-    while (existing.hasNext()) {
-      var candidate = existing.next();
-      if (!candidate.isTrashed() && candidate.getSize() > 100) {
-        logoFile = candidate;
-        break;
+    if (targetFolder) {
+      var existing = targetFolder.getFilesByName(EMAIL_LOGO_FILENAME);
+      while (existing.hasNext()) {
+        var candidate = existing.next();
+        if (!candidate.isTrashed() && candidate.getSize() > 100) {
+          logoFile = candidate;
+          break;
+        }
       }
     }
 
-    if (!logoFile && payload && payload.logoBase64) {
+    if (!logoFile) {
+      try {
+        var globalFiles = DriveApp.getFilesByName(EMAIL_LOGO_FILENAME);
+        while (globalFiles.hasNext()) {
+          var gf = globalFiles.next();
+          if (!gf.isTrashed() && gf.getSize() > 100) {
+            logoFile = gf;
+            break;
+          }
+        }
+      } catch (gfErr) {}
+    }
+
+    if (!logoFile && payload && payload.logoBase64 && targetFolder) {
       var mime = String(payload.logoMimeType || 'image/png');
       var bytes = Utilities.base64Decode(String(payload.logoBase64));
       var blob = Utilities.newBlob(bytes, mime, EMAIL_LOGO_FILENAME);
@@ -239,6 +278,32 @@ function resolvePublicEmailLogoUrl(payload, cfg, fallbackLogoUrl) {
   return '';
 }
 
+function buildJalenkuHtmlCodeLogoGas() {
+  return '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 auto;background:#033EDD;border-radius:10px;width:68px;height:64px;">' +
+    '<tr><td align="center" valign="middle" style="padding:5px;">' +
+    '<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="58"><tr>' +
+    '<td width="30" valign="middle" style="padding-right:4px;">' +
+    '<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="right" style="margin-bottom:2px;"><tr>' +
+    '<td style="width:18px;border:2px solid #FF8A00;border-radius:3px;padding:2px 3px;">' +
+    '<div style="width:12px;height:2px;background:#FF8A00;margin-bottom:2px;"></div>' +
+    '<div style="width:8px;height:2px;background:#FF8A00;"></div>' +
+    '</td></tr></table>' +
+    '<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="30"><tr>' +
+    '<td width="13" valign="top" style="padding-right:2px;">' +
+    '<div style="width:11px;height:10px;border:2px solid #FF8A00;border-radius:3px;text-align:center;line-height:10px;font-size:8px;font-weight:bold;color:#FF8A00;">&#9829;&#xFE0E;</div>' +
+    '</td>' +
+    '<td width="15" valign="bottom">' +
+    '<div style="width:12px;height:11px;border:2px solid #FF8A00;border-radius:3px;padding:2px 0;text-align:center;">' +
+    '<div style="width:5px;height:5px;border:2px solid #FF8A00;border-radius:50%;margin:0 auto;"></div>' +
+    '</div></td>' +
+    '</tr></table></td>' +
+    '<td width="24" align="left" valign="middle" style="font-family:\'Plus Jakarta Sans\',Arial,sans-serif;font-weight:900;font-size:10px;line-height:11px;letter-spacing:0.3px;">' +
+    '<div style="color:#FFFFFF;">JA</div>' +
+    '<div style="color:#FF8A00;">LEN</div>' +
+    '<div style="color:#FFFFFF;">KU</div>' +
+    '</td></tr></table></td></tr></table>';
+}
+
 function applyEmailLogoToHtml(htmlBody, publicLogoUrl) {
   var html = String(htmlBody || '');
   var cleanUrl = String(publicLogoUrl || '').trim();
@@ -257,11 +322,11 @@ function applyEmailLogoToHtml(htmlBody, publicLogoUrl) {
     return html;
   }
 
-  // Fallback berbasis HTML bila logo belum punya URL publik (tanpa file lampiran)
-  var badgeHtml = '<span style="display:inline-block;width:64px;height:64px;line-height:64px;text-align:center;background:#FFFFFF;color:#033EDD;font-size:22px;font-weight:900;border-radius:12px;font-family:Arial,sans-serif;">JK</span>';
-  html = html.replace(/<img\b[^>]*data-jalenku-logo="1"[^>]*>/gi, badgeHtml);
-  html = html.replace(/<img\b[^>]*\bsrc="cid:jalenkuLogo"[^>]*>/gi, badgeHtml);
-  html = html.replace(/<img\b[^>]*\bsrc="\/assets\/[^"]*"[^>]*>/gi, badgeHtml);
+  // Fallback kode HTML murni menyerupai logo Jalenku (tanpa JK & tanpa file lampiran)
+  var htmlLogo = buildJalenkuHtmlCodeLogoGas();
+  html = html.replace(/<img\b[^>]*data-jalenku-logo="1"[^>]*>/gi, htmlLogo);
+  html = html.replace(/<img\b[^>]*\bsrc="cid:jalenkuLogo"[^>]*>/gi, htmlLogo);
+  html = html.replace(/<img\b[^>]*\bsrc="\/assets\/[^"]*"[^>]*>/gi, htmlLogo);
   return html;
 }
 
