@@ -20,6 +20,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useCart } from '../contexts/CartContext';
 import { useToast } from '../contexts/ToastContext';
 import type { AppRoute } from '../components/Navbar';
+import { StoreLogo } from '../components/StoreLogo';
 import { resolveDisplayImageUrl } from '../utils/imageUrl';
 import {
   HeroOrnaments,
@@ -43,55 +44,11 @@ interface HeroSlide {
   subtitle: string;
 }
 
-const DEFAULT_HERO_SLIDES: HeroSlide[] = [
-  {
-    banner_id: 'BNR-01',
-    src: '/src/assets/images/banner_digital_hub_1796053576559.jpg',
-    alt: 'JALENKU INDONESIA Marketplace Produk Digital',
-    eyebrow: 'Marketplace Digital Resmi',
-    title: 'Pusat Produk Digital Terlengkap',
-    subtitle: 'Top up game, voucher digital, streaming & aplikasi produktivitas dalam satu platform aman.',
-  },
-  {
-    banner_id: 'BNR-02',
-    src: '/src/assets/images/banner_gaming_topup_1796053577089.jpg',
-    alt: 'Top Up Game & Voucher Resmi JALENKU',
-    eyebrow: 'Top Up & Voucher Game',
-    title: 'Proses Cepat & Terverifikasi Admin',
-    subtitle: 'Masukkan User ID & server, bayar via QRIS atau Virtual Account, pesanan segera dikonfirmasi admin.',
-  },
-  {
-    banner_id: 'BNR-03',
-    src: '/src/assets/images/banner_streaming_cinema_1796053578312.jpg',
-    alt: 'Layanan Streaming & Hiburan Premium',
-    eyebrow: 'Streaming & Hiburan',
-    title: 'Langganan Hiburan Harga Bersahabat',
-    subtitle: 'Kelola masa aktif langganan dan perpanjangan mudah langsung dari dashboard akun.',
-  },
-  {
-    banner_id: 'BNR-04',
-    src: '/src/assets/images/banner_cloud_productivity_1796053578452.jpg',
-    alt: 'Aplikasi Premium & Cloud Produktivitas',
-    eyebrow: 'Aplikasi & Software Resmi',
-    title: 'Produktivitas Maksimal Tanpa Ribet',
-    subtitle: 'Lisensi resmi dan aktivasi akun diproses admin lalu dikirim ke riwayat pesanan & email.',
-  },
-  {
-    banner_id: 'BNR-05',
-    src: '/src/assets/images/hero_digital_marketplace_1795968735786.jpg',
-    alt: 'Poin Reward & Voucher Diskon JALENKU',
-    eyebrow: 'Loyalitas Pelanggan',
-    title: 'Kumpulkan Poin di Setiap Pembelian',
-    subtitle: 'Tukarkan poin reward menjadi voucher diskon eksklusif untuk transaksi berikutnya.',
-  },
-];
-
 function mapBannerRecordsToSlides(records?: BannerSlideRecord[]): HeroSlide[] {
-  if (!records || records.length === 0) return DEFAULT_HERO_SLIDES;
+  if (!records || records.length === 0) return [];
   const active = [...records]
     .filter((b) => b.status === 'AKTIF' && Boolean(b.gambar))
     .sort((a, b) => Number(a.urutan || 0) - Number(b.urutan || 0));
-  if (active.length === 0) return DEFAULT_HERO_SLIDES;
   return active.map((b) => ({
     banner_id: b.banner_id,
     src: b.gambar,
@@ -291,121 +248,158 @@ export function HomePage({ onNavigate, onSelectProduct, onGoCheckout }: HomePage
 
             {/* Right Auto-Sliding Multi-Image Hero Banner */}
             <div className="lg:col-span-7 min-w-0 w-full">
-              <div
-                className="relative w-full overflow-hidden rounded-2xl border border-white/15 bg-[#021038] shadow-2xl shadow-blue-950/50"
-                onMouseEnter={() => setCarouselPaused(true)}
-                onMouseLeave={() => setCarouselPaused(false)}
-                onFocus={() => setCarouselPaused(true)}
-                onBlur={() => setCarouselPaused(false)}
-                onTouchStart={(e) => {
-                  setCarouselPaused(true);
-                  touchStartX.current = e.touches[0]?.clientX ?? null;
-                }}
-                onTouchEnd={(e) => {
-                  const startX = touchStartX.current;
-                  const endX = e.changedTouches[0]?.clientX ?? null;
-                  if (startX !== null && endX !== null) {
-                    const diff = startX - endX;
-                    if (Math.abs(diff) > 40) {
-                      if (diff > 0) nextSlide();
-                      else prevSlide();
-                    }
-                  }
-                  touchStartX.current = null;
-                  setCarouselPaused(false);
-                }}
-                role="region"
-                aria-roledescription="carousel"
-                aria-label="Banner Promosi Produk Digital JALENKU"
-              >
+              {loading && bannerRecords === undefined ? (
                 <div
-                  className="flex transition-transform duration-700 ease-out will-change-transform"
-                  style={{ transform: `translate3d(-${safeActiveSlide * 100}%, 0, 0)` }}
+                  aria-busy="true"
+                  aria-label="Memuat banner toko"
+                  className="relative w-full aspect-[16/10] sm:aspect-[16/9] overflow-hidden rounded-2xl border border-white/15 bg-[#021038] shadow-2xl shadow-blue-950/50 animate-pulse"
                 >
-                  {slides.map((slide) => {
-                    const failKey = `${slide.banner_id}:${slide.src}`;
-                    const resolvedSrc = resolveDisplayImageUrl(slide.src, 'w1600');
-                    return (
-                      <div
-                        key={slide.banner_id}
-                        className="w-full shrink-0 relative aspect-[16/10] sm:aspect-[16/9] bg-gradient-to-br from-[#021244] via-[#07267D] to-[#033EDD]"
-                      >
-                        {!failedSlides[failKey] && resolvedSrc ? (
-                          <img
-                            src={resolvedSrc}
-                            alt={slide.alt}
-                            referrerPolicy="no-referrer"
-                            onError={() => setFailedSlides((prev) => ({ ...prev, [failKey]: true }))}
-                            className="w-full h-full object-cover select-none"
-                            draggable={false}
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center p-6 text-blue-200/70">
-                            <Sparkles className="w-12 h-12" />
-                          </div>
-                        )}
-
-                        {/* Contrast Scrim & Slide Caption */}
-                        <div className="absolute inset-0 bg-gradient-to-t from-[#020E36]/95 via-[#020E36]/35 to-transparent flex flex-col justify-end p-4 sm:p-6 lg:p-7">
-                          <div className="max-w-lg">
-                            <div className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-[#FB923C]">
-                              {slide.eyebrow}
+                  <div className="absolute inset-0 bg-gradient-to-br from-[#021244] via-[#07267D]/70 to-[#033EDD]/40" />
+                  <div className="absolute inset-0 flex flex-col justify-end p-4 sm:p-6 lg:p-7 gap-2.5">
+                    <div className="h-3 w-28 rounded bg-white/15" />
+                    <div className="h-6 w-2/3 rounded bg-white/20" />
+                    <div className="h-4 w-1/2 rounded bg-white/10" />
+                  </div>
+                </div>
+              ) : slides.length === 0 ? (
+                <div className="relative w-full aspect-[16/10] sm:aspect-[16/9] overflow-hidden rounded-2xl border border-white/15 bg-gradient-to-br from-[#021244] via-[#07267D] to-[#033EDD] shadow-2xl shadow-blue-950/50 flex flex-col justify-between p-5 sm:p-7 lg:p-8">
+                  <div className="flex items-center gap-3">
+                    <StoreLogo src={appConfig?.logoUrl} alt={appConfig?.appName || 'JALENKU INDONESIA'} size="lg" />
+                    <div>
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-[#FB923C]">
+                        Marketplace Digital Terpercaya
+                      </div>
+                      <div className="text-base sm:text-lg font-extrabold text-white font-display">
+                        {appConfig?.appName || 'JALENKU INDONESIA'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="max-w-lg">
+                    <h2 className="text-lg sm:text-2xl font-bold text-white leading-snug font-display">
+                      {appConfig?.tagline || 'Pusat Pembelian Produk Digital Murah, Mudah, Cepat, dan Terpercaya.'}
+                    </h2>
+                    <p className="mt-2 text-xs sm:text-sm text-blue-100/85">
+                      Top up game, voucher digital, aplikasi premium, &amp; layanan streaming dengan proses verifikasi cepat.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  className="relative w-full overflow-hidden rounded-2xl border border-white/15 bg-[#021038] shadow-2xl shadow-blue-950/50"
+                  onMouseEnter={() => setCarouselPaused(true)}
+                  onMouseLeave={() => setCarouselPaused(false)}
+                  onFocus={() => setCarouselPaused(true)}
+                  onBlur={() => setCarouselPaused(false)}
+                  onTouchStart={(e) => {
+                    setCarouselPaused(true);
+                    touchStartX.current = e.touches[0]?.clientX ?? null;
+                  }}
+                  onTouchEnd={(e) => {
+                    const startX = touchStartX.current;
+                    const endX = e.changedTouches[0]?.clientX ?? null;
+                    if (startX !== null && endX !== null) {
+                      const diff = startX - endX;
+                      if (Math.abs(diff) > 40) {
+                        if (diff > 0) nextSlide();
+                        else prevSlide();
+                      }
+                    }
+                    touchStartX.current = null;
+                    setCarouselPaused(false);
+                  }}
+                  role="region"
+                  aria-roledescription="carousel"
+                  aria-label="Banner Promosi Produk Digital JALENKU"
+                >
+                  <div
+                    className="flex transition-transform duration-700 ease-out will-change-transform"
+                    style={{ transform: `translate3d(-${safeActiveSlide * 100}%, 0, 0)` }}
+                  >
+                    {slides.map((slide) => {
+                      const failKey = `${slide.banner_id}:${slide.src}`;
+                      const resolvedSrc = resolveDisplayImageUrl(slide.src, 'w1600');
+                      return (
+                        <div
+                          key={slide.banner_id}
+                          className="w-full shrink-0 relative aspect-[16/10] sm:aspect-[16/9] bg-gradient-to-br from-[#021244] via-[#07267D] to-[#033EDD]"
+                        >
+                          {!failedSlides[failKey] && resolvedSrc ? (
+                            <img
+                              src={resolvedSrc}
+                              alt={slide.alt}
+                              referrerPolicy="no-referrer"
+                              onError={() => setFailedSlides((prev) => ({ ...prev, [failKey]: true }))}
+                              className="w-full h-full object-cover select-none"
+                              draggable={false}
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center p-6 text-blue-200/70">
+                              <Sparkles className="w-12 h-12" />
                             </div>
-                            <h2 className="mt-1 text-base sm:text-xl lg:text-2xl font-bold text-white leading-snug font-display">
-                              {slide.title}
-                            </h2>
-                            <p className="mt-1 text-xs sm:text-sm text-blue-100/90 line-clamp-2">
-                              {slide.subtitle}
-                            </p>
+                          )}
+
+                          {/* Contrast Scrim & Slide Caption */}
+                          <div className="absolute inset-0 bg-gradient-to-t from-[#020E36]/95 via-[#020E36]/35 to-transparent flex flex-col justify-end p-4 sm:p-6 lg:p-7">
+                            <div className="max-w-lg">
+                              <div className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-[#FB923C]">
+                                {slide.eyebrow}
+                              </div>
+                              <h2 className="mt-1 text-base sm:text-xl lg:text-2xl font-bold text-white leading-snug font-display">
+                                {slide.title}
+                              </h2>
+                              <p className="mt-1 text-xs sm:text-sm text-blue-100/90 line-clamp-2">
+                                {slide.subtitle}
+                              </p>
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Prev / Next Controls */}
-                {slides.length > 1 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={prevSlide}
-                      aria-label="Banner sebelumnya"
-                      className="absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#021244]/75 hover:bg-[#021244] text-white border border-white/20 flex items-center justify-center backdrop-blur-xs transition-colors"
-                    >
-                      <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={nextSlide}
-                      aria-label="Banner berikutnya"
-                      className="absolute right-2.5 sm:right-3 top-1/2 -translate-y-1/2 w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#021244]/75 hover:bg-[#021244] text-white border border-white/20 flex items-center justify-center backdrop-blur-xs transition-colors"
-                    >
-                      <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" />
-                    </button>
-                  </>
-                )}
-
-                {/* Slide Counter & Progress Bars */}
-                <div className="absolute bottom-3.5 right-3.5 sm:bottom-5 sm:right-5 flex items-center gap-2 z-10">
-                  <div className="flex items-center gap-1.5 bg-[#021244]/75 backdrop-blur-xs px-2.5 py-1.5 rounded-xl border border-white/15">
-                    {slides.map((s, idx) => (
-                      <button
-                        key={s.banner_id}
-                        type="button"
-                        onClick={() => goToSlide(idx)}
-                        aria-label={`Pilih banner ${idx + 1}`}
-                        className={`h-1.5 rounded-full transition-all duration-300 ${
-                          safeActiveSlide === idx ? 'w-6 bg-[#F97316]' : 'w-2 bg-white/40 hover:bg-white/70'
-                        }`}
-                      />
-                    ))}
+                      );
+                    })}
                   </div>
-                  <span className="hidden sm:inline-block text-[11px] font-semibold text-blue-100 bg-[#021244]/75 px-2.5 py-1 rounded-xl border border-white/15 tabular-nums">
-                    {safeActiveSlide + 1} / {slides.length}
-                  </span>
+
+                  {/* Prev / Next Controls */}
+                  {slides.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={prevSlide}
+                        aria-label="Banner sebelumnya"
+                        className="absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#021244]/75 hover:bg-[#021244] text-white border border-white/20 flex items-center justify-center backdrop-blur-xs transition-colors"
+                      >
+                        <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={nextSlide}
+                        aria-label="Banner berikutnya"
+                        className="absolute right-2.5 sm:right-3 top-1/2 -translate-y-1/2 w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#021244]/75 hover:bg-[#021244] text-white border border-white/20 flex items-center justify-center backdrop-blur-xs transition-colors"
+                      >
+                        <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" />
+                      </button>
+                    </>
+                  )}
+
+                  {/* Slide Counter & Progress Bars */}
+                  <div className="absolute bottom-3.5 right-3.5 sm:bottom-5 sm:right-5 flex items-center gap-2 z-10">
+                    <div className="flex items-center gap-1.5 bg-[#021244]/75 backdrop-blur-xs px-2.5 py-1.5 rounded-xl border border-white/15">
+                      {slides.map((s, idx) => (
+                        <button
+                          key={s.banner_id}
+                          type="button"
+                          onClick={() => goToSlide(idx)}
+                          aria-label={`Pilih banner ${idx + 1}`}
+                          className={`h-1.5 rounded-full transition-all duration-300 ${
+                            safeActiveSlide === idx ? 'w-6 bg-[#F97316]' : 'w-2 bg-white/40 hover:bg-white/70'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <span className="hidden sm:inline-block text-[11px] font-semibold text-blue-100 bg-[#021244]/75 px-2.5 py-1 rounded-xl border border-white/15 tabular-nums">
+                      {safeActiveSlide + 1} / {slides.length}
+                    </span>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           </div>
 

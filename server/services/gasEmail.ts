@@ -465,6 +465,8 @@ export function renderEmailHtml(params: {
   primaryColor?: string;
   footerText?: string;
   logoUrl?: string;
+  highlightTitle?: string;
+  highlightBox?: string;
 }): string {
   const color = params.primaryColor || '#033EDD';
   const rowsHtml = (params.details || [])
@@ -473,6 +475,10 @@ export function renderEmailHtml(params: {
         `<tr><td style="padding:8px 0;color:#64748B;font-size:13px;border-bottom:1px solid #E2E8F0;">${escapeHtml(d.label)}</td><td style="padding:8px 0;color:#0F172A;font-size:13px;font-weight:600;text-align:right;border-bottom:1px solid #E2E8F0;">${escapeHtml(d.value)}</td></tr>`
     )
     .join('');
+
+  const noteBoxHtml = params.highlightBox
+    ? `<div style="margin:18px 0;padding:14px 16px;border-radius:10px;background:#EFF6FF;border:1px solid #BFDBFE;font-size:13px;line-height:1.6;color:#1E3A8A;"><div style="font-weight:700;margin-bottom:4px;">${escapeHtml(params.highlightTitle || 'Catatan Admin')}</div><div>${highlightBrandHtml(escapeHtml(params.highlightBox), '#1E3A8A')}</div></div>`
+    : '';
 
   const ctaHtml = params.ctaLabel && params.ctaUrl
     ? `<div style="margin:24px 0;"><a href="${escapeHtml(params.ctaUrl)}" style="display:inline-block;background:${color};color:#FFFFFF;text-decoration:none;font-weight:600;font-size:14px;padding:12px 24px;border-radius:8px;">${escapeHtml(params.ctaLabel)}</a></div>`
@@ -500,6 +506,7 @@ export function renderEmailHtml(params: {
       <h2 style="margin:0 0 12px;font-size:20px;font-weight:700;color:#0F172A;">${highlightBrandHtml(escapeHtml(params.title))}</h2>
       <p style="margin:0 0 16px;font-size:14px;color:#334155;">Halo ${escapeHtml(params.recipientName)},</p>
       ${params.bodyLines.map((l) => `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#334155;">${highlightBrandHtml(escapeHtml(l), '#0F172A')}</p>`).join('')}
+      ${noteBoxHtml}
       ${rowsHtml ? `<table style="width:100%;border-collapse:collapse;margin:18px 0;">${rowsHtml}</table>` : ''}
       ${ctaHtml}
     </div>
@@ -596,6 +603,9 @@ export async function dispatchEmail(params: {
   recipientName: string;
   bodyLines: string[];
   details?: Array<{ label: string; value: string }>;
+  highlightTitle?: string;
+  highlightBox?: string;
+  adminNote?: string;
   ctaLabel?: string;
   ctaUrl?: string;
   uniqueKey: string;
@@ -689,6 +699,7 @@ export async function dispatchEmail(params: {
   const publicDriveLogoUrl = await ensureBackendPublicEmailLogoUrl(effectiveEmailLogoSetting, settings);
   const resolvedEmailLogoSetting = publicDriveLogoUrl || effectiveEmailLogoSetting;
   const logoPayload = resolveEmailLogoPayload(resolvedEmailLogoSetting);
+  const adminNoteText = String(params.adminNote || params.highlightBox || '').trim();
   const customTpl =
     params.recipientType === 'ADMIN'
       ? config.customTemplates?.[`ADMIN_${params.emailType}`]
@@ -698,12 +709,18 @@ export async function dispatchEmail(params: {
     ? customTpl.bodyHtml
         .replace(/\{\{nama\}\}/g, escapeHtml(params.recipientName))
         .replace(/\{\{related_id\}\}/g, escapeHtml(params.relatedId))
+        .replace(/\{\{order_id\}\}/g, escapeHtml(params.relatedId))
+        .replace(/\{\{billing_id\}\}/g, escapeHtml(params.relatedId))
+        .replace(/\{\{catatan_admin\}\}/g, escapeHtml(adminNoteText))
+        .replace(/\{\{admin_note\}\}/g, escapeHtml(adminNoteText))
         .replace(/\{\{logo_url\}\}/g, escapeHtml(publicDriveLogoUrl || logoPayload.resolvedUrl))
     : renderEmailHtml({
         title: params.title,
         recipientName: params.recipientName,
         bodyLines: params.bodyLines,
         details: params.details,
+        highlightTitle: params.highlightTitle,
+        highlightBox: params.highlightBox,
         ctaLabel: params.ctaLabel,
         ctaUrl: params.ctaUrl,
         primaryColor: config.primaryColor,
@@ -772,6 +789,9 @@ export async function dispatchEmail(params: {
         title: params.title,
         bodyLines: params.bodyLines,
         details: params.details,
+        highlightTitle: params.highlightTitle,
+        highlightBox: params.highlightBox,
+        templateData: adminNoteText ? { catatan: adminNoteText } : undefined,
         ctaLabel: params.ctaLabel,
         ctaUrl: params.ctaUrl,
         htmlBody,

@@ -9,7 +9,7 @@ export interface StorefrontBootstrapPayload {
 }
 
 const SNAPSHOT_STORAGE_KEY = 'jalenku_storefront_snapshot_v1';
-const MEMORY_TTL_MS = 60_000;
+const MEMORY_TTL_MS = 15_000;
 const SNAPSHOT_MAX_AGE_MS = 10 * 60_000;
 
 let cachedPayload: StorefrontBootstrapPayload | null = null;
@@ -91,7 +91,9 @@ export async function fetchStorefrontBootstrap(options?: {
     return inFlightPromise;
   }
 
-  const request = apiRequest<StorefrontBootstrapPayload>('/api/public/bootstrap')
+  const request = apiRequest<StorefrontBootstrapPayload>('/api/public/bootstrap', {
+    cache: 'no-store',
+  })
     .then((data) => {
       cachedPayload = data;
       cachedAt = Date.now();

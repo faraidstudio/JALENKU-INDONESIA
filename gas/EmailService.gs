@@ -327,6 +327,8 @@ function applyEmailLogoToHtml(htmlBody, publicLogoUrl) {
   html = html.replace(/<img\b[^>]*data-jalenku-logo="1"[^>]*>/gi, htmlLogo);
   html = html.replace(/<img\b[^>]*\bsrc="cid:jalenkuLogo"[^>]*>/gi, htmlLogo);
   html = html.replace(/<img\b[^>]*\bsrc="\/assets\/[^"]*"[^>]*>/gi, htmlLogo);
+  html = html.replace(/<img\b[^>]*\bsrc="https?:\/\/(?:localhost|127\.0\.0\.1)[^"]*"[^>]*>/gi, htmlLogo);
+  html = html.replace(/<img\b[^>]*\bsrc="https?:\/\/ais-dev-[^"]*"[^>]*>/gi, htmlLogo);
   return html;
 }
 
@@ -347,6 +349,10 @@ function buildPlainTextEmailBody(payload, htmlBody) {
       lines.push(String(payload.bodyLines[i]));
     }
   }
+  if (payload && payload.highlightBox) {
+    lines.push('');
+    lines.push((payload.highlightTitle ? String(payload.highlightTitle) + ': ' : 'Catatan Admin: ') + String(payload.highlightBox));
+  }
   if (payload && Array.isArray(payload.details) && payload.details.length > 0) {
     lines.push('');
     for (var j = 0; j < payload.details.length; j++) {
@@ -366,11 +372,16 @@ function buildPlainTextEmailBody(payload, htmlBody) {
     .replace(/<\/(p|div|tr|h1|h2|h3|li)>/gi, '\n')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#39;/g, "'")
+    .replace(/&#9829;&#xFE0E;/gi, '')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
+    .replace(/[ \t]+/g, ' ')
     .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   return stripped || 'Jalenku Indonesia';

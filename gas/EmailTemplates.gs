@@ -173,11 +173,14 @@ function resolveEmailContentByType(payload, cfg) {
   if (customTpl && customTpl.bodyHtml) {
     var customSubject = formatEmailSubjectGas(customTpl.subject || payload.subject || (BOLD_BRAND_SUBJECT_GAS + ' — ' + emailType));
     var resolvedCustomLogo = resolveGasLogoUrl(cfg && cfg.emailLogoUrl, appUrl);
+    var adminNoteVal = String(payload.highlightBox || (payload.templateData && payload.templateData.catatan) || '');
     var customBody = String(customTpl.bodyHtml)
       .replace(/\{\{nama\}\}/g, escapeHtmlGas(recipientName))
       .replace(/\{\{related_id\}\}/g, escapeHtmlGas(relatedId))
       .replace(/\{\{order_id\}\}/g, escapeHtmlGas(relatedId))
       .replace(/\{\{billing_id\}\}/g, escapeHtmlGas(relatedId))
+      .replace(/\{\{catatan_admin\}\}/g, escapeHtmlGas(adminNoteVal))
+      .replace(/\{\{admin_note\}\}/g, escapeHtmlGas(adminNoteVal))
       .replace(/\{\{logo_url\}\}/g, escapeHtmlGas(resolvedCustomLogo));
     return {
       subject: customSubject,
@@ -366,8 +369,8 @@ function resolveEmailContentByType(payload, cfg) {
       recipientName: recipientName,
       bodyLines: payload.bodyLines || tpl.bodyLines,
       details: payload.details || d.details || [],
-      highlightTitle: tpl.highlightTitle,
-      highlightBox: tpl.highlightBox,
+      highlightTitle: payload.highlightTitle || tpl.highlightTitle,
+      highlightBox: payload.highlightBox || tpl.highlightBox,
       ctaLabel: payload.ctaLabel || tpl.ctaLabel,
       ctaUrl: payload.ctaUrl || tpl.ctaUrl
     }, cfg, appUrl)

@@ -10,7 +10,11 @@ import {
   upsertSheetRow,
   withLock,
 } from '../services/googleSheets.js';
-import { createSnapTransaction } from '../services/midtrans.js';
+import {
+  createSnapTransaction,
+  recordSelectedPaymentChannel,
+  syncPendingOrderFromMidtrans,
+} from '../services/midtrans.js';
 import { dispatchEmail } from '../services/gasEmail.js';
 import { sendUserPushNotification } from '../services/webPush.js';
 import { markNotificationRead } from '../services/notifications.js';
@@ -83,13 +87,28 @@ customerRouter.get('/customer/orders', async (req: AuthedRequest, res) => {
   try {
     const user = req.userRecord!;
     await prefetchSheets(['Orders', 'Order_Items', 'Digital_Stock']);
-    const [orders, items, stocks] = await Promise.all([
+    const [rawOrders, items, stocks] = await Promise.all([
       readSheet<OrderRecord>('Orders'),
       readSheet<OrderItemRecord>('Order_Items'),
       readSheet<DigitalStockRecord>('Digital_Stock'),
     ]);
 
-    const myRawOrders = await enrichOrdersWithMetadata(orders.filter((o) => o.user_id === user.user_id));
+    const userOrders = rawOrders
+      .filter((o) => o.user_id === user.user_id)
+      .sort((a, b) => b.tanggal_order.localeCompare(a.tanggal_order));
+
+    // Sync recent pending real Midtrans orders so selected payment method/VA is visible even if user closed mid-flow
+    const pendingToSync = userOrders
+      .filter((o) => o.payment_status === 'PENDING' && !String(o.snap_token || '').startsWith('TEST-SNAP-'))
+      .slice(0, 5);
+    if (pendingToSync.length > 0) {
+      await Promise.all(pendingToSync.map((o) => syncPendingOrderFromMidtrans(o)));
+    }
+
+    const latestOrders = pendingToSync.length > 0 ? await readSheet<OrderRecord>('Orders') : rawOrders;
+    const myRawOrders = await enrichOrdersWithMetadata(
+      latestOrders.filter((o) => o.user_id === user.user_id)
+    );
     const myOrders = myRawOrders
       .sort((a, b) => b.tanggal_order.localeCompare(a.tanggal_order))
       .map((o) => ({
@@ -107,6 +126,35 @@ customerRouter.get('/customer/orders', async (req: AuthedRequest, res) => {
   }
 });
 
+customerRouter.post('/customer/orders/:orderId/payment-selection', async (req: AuthedRequest, res) => {
+  try {
+    const user = req.userRecord!;
+    const updated = await recordSelectedPaymentChannel(String(req.params.orderId), user.user_id, {
+      payment_type: typeof req.body.payment_type === 'string' ? req.body.payment_type : undefined,
+      va_numbers: Array.isArray(req.body.va_numbers) ? req.body.va_numbers : undefined,
+      permata_va_number: typeof req.body.permata_va_number === 'string' ? req.body.permata_va_number : undefined,
+      biller_code: typeof req.body.biller_code === 'string' ? req.body.biller_code : undefined,
+      bill_key: typeof req.body.bill_key === 'string' ? req.body.bill_key : undefined,
+      payment_code: typeof req.body.payment_code === 'string' ? req.body.payment_code : undefined,
+      store: typeof req.body.store === 'string' ? req.body.store : undefined,
+      bank: typeof req.body.bank === 'string' ? req.body.bank : undefined,
+      acquirer: typeof req.body.acquirer === 'string' ? req.body.acquirer : undefined,
+      masked_card: typeof req.body.masked_card === 'string' ? req.body.masked_card : undefined,
+      expiry_time: typeof req.body.expiry_time === 'string' ? req.body.expiry_time : undefined,
+      pdf_url: typeof req.body.pdf_url === 'string' ? req.body.pdf_url : undefined,
+      transaction_id: typeof req.body.transaction_id === 'string' ? req.body.transaction_id : undefined,
+      isSandboxMode: Boolean(req.body.isSandboxMode),
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+      return;
+    }
+    res.json({ order: updated });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan pilihan metode pembayaran' });
+  }
+});
+
 customerRouter.post('/customer/orders/:orderId/repay', async (req: AuthedRequest, res) => {
   try {
     const user = req.userRecord!;
@@ -117,7 +165,7 @@ customerRouter.post('/customer/orders/:orderId/repay', async (req: AuthedRequest
       return;
     }
     if (order.payment_status !== 'PENDING') {
-      res.status(400).json({ error: 'Hanya pesanan PENDING yang dapat dibayar ulang.' });
+      res.status(400).json({ error: 'Hanya pesanan Menunggu Pembayaran yang dapat dibayar ulang.' });
       return;
     }
     res.json({

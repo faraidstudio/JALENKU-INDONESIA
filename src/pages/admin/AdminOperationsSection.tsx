@@ -22,7 +22,18 @@ import {
   getWibFileDate,
   getWibStampLabel,
 } from '../../utils/excelExport';
-import type { OrderItemRecord, OrderRecord, SubscriptionRecord, UserRecord } from '../../types';
+import {
+  formatPaymentMethodLabel,
+  getUnifiedOrderStatus,
+  getUnifiedOrderStatusMeta,
+} from '../../utils/orderStatus';
+import type {
+  OrderItemRecord,
+  OrderRecord,
+  SubscriptionRecord,
+  UnifiedOrderStatus,
+  UserRecord,
+} from '../../types';
 
 interface AdminOrder extends OrderRecord {
   items: OrderItemRecord[];
@@ -38,7 +49,15 @@ interface AdminCustomer extends UserRecord {
 export function AdminOperationsSection({
   tab,
 }: {
-  tab: 'orders-all' | 'orders-pending' | 'orders-success' | 'orders-processing' | 'customers' | 'subscriptions' | 'renewals';
+  tab:
+    | 'orders-all'
+    | 'orders-pending'
+    | 'orders-success'
+    | 'orders-processing'
+    | 'orders-failed'
+    | 'customers'
+    | 'subscriptions'
+    | 'renewals';
 }) {
   const { user: currentUser } = useAuth();
   const { showToast, confirmAction } = useToast();
@@ -46,11 +65,12 @@ export function AdminOperationsSection({
   const [customers, setCustomers] = useState<AdminCustomer[]>([]);
   const [subscriptions, setSubscriptions] = useState<SubscriptionRecord[]>([]);
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | UnifiedOrderStatus>('ALL');
   const [actionBusy, setActionBusy] = useState(false);
+  const [processingOrderId, setProcessingOrderId] = useState<string | null>(null);
 
-  // Professional Process & Confirmation Modal (Optional Note)
+  // Popup Form Catatan Opsional — HANYA muncul saat admin mengkonfirmasi SELESAI
   const [fulfillOrder, setFulfillOrder] = useState<AdminOrder | null>(null);
-  const [fulfillStatus, setFulfillStatus] = useState<'DIPROSES' | 'SELESAI'>('DIPROSES');
   const [fulfillSendEmail, setFulfillSendEmail] = useState(true);
   const [fulfillResult, setFulfillResult] = useState('');
 
@@ -111,6 +131,38 @@ export function AdminOperationsSection({
     return () => window.removeEventListener('keydown', onKey);
   }, [actionBusy]);
 
+  const handleDirectMarkProcessing = async (order: AdminOrder) => {
+    setProcessingOrderId(order.order_id);
+    try {
+      const res = await apiRequest<{
+        order: AdminOrder;
+        emailResult?: { ok: boolean; status: string; error?: string };
+      }>(`/api/admin/orders/${order.order_id}/fulfill`, {
+        method: 'POST',
+        body: JSON.stringify({
+          status: 'DIPROSES',
+          result: '',
+          sendEmail: true,
+        }),
+      });
+      invalidateAdminCache('/api/admin/orders');
+      invalidateAdminCache('/api/admin/subscriptions');
+      invalidateAdminCache('/api/admin/stats');
+      const emailSent = res.emailResult?.ok && res.emailResult?.status === 'SENT';
+      showToast(
+        `Pesanan ${order.order_id} ditandai Sedang Diproses${
+          emailSent ? ' & notifikasi email terkirim.' : '.'
+        }`,
+        'success'
+      );
+      await loadData(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal mengubah status pesanan', 'error');
+    } finally {
+      setProcessingOrderId(null);
+    }
+  };
+
   const submitOrderConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fulfillOrder) return;
@@ -122,7 +174,7 @@ export function AdminOperationsSection({
       }>(`/api/admin/orders/${fulfillOrder.order_id}/fulfill`, {
         method: 'POST',
         body: JSON.stringify({
-          status: fulfillStatus,
+          status: 'SELESAI',
           result: fulfillResult.trim(),
           sendEmail: fulfillSendEmail,
         }),
@@ -131,10 +183,9 @@ export function AdminOperationsSection({
       invalidateAdminCache('/api/admin/subscriptions');
       invalidateAdminCache('/api/admin/stats');
       const noteSuffix = fulfillResult.trim() ? ' dengan catatan admin' : '';
-      const statusLabel = fulfillStatus === 'DIPROSES' ? 'ditandai sedang diproses' : 'dikonfirmasi selesai';
       const emailSent = res.emailResult?.ok && res.emailResult?.status === 'SENT';
       showToast(
-        `Pesanan ${fulfillOrder.order_id} ${statusLabel}${noteSuffix}${
+        `Pesanan ${fulfillOrder.order_id} dikonfirmasi selesai${noteSuffix}${
           fulfillSendEmail
             ? emailSent
               ? ' & email notifikasi terkirim.'
@@ -147,7 +198,7 @@ export function AdminOperationsSection({
       setFulfillResult('');
       await loadData(true);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal memproses pesanan', 'error');
+      showToast(err instanceof Error ? err.message : 'Gagal menyelesaikan pesanan', 'error');
     } finally {
       setActionBusy(false);
     }
@@ -630,12 +681,14 @@ export function AdminOperationsSection({
     );
   }
 
-  // Orders Views
+  // Orders Views — 4 Unified Statuses: Menunggu, Sedang Diproses, Selesai, Batal / Gagal
   const filteredOrders = orders.filter((o) => {
-    if (tab === 'orders-pending' && o.payment_status !== 'PENDING') return false;
-    if (tab === 'orders-success' && o.payment_status !== 'BERHASIL') return false;
-    if (tab === 'orders-processing' && o.fulfillment_status !== 'MENUNGGU_PROSES' && o.fulfillment_status !== 'DIPROSES')
-      return false;
+    const unified = getUnifiedOrderStatus(o);
+    if (tab === 'orders-pending' && unified !== 'MENUNGGU') return false;
+    if (tab === 'orders-processing' && unified !== 'DIPROSES') return false;
+    if (tab === 'orders-success' && unified !== 'SELESAI') return false;
+    if (tab === 'orders-failed' && unified !== 'GAGAL') return false;
+    if (tab === 'orders-all' && statusFilter !== 'ALL' && unified !== statusFilter) return false;
     if (search) {
       const q = search.toLowerCase();
       return (
@@ -649,11 +702,13 @@ export function AdminOperationsSection({
 
   const orderTabTitle =
     tab === 'orders-pending'
-      ? 'Transaksi Pending'
-      : tab === 'orders-success'
-      ? 'Transaksi Berhasil'
+      ? 'Pesanan Menunggu'
       : tab === 'orders-processing'
-      ? 'Pesanan Membutuhkan Proses Manual'
+      ? 'Sedang Diproses'
+      : tab === 'orders-success'
+      ? 'Pesanan Selesai'
+      : tab === 'orders-failed'
+      ? 'Pesanan Batal / Gagal'
       : 'Semua Transaksi';
 
   const exportOrdersExcel = async () => {
@@ -749,7 +804,34 @@ export function AdminOperationsSection({
         </div>
       </div>
 
-      {/* Professional Order Process & Confirmation Modal (with Optional Admin Note Form) */}
+      {tab === 'orders-all' && (
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              { id: 'ALL', label: 'Semua' },
+              { id: 'MENUNGGU', label: 'Menunggu' },
+              { id: 'DIPROSES', label: 'Sedang Diproses' },
+              { id: 'SELESAI', label: 'Selesai' },
+              { id: 'GAGAL', label: 'Batal / Gagal' },
+            ] as const
+          ).map((pill) => (
+            <button
+              key={pill.id}
+              type="button"
+              onClick={() => setStatusFilter(pill.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                statusFilter === pill.id
+                  ? 'bg-[#033EDD] text-white'
+                  : 'bg-white dark:bg-[#091536] border border-slate-200 dark:border-blue-900/60 text-slate-600 dark:text-slate-300 hover:border-[#033EDD]'
+              }`}
+            >
+              {pill.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Popup Form Catatan Opsional — Hanya muncul saat Admin mengkonfirmasi pesanan Selesai */}
       {fulfillOrder && (
         <div
           className="fixed inset-0 z-[105] bg-[#020B2B]/70 backdrop-blur-md flex items-center justify-center p-4"
@@ -771,8 +853,8 @@ export function AdminOperationsSection({
                     <CheckCircle2 className="w-5 h-5" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#033EDD] dark:text-blue-400">
-                      Proses &amp; Konfirmasi Pesanan
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                      Konfirmasi Pesanan Selesai
                     </div>
                     <h3 className="text-base sm:text-lg font-bold text-[#041954] dark:text-white font-display truncate">
                       Order {fulfillOrder.order_id}
@@ -824,47 +906,12 @@ export function AdminOperationsSection({
                 </div>
                 {fulfillOrder.catatan && (
                   <div className="pt-2 border-t border-slate-200 dark:border-blue-900/50">
-                    <span className="text-slate-500 dark:text-slate-400 block mb-0.5">Info / Catatan Order Saat Ini:</span>
+                    <span className="text-slate-500 dark:text-slate-400 block mb-0.5">Info / Catatan Order Pembeli:</span>
                     <p className="text-slate-700 dark:text-slate-200 break-words leading-relaxed">
                       {fulfillOrder.catatan}
                     </p>
                   </div>
                 )}
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#041954] dark:text-slate-200 mb-1.5">
-                  Tindakan / Status Pesanan
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setFulfillStatus('DIPROSES')}
-                    className={`px-3 py-2.5 rounded-xl border text-left transition ${
-                      fulfillStatus === 'DIPROSES'
-                        ? 'border-[#033EDD] bg-blue-50 dark:bg-blue-950/60 text-[#033EDD] dark:text-blue-300'
-                        : 'border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#050C24] text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    <div className="text-xs font-bold">Sedang Diproses</div>
-                    <div className="text-[11px] opacity-80">Tandai DIPROSES dulu</div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFulfillStatus('SELESAI');
-                      setFulfillSendEmail(true);
-                    }}
-                    className={`px-3 py-2.5 rounded-xl border text-left transition ${
-                      fulfillStatus === 'SELESAI'
-                        ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
-                        : 'border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#050C24] text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    <div className="text-xs font-bold">Selesaikan Pesanan</div>
-                    <div className="text-[11px] opacity-80">Langsung berstatus SELESAI</div>
-                  </button>
-                </div>
               </div>
 
               <div>
@@ -876,11 +923,11 @@ export function AdminOperationsSection({
                   rows={3}
                   value={fulfillResult}
                   onChange={(e) => setFulfillResult(e.target.value)}
-                  placeholder="Tulis catatan proses, nomor resi/ID, data akun, atau informasi tambahan... (Opsional, kosongkan jika tidak diperlukan)"
+                  placeholder="Tulis catatan konfirmasi, data akun, nomor resi/ID, atau informasi tambahan... (Opsional, kosongkan jika tidak diperlukan)"
                   className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-blue-900/70 bg-white dark:bg-[#050C24] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
                 <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Form catatan ini bersifat opsional. Jika diisi, catatan otomatis disimpan pada Riwayat Pembelian akun pembeli dan disertakan di notifikasi.
+                  Form catatan ini hanya muncul saat mengkonfirmasi pesanan selesai dan bersifat opsional. Jika diisi, catatan dimuat di email notifikasi dan struk pembelian pelanggan.
                 </p>
               </div>
 
@@ -891,7 +938,7 @@ export function AdminOperationsSection({
                   onChange={(e) => setFulfillSendEmail(e.target.checked)}
                   className="w-4 h-4 rounded accent-[#033EDD]"
                 />
-                Kirim notifikasi email status &amp; catatan ke pembeli
+                Kirim email konfirmasi selesai &amp; catatan ke pembeli
               </label>
             </div>
 
@@ -907,14 +954,10 @@ export function AdminOperationsSection({
               <button
                 type="submit"
                 disabled={actionBusy}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#033EDD] to-[#041954] hover:from-[#0334BE] hover:to-[#021244] text-white text-xs font-semibold shadow-sm disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm disabled:opacity-60"
               >
-                <Send className="w-3.5 h-3.5" />
-                {actionBusy
-                  ? 'Menyimpan...'
-                  : fulfillStatus === 'DIPROSES'
-                    ? 'Simpan & Proses Pesanan'
-                    : 'Selesaikan Pesanan'}
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {actionBusy ? 'Menyimpan...' : 'Konfirmasi Selesai'}
               </button>
             </div>
           </form>
@@ -1062,8 +1105,8 @@ export function AdminOperationsSection({
               <th className="p-4">Order</th>
               <th className="p-4">Pelanggan</th>
               <th className="p-4 text-right">Total</th>
-              <th className="p-4">Pembayaran</th>
-              <th className="p-4">Fulfillment</th>
+              <th className="p-4">Metode Bayar</th>
+              <th className="p-4">Status Pesanan</th>
               <th className="p-4 text-right">Aksi</th>
             </tr>
           </thead>
@@ -1075,7 +1118,10 @@ export function AdminOperationsSection({
                 </td>
               </tr>
             ) : (
-              filteredOrders.map((o) => (
+              filteredOrders.map((o) => {
+                const statusMeta = getUnifiedOrderStatusMeta(o);
+                const methodLabel = formatPaymentMethodLabel(o.payment_method, o.payment_details);
+                return (
                 <tr key={o.order_id} className="hover:bg-slate-50/70 dark:hover:bg-blue-950/30">
                   <td className="p-4">
                     <div className="font-mono text-xs font-semibold text-[#041954] dark:text-white">{o.order_id}</div>
@@ -1088,44 +1134,42 @@ export function AdminOperationsSection({
                   <td className="p-4 text-right font-semibold tabular-nums text-xs">
                     {formatRupiah(o.total_bayar)}
                   </td>
-                  <td className="p-4 text-xs font-semibold">
-                    <span
-                      className={
-                        o.payment_status === 'BERHASIL'
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : o.payment_status === 'REFUND' || o.payment_status === 'DIBATALKAN'
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : 'text-amber-600 dark:text-amber-400'
-                      }
-                    >
-                      {o.payment_status}
-                    </span>
+                  <td className="p-4 text-xs">
+                    <div className="font-semibold text-[#041954] dark:text-slate-200">{methodLabel}</div>
+                    {(o.payment_details?.va_number || o.payment_details?.bill_key || o.payment_details?.payment_code) && (
+                      <div className="text-[11px] font-mono text-slate-500">
+                        {o.payment_details?.va_number || o.payment_details?.bill_key || o.payment_details?.payment_code}
+                      </div>
+                    )}
                   </td>
-                  <td className="p-4 text-xs">{o.fulfillment_status}</td>
+                  <td className="p-4 text-xs">
+                    <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${statusMeta.badgeClass}`}>
+                      <span className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotClass}`} />
+                      {statusMeta.label}
+                    </span>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                      {statusMeta.sublabel}
+                    </div>
+                  </td>
                   <td className="p-4 text-right space-x-1.5 whitespace-nowrap">
                     {o.payment_status === 'BERHASIL' && (
                       <>
                         {o.fulfillment_status === 'MENUNGGU_PROSES' && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setFulfillOrder(o);
-                              setFulfillStatus('DIPROSES');
-                              setFulfillSendEmail(true);
-                              setFulfillResult('');
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[#033EDD] hover:bg-[#022EA8] text-white"
+                            disabled={processingOrderId === o.order_id}
+                            onClick={() => void handleDirectMarkProcessing(o)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[#033EDD] hover:bg-[#022EA8] text-white disabled:opacity-60"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            Proses
+                            {processingOrderId === o.order_id ? 'Memproses...' : 'Proses'}
                           </button>
                         )}
-                        {o.fulfillment_status === 'DIPROSES' && (
+                        {(o.fulfillment_status === 'MENUNGGU_PROSES' || o.fulfillment_status === 'DIPROSES') && (
                           <button
                             type="button"
                             onClick={() => {
                               setFulfillOrder(o);
-                              setFulfillStatus('SELESAI');
                               setFulfillSendEmail(true);
                               setFulfillResult('');
                             }}
@@ -1133,21 +1177,6 @@ export function AdminOperationsSection({
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             Selesai
-                          </button>
-                        )}
-                        {o.fulfillment_status === 'SELESAI' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setFulfillOrder(o);
-                              setFulfillStatus('SELESAI');
-                              setFulfillSendEmail(true);
-                              setFulfillResult('');
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border border-blue-200 dark:border-blue-800 text-[#033EDD] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60"
-                          >
-                            <FileText className="w-3.5 h-3.5" />
-                            Catatan
                           </button>
                         )}
                       </>
@@ -1214,7 +1243,8 @@ export function AdminOperationsSection({
                     </button>
                   </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>

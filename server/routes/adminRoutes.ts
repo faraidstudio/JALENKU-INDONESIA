@@ -170,8 +170,11 @@ for (const method of ['get', 'post', 'put', 'delete'] as const) {
 adminRouter.use(requireAdmin);
 adminRouter.use((_req, _res, next) => {
   const promoted = syncVerifiedAdminHeadersToRuntime();
-  if (promoted.gasChanged) {
+  if (promoted.workspaceChanged || promoted.gasChanged) {
+    invalidateSheetCache();
     invalidateCloudHydrationCache();
+  }
+  if (promoted.gasChanged) {
     ensureWorkspaceHydratedFromCloud()
       .then(async () => {
         if (isSheetsConfigured()) {
@@ -697,8 +700,10 @@ adminRouter.post('/admin/orders/:id/fulfill', async (req: AuthedRequest, res) =>
     parallelTasks.push(upsertSheetRow<DigitalStockRecord>('Digital_Stock', 'kode_id', singleStockToUpsert));
   }
 
+  const [enrichedUpdatedOrder] = await enrichOrdersWithMetadata([updated]);
   let emailResult: Awaited<ReturnType<typeof dispatchEmail>> | undefined;
   if (sendEmail && order.email) {
+    const statusLabelEmail = nextStatus === 'SELESAI' ? 'Selesai' : 'Sedang Diproses';
     parallelTasks.push(
       dispatchEmail({
         recipient: order.email,
@@ -711,7 +716,7 @@ adminRouter.post('/admin/orders/:id/fulfill', async (req: AuthedRequest, res) =>
             : `Jalenku Indonesia — Pesanan ${order.order_id} Sedang Diproses`,
         title:
           nextStatus === 'SELESAI'
-            ? 'Pesanan Digital Anda Telah Dikonfirmasi'
+            ? 'Pesanan Digital Anda Telah Dikonfirmasi Selesai'
             : 'Pesanan Anda Sedang Diproses Admin',
         recipientName: order.nama_pelanggan,
         bodyLines: [
@@ -721,19 +726,26 @@ adminRouter.post('/admin/orders/:id/fulfill', async (req: AuthedRequest, res) =>
           ...(allocatedCodes.length ? [`Kode / Data Produk: ${allocatedCodes.join(', ')}`] : []),
           ...(adminNote
             ? [
-                `Catatan Admin: ${adminNote}`,
-                'Anda juga dapat melihat catatan serta rincian pesanan ini di menu Riwayat Pembelian akun Anda.',
+                'Berikut catatan yang ditambahkan oleh Admin terkait pesanan Anda (juga tersimpan pada struk pembelian di menu Riwayat Pembelian):',
               ]
-            : ['Silakan periksa dashboard akun Anda untuk melihat detail transaksi dan status pesanan.']),
+            : ['Silakan buka menu Riwayat Pembelian akun Anda untuk melihat struk dan detail transaksi ini.']),
         ],
+        ...(adminNote
+          ? {
+              highlightTitle: 'Catatan Konfirmasi dari Admin',
+              highlightBox: adminNote,
+              adminNote,
+            }
+          : {}),
         details: [
           { label: 'Nomor Order', value: order.order_id },
           { label: 'Produk', value: productSummary },
+          { label: 'Metode Pembayaran', value: enrichedUpdatedOrder.payment_method || order.payment_method },
           { label: 'Total Pembayaran', value: `Rp ${Number(order.total_bayar || 0).toLocaleString('id-ID')}` },
-          { label: 'Status Pesanan', value: nextStatus },
+          { label: 'Status Pesanan', value: statusLabelEmail },
           ...(adminNote ? [{ label: 'Catatan Admin', value: adminNote }] : []),
         ],
-        ctaLabel: 'Lihat Riwayat Pembelian',
+        ctaLabel: 'Lihat Struk & Riwayat Pembelian',
         ctaUrl: `${appUrl}/dashboard?tab=orders&order=${order.order_id}`,
         uniqueKey: `ORDER_${nextStatus}:${order.order_id}:${Date.now()}`,
         forceResend: true,
@@ -753,7 +765,7 @@ adminRouter.post('/admin/orders/:id/fulfill', async (req: AuthedRequest, res) =>
             : `Pesanan ${order.order_id} Sedang Diproses`,
         body: adminNote
           ? `Catatan Admin: ${adminNote}`
-          : `Status pesanan (${productSummary}) diperbarui ke ${nextStatus}.`,
+          : `Status pesanan (${productSummary}) diperbarui ke ${nextStatus === 'SELESAI' ? 'Selesai' : 'Sedang Diproses'}.`,
         url: `/dashboard?tab=orders&order=${order.order_id}`,
         tag: `order-${order.order_id}`,
       })
@@ -761,7 +773,7 @@ adminRouter.post('/admin/orders/:id/fulfill', async (req: AuthedRequest, res) =>
   }
 
   await Promise.all(parallelTasks);
-  res.json({ order: updated, ...(emailResult ? { emailResult } : {}) });
+  res.json({ order: enrichedUpdatedOrder, ...(emailResult ? { emailResult } : {}) });
 });
 
 adminRouter.post('/admin/orders/:id/check-midtrans', async (req, res) => {

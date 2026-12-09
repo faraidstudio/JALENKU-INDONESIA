@@ -2016,6 +2016,8 @@ export function AdminSystemSection({
                         body: JSON.stringify({ direction: 'pull' }),
                       }
                     );
+                    invalidateStorefrontCache();
+                    invalidateAdminCache();
                     showToast(`${res.syncedSheets} sheet berhasil dimuat dari Google Sheets.`, 'success');
                     await refreshConfig();
                   },

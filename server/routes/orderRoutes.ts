@@ -422,6 +422,17 @@ orderRouter.post('/payments/midtrans-notification', async (req, res) => {
       fraud_status: req.body.fraud_status,
       status_code: req.body.status_code,
       signature_key: req.body.signature_key,
+      va_numbers: req.body.va_numbers,
+      permata_va_number: req.body.permata_va_number,
+      biller_code: req.body.biller_code,
+      bill_key: req.body.bill_key,
+      payment_code: req.body.payment_code,
+      store: req.body.store,
+      bank: req.body.bank,
+      acquirer: req.body.acquirer,
+      masked_card: req.body.masked_card,
+      expiry_time: req.body.expiry_time,
+      pdf_url: req.body.pdf_url,
     });
     if (!result.ok && result.message.includes('Signature')) {
       res.status(403).json(result);

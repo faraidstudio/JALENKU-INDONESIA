@@ -28,6 +28,7 @@ import {
   Code2,
   Menu,
   X,
+  XCircle,
   Image as ImageIcon,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -48,8 +49,9 @@ type AdminMenuKey =
   | 'stock'
   | 'orders-all'
   | 'orders-pending'
-  | 'orders-success'
   | 'orders-processing'
+  | 'orders-success'
+  | 'orders-failed'
   | 'customers'
   | 'subscriptions'
   | 'renewals'
@@ -111,9 +113,10 @@ export function AdminDashboard({
       group: 'Transaksi & Pelanggan',
       items: [
         { id: 'orders-all', label: 'Semua Transaksi', icon: ShoppingCart },
-        { id: 'orders-pending', label: 'Transaksi Pending', icon: Clock },
-        { id: 'orders-success', label: 'Transaksi Berhasil', icon: CheckCircle2 },
-        { id: 'orders-processing', label: 'Pesanan Diproses', icon: Loader },
+        { id: 'orders-pending', label: 'Menunggu', icon: Clock },
+        { id: 'orders-processing', label: 'Sedang Diproses', icon: Loader },
+        { id: 'orders-success', label: 'Selesai', icon: CheckCircle2 },
+        { id: 'orders-failed', label: 'Batal / Gagal', icon: XCircle },
         { id: 'customers', label: 'Manajemen Pelanggan', icon: Users },
       ],
     },
@@ -352,6 +355,7 @@ export function AdminDashboard({
           activeMenu === 'orders-pending' ||
           activeMenu === 'orders-success' ||
           activeMenu === 'orders-processing' ||
+          activeMenu === 'orders-failed' ||
           activeMenu === 'customers' ||
           activeMenu === 'subscriptions' ||
           activeMenu === 'renewals') && <AdminOperationsSection tab={activeMenu} />}

@@ -92,6 +92,25 @@ export type FulfillmentStatus =
   | 'SELESAI'
   | 'DIBATALKAN';
 
+export type UnifiedOrderStatus = 'MENUNGGU' | 'DIPROSES' | 'SELESAI' | 'GAGAL';
+
+export interface OrderPaymentDetails {
+  raw_type?: string;
+  label?: string;
+  bank?: string;
+  va_number?: string;
+  permata_va_number?: string;
+  biller_code?: string;
+  bill_key?: string;
+  payment_code?: string;
+  store?: string;
+  acquirer?: string;
+  masked_card?: string;
+  expiry_time?: string;
+  pdf_url?: string;
+  updated_at?: string;
+}
+
 export interface OrderRecord {
   order_id: string;
   user_id: string;
@@ -113,6 +132,7 @@ export interface OrderRecord {
   catatan: string;
   biaya_admin?: number;
   persen_biaya_admin?: number;
+  payment_details?: OrderPaymentDetails;
 }
 
 export interface OrderItemRecord {

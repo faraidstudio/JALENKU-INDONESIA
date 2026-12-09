@@ -20,6 +20,7 @@ import type {
   EmailSettingRecord,
   NotificationRecord,
   OrderItemRecord,
+  OrderPaymentDetails,
   OrderRecord,
   PaymentRecord,
   PointRecord,
@@ -32,6 +33,7 @@ import type {
   VoucherUsageRecord,
 } from '../../src/types/index.js';
 import { nowWibIso, formatWibDateOnly, addDaysWib } from '../utils/crypto.js';
+import { formatPaymentMethodLabel } from '../../src/utils/orderStatus.js';
 
 export const SHEETS_SCHEMA: Record<string, string[]> = {
   Users: [
@@ -620,6 +622,11 @@ let gasBatchUnsupportedUntil = 0;
 let gasBatchAppendUnsupportedUntil = 0;
 let gasUpsertUnsupportedUntil = 0;
 const CACHE_TTL_MS = 180_000;
+const SETTINGS_CACHE_TTL_MS = 20_000;
+
+function getCacheTtlForSheet(sheetName: string): number {
+  return sheetName === 'Settings' ? SETTINGS_CACHE_TTL_MS : CACHE_TTL_MS;
+}
 
 const PRODUCT_ENRICHMENT_DEPS = new Set(['Products', 'Settings', 'Digital_Stock', 'Orders', 'Order_Items']);
 
@@ -641,7 +648,7 @@ function writeThroughReplace<T extends object>(
   const key = getSheetCacheKey(spreadsheetId, sheetName);
   sheetCache.set(key, {
     data: structuredClone(records),
-    expiresAt: Date.now() + CACHE_TTL_MS,
+    expiresAt: Date.now() + getCacheTtlForSheet(sheetName),
   });
   invalidateEnrichedProductsIfDep(sheetName);
 }
@@ -655,7 +662,7 @@ function writeThroughAppend<T extends object>(
   const existing = sheetCache.get(key);
   if (existing) {
     existing.data.push(...structuredClone(added));
-    existing.expiresAt = Date.now() + CACHE_TTL_MS;
+    existing.expiresAt = Date.now() + getCacheTtlForSheet(sheetName);
   }
   invalidateEnrichedProductsIfDep(sheetName);
 }
@@ -670,13 +677,27 @@ function writeThroughUpsert<T extends object>(
   const existing = sheetCache.get(key);
   if (existing) {
     const list = existing.data as T[];
-    const idx = list.findIndex((r) => String(r[idKey]) === String(record[idKey]));
+    const targetId = String(record[idKey]);
+    const idx = list.findIndex((r) => String(r[idKey]) === targetId);
     if (idx >= 0) {
-      list[idx] = structuredClone(record);
+      const cloned = structuredClone(record);
+      const deduplicated: T[] = [];
+      let replaced = false;
+      for (let i = 0; i < list.length; i++) {
+        if (String(list[i][idKey]) === targetId) {
+          if (!replaced) {
+            deduplicated.push(cloned);
+            replaced = true;
+          }
+        } else {
+          deduplicated.push(list[i]);
+        }
+      }
+      existing.data = deduplicated;
     } else {
       list.push(structuredClone(record));
     }
-    existing.expiresAt = Date.now() + CACHE_TTL_MS;
+    existing.expiresAt = Date.now() + getCacheTtlForSheet(sheetName);
   }
   invalidateEnrichedProductsIfDep(sheetName);
 }
@@ -828,7 +849,7 @@ export async function prefetchSheets(
           const headers = SHEETS_SCHEMA[name];
           const rows = gasRes.sheetsData?.[name] || [];
           const result = mapRawRowsToObjects<Record<string, unknown>>(headers, rows);
-          sheetCache.set(key, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
+          sheetCache.set(key, { data: result, expiresAt: Date.now() + getCacheTtlForSheet(name) });
           (memoryDb[name] as unknown[]) = structuredClone(result);
           return result;
         })
@@ -886,7 +907,7 @@ export async function prefetchSheets(
         const headers = SHEETS_SCHEMA[name];
         const rows = batchGet.data.valueRanges?.[idx]?.values || [];
         const result = rows.length <= 1 ? [] : mapRawRowsToObjects<Record<string, unknown>>(headers, rows);
-        sheetCache.set(key, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
+        sheetCache.set(key, { data: result, expiresAt: Date.now() + getCacheTtlForSheet(name) });
         (memoryDb[name] as unknown[]) = structuredClone(result);
         return result;
       })
@@ -946,7 +967,7 @@ export async function readSheet<T extends object>(
       initializedSpreadsheets.add(spreadsheetId);
       const rows = gasRes.values || [];
       const result = mapRawRowsToObjects<T>(headers, rows);
-      sheetCache.set(cacheKey, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
+      sheetCache.set(cacheKey, { data: result, expiresAt: Date.now() + getCacheTtlForSheet(sheetName) });
       (memoryDb[sheetName] as unknown as T[]) = structuredClone(result);
       return result;
     }
@@ -972,13 +993,13 @@ export async function readSheet<T extends object>(
 
     const rows = res.data.values || [];
     if (rows.length <= 1) {
-      sheetCache.set(cacheKey, { data: [], expiresAt: Date.now() + CACHE_TTL_MS });
+      sheetCache.set(cacheKey, { data: [], expiresAt: Date.now() + getCacheTtlForSheet(sheetName) });
       (memoryDb[sheetName] as unknown as T[]) = [];
       return [];
     }
 
     const result = mapRawRowsToObjects<T>(headers, rows);
-    sheetCache.set(cacheKey, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
+    sheetCache.set(cacheKey, { data: result, expiresAt: Date.now() + getCacheTtlForSheet(sheetName) });
     (memoryDb[sheetName] as unknown as T[]) = structuredClone(result);
     return result;
   })().finally(() => {
@@ -1172,13 +1193,24 @@ export async function upsertSheetRow<T extends object>(
     }
 
     const rows = await readSheet<T>(sheetName);
-    const idx = rows.findIndex((r) => String(r[idKey]) === String(record[idKey]));
-    if (idx >= 0) {
-      rows[idx] = record;
-    } else {
-      rows.push(record);
+    const targetId = String(record[idKey]);
+    const nextRows: T[] = [];
+    let replaced = false;
+    for (const r of rows) {
+      if (String(r[idKey]) === targetId) {
+        if (!replaced) {
+          nextRows.push(record);
+          replaced = true;
+        }
+        // Skip any duplicate rows with the same primary key
+      } else {
+        nextRows.push(r);
+      }
     }
-    await writeAllSheetRows(sheetName, rows);
+    if (!replaced) {
+      nextRows.push(record);
+    }
+    await writeAllSheetRows(sheetName, nextRows);
     return record;
   });
 }
@@ -1484,8 +1516,9 @@ export async function syncSheetsBidirectional(direction: 'push' | 'pull'): Promi
         const rows = gasPull.sheetsData?.[sheetName] || [];
         const cacheKey = getSheetCacheKey(spreadsheetId, sheetName);
         const result = mapRawRowsToObjects<Record<string, unknown>>(headers, rows);
-        sheetCache.set(cacheKey, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
+        sheetCache.set(cacheKey, { data: result, expiresAt: Date.now() + getCacheTtlForSheet(sheetName) });
         (memoryDb[sheetName] as unknown[]) = structuredClone(result);
+        invalidateEnrichedProductsIfDep(sheetName);
       });
       return { direction, spreadsheetId, syncedSheets: sheetNames.length };
     }
@@ -1529,8 +1562,9 @@ export async function syncSheetsBidirectional(direction: 'push' | 'pull'): Promi
       const rows = batchGet.data.valueRanges?.[idx]?.values || [];
       const cacheKey = getSheetCacheKey(spreadsheetId, sheetName);
       if (rows.length <= 1) {
-        sheetCache.set(cacheKey, { data: [], expiresAt: Date.now() + CACHE_TTL_MS });
+        sheetCache.set(cacheKey, { data: [], expiresAt: Date.now() + getCacheTtlForSheet(sheetName) });
         (memoryDb[sheetName] as unknown[]) = [];
+        invalidateEnrichedProductsIfDep(sheetName);
         return;
       }
       const fileHeaders = rows[0].map((h) => String(h).trim());
@@ -1543,8 +1577,9 @@ export async function syncSheetsBidirectional(direction: 'push' | 'pull'): Promi
         });
         return obj;
       });
-      sheetCache.set(cacheKey, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
+      sheetCache.set(cacheKey, { data: result, expiresAt: Date.now() + getCacheTtlForSheet(sheetName) });
       (memoryDb[sheetName] as unknown[]) = structuredClone(result);
+      invalidateEnrichedProductsIfDep(sheetName);
     });
     return { direction, spreadsheetId, syncedSheets: sheetNames.length };
   }
@@ -1917,6 +1952,7 @@ export const DEFAULT_HERO_BANNERS: BannerSlideRecord[] = [
 
 export async function getBannersConfig(includeInactive = true): Promise<BannerSlideRecord[]> {
   const settings = await getSettingsMap();
+  const hasExplicitKey = Object.prototype.hasOwnProperty.call(settings, 'hero_banners_json');
   const rawJson = settings.hero_banners_json;
   let list: BannerSlideRecord[] = [];
   if (rawJson) {
@@ -1942,7 +1978,7 @@ export async function getBannersConfig(includeInactive = true): Promise<BannerSl
       list = [];
     }
   }
-  if (!rawJson) {
+  if (!hasExplicitKey) {
     list = structuredClone(DEFAULT_HERO_BANNERS);
   }
   const sorted = list.sort((a, b) => Number(a.urutan || 0) - Number(b.urutan || 0));
@@ -2047,8 +2083,9 @@ export async function enrichBillingWithMetadata(bills: BillingRecord[]): Promise
 }
 
 export interface OrderFeeMeta {
-  biaya_admin: number;
-  persen_biaya_admin: number;
+  biaya_admin?: number;
+  persen_biaya_admin?: number;
+  payment_details?: OrderPaymentDetails;
 }
 
 export async function getOrderFeeMetadataMap(): Promise<Record<string, OrderFeeMeta>> {
@@ -2063,30 +2100,56 @@ export async function getOrderFeeMetadataMap(): Promise<Record<string, OrderFeeM
   }
 }
 
-export async function saveOrderFeeMetadata(orderId: string, meta: OrderFeeMeta): Promise<void> {
-  if (!orderId || (Number(meta.biaya_admin || 0) <= 0 && Number(meta.persen_biaya_admin || 0) <= 0)) {
-    return;
-  }
+export async function saveOrderMetadata(orderId: string, meta: OrderFeeMeta): Promise<void> {
+  if (!orderId) return;
+  const hasFee = Number(meta.biaya_admin || 0) > 0 || Number(meta.persen_biaya_admin || 0) > 0;
+  const hasPaymentDetails = Boolean(meta.payment_details && Object.keys(meta.payment_details).length > 0);
+  if (!hasFee && !hasPaymentDetails) return;
+
   const map = await getOrderFeeMetadataMap();
-  map[orderId] = {
-    biaya_admin: Math.max(0, Math.round(Number(meta.biaya_admin || 0))),
-    persen_biaya_admin: Math.max(0, Math.min(100, Number(meta.persen_biaya_admin || 0))),
+  const prev = map[orderId] || {};
+  const next: OrderFeeMeta = {
+    biaya_admin:
+      meta.biaya_admin !== undefined
+        ? Math.max(0, Math.round(Number(meta.biaya_admin || 0)))
+        : Number(prev.biaya_admin || 0),
+    persen_biaya_admin:
+      meta.persen_biaya_admin !== undefined
+        ? Math.max(0, Math.min(100, Number(meta.persen_biaya_admin || 0)))
+        : Number(prev.persen_biaya_admin || 0),
   };
+
+  if (hasPaymentDetails || prev.payment_details) {
+    next.payment_details = {
+      ...(prev.payment_details || {}),
+      ...(meta.payment_details || {}),
+    };
+  }
+
+  map[orderId] = next;
   await upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
     setting_key: 'order_metadata_json',
     setting_value: JSON.stringify(map),
-    deskripsi: 'Metadata biaya admin/layanan per transaksi',
+    deskripsi: 'Metadata biaya admin dan rincian metode pembayaran per transaksi',
   });
+}
+
+export async function saveOrderFeeMetadata(orderId: string, meta: OrderFeeMeta): Promise<void> {
+  await saveOrderMetadata(orderId, meta);
 }
 
 export async function enrichOrdersWithMetadata(orders: OrderRecord[]): Promise<OrderRecord[]> {
   const map = await getOrderFeeMetadataMap();
   return orders.map((o) => {
     const meta = map[o.order_id];
+    const details = meta?.payment_details;
+    const formattedMethod = formatPaymentMethodLabel(o.payment_method, details);
     return {
       ...o,
+      payment_method: formattedMethod,
       biaya_admin: meta ? Number(meta.biaya_admin || 0) : 0,
       persen_biaya_admin: meta ? Number(meta.persen_biaya_admin || 0) : 0,
+      ...(details ? { payment_details: details } : {}),
     };
   });
 }

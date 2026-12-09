@@ -9,7 +9,7 @@ var PRIVATE_DRIVE_FOLDERS = {
   'Transaction Documents': true
 };
 
-var GAS_SHEET_CACHE_TTL_SEC = 300;
+var GAS_SHEET_CACHE_TTL_SEC = 60;
 var GAS_MAX_CACHE_VALUE_CHARS = 85000;
 var GAS_MAX_CACHE_CHUNKS = 12;
 var GAS_RAM_SHEET_CACHE = {};
@@ -257,12 +257,45 @@ function getWorkspaceBridgeConfig() {
   var all = props.getProperties();
   var rawSs = String(all.SPREADSHEET_ID || '').trim();
   var rawFolder = String(all.ROOT_FOLDER_ID || '').trim();
+  var sheetCleared = rawSs === '__CLEARED__';
+  var folderCleared = rawFolder === '__CLEARED__';
+  var resolvedSs = sheetCleared ? '' : rawSs;
+  var resolvedFolder = folderCleared ? '' : rawFolder;
+
+  if (!sheetCleared && !resolvedSs && typeof DEFAULT_SPREADSHEET_NAME !== 'undefined') {
+    try {
+      var ssFiles = DriveApp.getFilesByName(DEFAULT_SPREADSHEET_NAME);
+      while (ssFiles.hasNext()) {
+        var f = ssFiles.next();
+        if (!f.isTrashed() && f.getMimeType() === MimeType.GOOGLE_SHEETS) {
+          resolvedSs = f.getId();
+          props.setProperty('SPREADSHEET_ID', resolvedSs);
+          break;
+        }
+      }
+    } catch (e) {}
+  }
+
+  if (!folderCleared && !resolvedFolder && typeof DEFAULT_ROOT_FOLDER_NAME !== 'undefined') {
+    try {
+      var folders = DriveApp.getFoldersByName(DEFAULT_ROOT_FOLDER_NAME);
+      while (folders.hasNext()) {
+        var fd = folders.next();
+        if (!fd.isTrashed()) {
+          resolvedFolder = fd.getId();
+          props.setProperty('ROOT_FOLDER_ID', resolvedFolder);
+          break;
+        }
+      }
+    } catch (e) {}
+  }
+
   return {
     ok: true,
-    spreadsheetId: rawSs === '__CLEARED__' ? '' : rawSs,
-    rootFolderId: rawFolder === '__CLEARED__' ? '' : rawFolder,
-    spreadsheetCleared: rawSs === '__CLEARED__',
-    rootFolderCleared: rawFolder === '__CLEARED__',
+    spreadsheetId: resolvedSs,
+    rootFolderId: resolvedFolder,
+    spreadsheetCleared: sheetCleared,
+    rootFolderCleared: folderCleared,
     updatedAt: String(all.WORKSPACE_UPDATED_AT || '')
   };
 }
@@ -611,6 +644,7 @@ function upsertRowBridge(payload) {
     }
 
     var targetRow = lastRow + 1;
+    var duplicateRows = [];
     if (idKey && idValue && lastRow > 1) {
       var fileHeaders = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), headers.length)).getValues()[0];
       var idColIdx = -1;
@@ -627,8 +661,11 @@ function upsertRowBridge(payload) {
         var idColValues = sheet.getRange(2, idColIdx + 1, lastRow - 1, 1).getValues();
         for (var r = 0; r < idColValues.length; r++) {
           if (String(idColValues[r][0]) === idValue) {
-            targetRow = r + 2;
-            break;
+            if (targetRow > lastRow) {
+              targetRow = r + 2;
+            } else {
+              duplicateRows.push(r + 2);
+            }
           }
         }
       }
@@ -638,6 +675,10 @@ function upsertRowBridge(payload) {
       var range = sheet.getRange(targetRow, 1, 1, numCols);
       range.setNumberFormat('@');
       range.setValues([strRow]);
+    }
+
+    for (var d = duplicateRows.length - 1; d >= 0; d--) {
+      sheet.deleteRow(duplicateRows[d]);
     }
 
     invalidateGasSheetCache(ss.getId(), [sheetName]);

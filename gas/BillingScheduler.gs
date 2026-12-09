@@ -305,9 +305,14 @@ function processScheduledReminders(overrideSpreadsheetId) {
       if (!rule.active) continue;
       if (Number(rule.offsetDays) !== offset) continue;
 
-      var ruleMinutes = Number(rule.hour || 8) * 60 + Number(rule.minute || 0);
+      var ruleHour = (rule.hour !== undefined && rule.hour !== null && rule.hour !== '') ? Number(rule.hour) : 8;
+      var ruleMinute = (rule.minute !== undefined && rule.minute !== null && rule.minute !== '') ? Number(rule.minute) : 0;
+      if (isNaN(ruleHour)) ruleHour = 8;
+      if (isNaN(ruleMinute)) ruleMinute = 0;
+      var ruleMinutes = ruleHour * 60 + ruleMinute;
       if (currentMinutes < ruleMinutes) continue;
 
+      var paddedTime = ('0' + Math.max(0, Math.min(23, Math.floor(ruleHour)))).slice(-2) + ':' + ('0' + Math.max(0, Math.min(59, Math.floor(ruleMinute)))).slice(-2);
       var isOverdue = offset > 0;
       var res = isOverdue
         ? sendOverdueReminder(bill, rule, cfg, nowWib.dateStr, overrideSpreadsheetId, prodMap)
@@ -326,7 +331,7 @@ function processScheduledReminders(overrideSpreadsheetId) {
                 bill.user_id,
                 -Number(rule.offsetDays),
                 nowWib.dateStr,
-                String(rule.hour) + ':' + String(rule.minute),
+                paddedTime,
                 'SENT',
                 res.emailId || '',
                 'REMINDER:' + bill.billing_id + ':' + rule.label + ':' + bill.tanggal_jatuh_tempo + ':' + String(bill.waktu_jatuh_tempo || '08:00')

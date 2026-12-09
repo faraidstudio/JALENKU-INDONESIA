@@ -125,8 +125,15 @@ async function loadActiveCategories(): Promise<CategoryRecord[]> {
     .sort((a, b) => Number(a.urutan) - Number(b.urutan));
 }
 
+function setNoStoreHeaders(res: { setHeader: (name: string, value: string) => void }) {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+}
+
 publicRouter.get('/public/bootstrap', async (_req, res) => {
   try {
+    setNoStoreHeaders(res);
     await prefetchSheets(['Settings', 'Categories', 'Products', 'Digital_Stock', 'Orders', 'Order_Items']);
     const [config, categories, rawProducts, banners] = await Promise.all([
       buildPublicConfigPayload(),
@@ -146,6 +153,7 @@ publicRouter.get('/public/bootstrap', async (_req, res) => {
 
 publicRouter.get('/banners', async (_req, res) => {
   try {
+    setNoStoreHeaders(res);
     const banners = await getBannersConfig(false);
     res.json({ banners });
   } catch (err) {
@@ -155,6 +163,7 @@ publicRouter.get('/banners', async (_req, res) => {
 
 publicRouter.get('/public/config', async (_req, res) => {
   try {
+    setNoStoreHeaders(res);
     res.json(await buildPublicConfigPayload());
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memuat konfigurasi' });
@@ -163,6 +172,7 @@ publicRouter.get('/public/config', async (_req, res) => {
 
 publicRouter.get('/categories', async (_req, res) => {
   try {
+    setNoStoreHeaders(res);
     res.json({ categories: await loadActiveCategories() });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memuat kategori' });
@@ -171,6 +181,7 @@ publicRouter.get('/categories', async (_req, res) => {
 
 publicRouter.get('/products', async (req, res) => {
   try {
+    setNoStoreHeaders(res);
     await prefetchSheets(['Products', 'Settings', 'Digital_Stock', 'Orders', 'Order_Items']);
     const rawProducts = await readSheet<ProductRecord>('Products');
     const enriched = await enrichProductsWithMetadata(rawProducts);
@@ -214,6 +225,7 @@ publicRouter.get('/products', async (req, res) => {
 
 publicRouter.get('/products/:id', async (req, res) => {
   try {
+    setNoStoreHeaders(res);
     await prefetchSheets(['Products', 'Settings', 'Digital_Stock', 'Orders', 'Order_Items']);
     const raw = await readSheet<ProductRecord>('Products');
     const enriched = await enrichProductsWithMetadata(raw);

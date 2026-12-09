@@ -11,10 +11,12 @@ import {
   EyeOff,
   Image as ImageIcon,
   Loader2,
+  AlertCircle,
 } from 'lucide-react';
 import { apiRequest } from '../../services/api';
 import { fetchAdminCached, invalidateAdminCache } from '../../services/adminCache';
 import { invalidateStorefrontCache } from '../../services/storeCache';
+import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { extractDriveFileId, resolveDisplayImageUrl } from '../../utils/imageUrl';
 import type { BannerSlideRecord } from '../../types';
@@ -28,6 +30,7 @@ interface UploadedDriveFileMeta {
 }
 
 export function AdminBannersSection() {
+  const { appConfig } = useAuth();
   const { showToast, confirmAction } = useToast();
   const [banners, setBanners] = useState<BannerSlideRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -237,6 +240,16 @@ export function AdminBannersSection() {
           </button>
         </div>
       </div>
+
+      {appConfig?.integrations?.storageMode === 'memory_preview' && (
+        <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 p-3.5 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+          <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div>
+            <span className="font-bold">Mode Memori Preview Aktif:</span> Koneksi Google Sheets belum aktif di server ini, sehingga perubahan banner tidak akan bertahan saat server restart atau dibuka dari browser baru pada instance berbeda. Hubungkan Google Spreadsheet &amp; GAS di menu{' '}
+            <span className="font-semibold">Integrasi Google</span> (serta isi <code className="font-mono">GAS_WEB_APP_URL</code> &amp; <code className="font-mono">GAS_SHARED_SECRET</code> di Environment hosting/Vercel bila men-deploy secara serverless).
+          </div>
+        </div>
+      )}
 
       {editing && (
         <form

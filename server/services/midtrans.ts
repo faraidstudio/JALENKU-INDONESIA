@@ -3,6 +3,7 @@ import {
   getEmailConfig,
   getSettingsMap,
   readSheet,
+  saveOrderMetadata,
   upsertSheetRow,
   withLock,
 } from './googleSheets.js';
@@ -11,10 +12,12 @@ import { getAppBaseUrl } from './workspaceContext.js';
 import { createNotification } from './notifications.js';
 import { sendAdminPushNotification, sendUserPushNotification } from './webPush.js';
 import { activateOrRenewSubscriptionForOrder } from './subscriptions.js';
+import { formatPaymentMethodLabel } from '../../src/utils/orderStatus.js';
 import type {
   BillingRecord,
   DigitalStockRecord,
   OrderItemRecord,
+  OrderPaymentDetails,
   OrderRecord,
   PaymentRecord,
   PointRecord,
@@ -411,6 +414,226 @@ export async function verifyMidtransSignature(params: {
   });
 }
 
+export interface MidtransPaymentPayloadFields {
+  payment_type?: string;
+  va_numbers?: Array<{ bank?: string; va_number?: string }>;
+  permata_va_number?: string;
+  biller_code?: string;
+  bill_key?: string;
+  payment_code?: string;
+  store?: string;
+  bank?: string;
+  acquirer?: string;
+  masked_card?: string;
+  expiry_time?: string;
+  pdf_url?: string;
+}
+
+function stableNumericHash(input: string, length: number): string {
+  const hex = sha512(input);
+  let digits = '';
+  for (let i = 0; i < hex.length && digits.length < length; i++) {
+    const code = hex.charCodeAt(i);
+    digits += String(code % 10);
+  }
+  return digits.padEnd(length, '8').slice(0, length);
+}
+
+export function extractPaymentDetailsFromMidtransPayload(
+  orderId: string,
+  payload: MidtransPaymentPayloadFields,
+  isSandboxMode = false
+): OrderPaymentDetails {
+  const rawType = sanitizeText(String(payload.payment_type || ''), 60).toLowerCase();
+  const firstVa = Array.isArray(payload.va_numbers) && payload.va_numbers.length > 0 ? payload.va_numbers[0] : undefined;
+  let bank = sanitizeText(String(firstVa?.bank || payload.bank || ''), 30).toUpperCase();
+  let vaNumber = sanitizeText(String(firstVa?.va_number || ''), 60);
+  let permataVa = sanitizeText(String(payload.permata_va_number || ''), 60);
+  let billerCode = sanitizeText(String(payload.biller_code || ''), 30);
+  let billKey = sanitizeText(String(payload.bill_key || ''), 60);
+  let paymentCode = sanitizeText(String(payload.payment_code || ''), 60);
+  let store = sanitizeText(String(payload.store || ''), 40);
+  const acquirer = sanitizeText(String(payload.acquirer || ''), 40);
+  const maskedCard = sanitizeText(String(payload.masked_card || ''), 40);
+  const expiryTime = sanitizeText(String(payload.expiry_time || ''), 40);
+  const pdfUrl = sanitizeText(String(payload.pdf_url || ''), 500);
+
+  if (!bank && rawType === 'bca_va') bank = 'BCA';
+  if (!bank && rawType === 'bni_va') bank = 'BNI';
+  if (!bank && rawType === 'bri_va') bank = 'BRI';
+  if (!bank && rawType === 'cimb_va') bank = 'CIMB';
+  if (!bank && (rawType === 'permata' || rawType === 'permata_va')) bank = 'PERMATA';
+
+  if (isSandboxMode && rawType) {
+    if ((rawType === 'bca_va' || rawType === 'bni_va' || rawType === 'bri_va' || rawType === 'bank_transfer') && !vaNumber) {
+      const prefix = bank === 'BCA' ? '39010' : bank === 'BNI' ? '88080' : bank === 'BRI' ? '26215' : '88010';
+      vaNumber = `${prefix}${stableNumericHash(`${orderId}:${bank || rawType}`, 11)}`;
+    } else if ((rawType === 'mandiri_bill' || rawType === 'mandiri_va' || rawType === 'echannel') && !billKey) {
+      billerCode = billerCode || '70012';
+      billKey = `${stableNumericHash(`${orderId}:mandiri`, 12)}`;
+    } else if ((rawType === 'permata_va' || rawType === 'permata') && !permataVa) {
+      permataVa = `857800${stableNumericHash(`${orderId}:permata`, 10)}`;
+    } else if (rawType === 'cstore' && !paymentCode) {
+      store = store || 'Alfamart';
+      paymentCode = `JLK${stableNumericHash(`${orderId}:cstore`, 9)}`;
+    }
+  }
+
+  const partialDetails: OrderPaymentDetails = {
+    ...(rawType ? { raw_type: rawType } : {}),
+    ...(bank ? { bank } : {}),
+    ...(vaNumber ? { va_number: vaNumber } : {}),
+    ...(permataVa ? { permata_va_number: permataVa } : {}),
+    ...(billerCode ? { biller_code: billerCode } : {}),
+    ...(billKey ? { bill_key: billKey } : {}),
+    ...(paymentCode ? { payment_code: paymentCode } : {}),
+    ...(store ? { store } : {}),
+    ...(acquirer ? { acquirer } : {}),
+    ...(maskedCard ? { masked_card: maskedCard } : {}),
+    ...(expiryTime ? { expiry_time: expiryTime } : {}),
+    ...(pdfUrl ? { pdf_url: pdfUrl } : {}),
+    updated_at: nowWibIso(),
+  };
+
+  partialDetails.label = formatPaymentMethodLabel(rawType, partialDetails);
+  return partialDetails;
+}
+
+export async function recordSelectedPaymentChannel(
+  orderId: string,
+  userId: string,
+  payload: MidtransPaymentPayloadFields & { isSandboxMode?: boolean; transaction_id?: string }
+): Promise<OrderRecord | null> {
+  const cleanId = sanitizeText(orderId, 80);
+  if (!cleanId) return null;
+
+  return withLock(`payment-select:${cleanId}`, async () => {
+    const orders = await readSheet<OrderRecord>('Orders');
+    const order = orders.find((o) => o.order_id === cleanId);
+    if (!order) return null;
+    if (userId && order.user_id !== userId) return null;
+
+    const details = extractPaymentDetailsFromMidtransPayload(
+      cleanId,
+      payload,
+      Boolean(payload.isSandboxMode || String(order.snap_token || '').startsWith('TEST-SNAP-'))
+    );
+    const formattedMethod = formatPaymentMethodLabel(payload.payment_type || order.payment_method, details);
+    details.label = formattedMethod;
+
+    await saveOrderMetadata(cleanId, { payment_details: details });
+
+    const updatedOrder: OrderRecord = {
+      ...order,
+      payment_method: formattedMethod,
+      ...(payload.transaction_id ? { midtrans_transaction_id: sanitizeText(payload.transaction_id, 100) } : {}),
+    };
+    await upsertSheetRow<OrderRecord>('Orders', 'order_id', updatedOrder);
+
+    return {
+      ...updatedOrder,
+      payment_details: details,
+    };
+  });
+}
+
+export async function syncPendingOrderFromMidtrans(order: OrderRecord): Promise<OrderRecord> {
+  if (!order || order.payment_status !== 'PENDING') return order;
+  if (String(order.snap_token || '').startsWith('TEST-SNAP-')) return order;
+  const cfg = await getMidtransRuntimeConfig();
+  if (!cfg.activeServerKey || !cfg.activeClientKey) return order;
+
+  try {
+    const auth = Buffer.from(`${cfg.activeServerKey}:`).toString('base64');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const res = await fetch(
+      `${getMidtransCoreBaseUrl(cfg.isProduction)}/${encodeURIComponent(order.order_id)}/status`,
+      {
+        headers: { Authorization: `Basic ${auth}`, Accept: 'application/json' },
+        signal: controller.signal,
+      }
+    ).finally(() => clearTimeout(timer));
+
+    if (!res.ok) return order;
+    const data = (await res.json()) as Record<string, unknown>;
+    const txStatus = String(data.transaction_status || '').toLowerCase();
+    if (!txStatus) return order;
+
+    const details = extractPaymentDetailsFromMidtransPayload(order.order_id, {
+      payment_type: typeof data.payment_type === 'string' ? data.payment_type : undefined,
+      va_numbers: Array.isArray(data.va_numbers)
+        ? (data.va_numbers as Array<{ bank?: string; va_number?: string }>)
+        : undefined,
+      permata_va_number: typeof data.permata_va_number === 'string' ? data.permata_va_number : undefined,
+      biller_code: typeof data.biller_code === 'string' ? data.biller_code : undefined,
+      bill_key: typeof data.bill_key === 'string' ? data.bill_key : undefined,
+      payment_code: typeof data.payment_code === 'string' ? data.payment_code : undefined,
+      store: typeof data.store === 'string' ? data.store : undefined,
+      bank: typeof data.bank === 'string' ? data.bank : undefined,
+      acquirer: typeof data.acquirer === 'string' ? data.acquirer : undefined,
+      masked_card: typeof data.masked_card === 'string' ? data.masked_card : undefined,
+      expiry_time: typeof data.expiry_time === 'string' ? data.expiry_time : undefined,
+    });
+
+    if (details.raw_type || details.va_number || details.bill_key || details.payment_code || details.permata_va_number) {
+      await saveOrderMetadata(order.order_id, { payment_details: details });
+    }
+
+    if (
+      txStatus === 'settlement' ||
+      txStatus === 'capture' ||
+      txStatus === 'expire' ||
+      txStatus === 'cancel' ||
+      txStatus === 'deny' ||
+      txStatus === 'refund' ||
+      txStatus === 'partial_refund' ||
+      txStatus === 'pending'
+    ) {
+      await processMidtransNotification({
+        order_id: order.order_id,
+        transaction_id: typeof data.transaction_id === 'string' ? data.transaction_id : undefined,
+        payment_type: typeof data.payment_type === 'string' ? data.payment_type : undefined,
+        gross_amount: String(data.gross_amount || order.total_bayar),
+        transaction_status: txStatus,
+        fraud_status: typeof data.fraud_status === 'string' ? data.fraud_status : undefined,
+        status_code: typeof data.status_code === 'string' ? data.status_code : '200',
+        signature_key: typeof data.signature_key === 'string' ? data.signature_key : undefined,
+        trustedCoreApiResult: true,
+        va_numbers: details.va_number
+          ? [{ bank: details.bank, va_number: details.va_number }]
+          : undefined,
+        permata_va_number: details.permata_va_number,
+        biller_code: details.biller_code,
+        bill_key: details.bill_key,
+        payment_code: details.payment_code,
+        store: details.store,
+        bank: details.bank,
+        acquirer: details.acquirer,
+        masked_card: details.masked_card,
+        expiry_time: details.expiry_time,
+      });
+
+      const refreshed = await readSheet<OrderRecord>('Orders');
+      const latest = refreshed.find((o) => o.order_id === order.order_id);
+      if (latest) {
+        return {
+          ...latest,
+          payment_details: details,
+        };
+      }
+    }
+
+    return {
+      ...order,
+      payment_method: details.label || order.payment_method,
+      payment_details: details,
+    };
+  } catch {
+    return order;
+  }
+}
+
 export async function getMidtransTransactionStatus(orderId: string): Promise<Record<string, unknown>> {
   const cfg = await getMidtransRuntimeConfig();
   if (!cfg.activeServerKey || !cfg.activeClientKey) {
@@ -428,7 +651,28 @@ export async function getMidtransTransactionStatus(orderId: string): Promise<Rec
   const res = await fetch(`${getMidtransCoreBaseUrl(cfg.isProduction)}/${encodeURIComponent(orderId)}/status`, {
     headers: { Authorization: `Basic ${auth}`, Accept: 'application/json' },
   });
-  return (await res.json()) as Record<string, unknown>;
+  const json = (await res.json()) as Record<string, unknown>;
+  if (res.ok && json && typeof json.transaction_status === 'string') {
+    const details = extractPaymentDetailsFromMidtransPayload(orderId, {
+      payment_type: typeof json.payment_type === 'string' ? json.payment_type : undefined,
+      va_numbers: Array.isArray(json.va_numbers)
+        ? (json.va_numbers as Array<{ bank?: string; va_number?: string }>)
+        : undefined,
+      permata_va_number: typeof json.permata_va_number === 'string' ? json.permata_va_number : undefined,
+      biller_code: typeof json.biller_code === 'string' ? json.biller_code : undefined,
+      bill_key: typeof json.bill_key === 'string' ? json.bill_key : undefined,
+      payment_code: typeof json.payment_code === 'string' ? json.payment_code : undefined,
+      store: typeof json.store === 'string' ? json.store : undefined,
+      bank: typeof json.bank === 'string' ? json.bank : undefined,
+      acquirer: typeof json.acquirer === 'string' ? json.acquirer : undefined,
+      masked_card: typeof json.masked_card === 'string' ? json.masked_card : undefined,
+      expiry_time: typeof json.expiry_time === 'string' ? json.expiry_time : undefined,
+    });
+    if (details.raw_type) {
+      await saveOrderMetadata(orderId, { payment_details: details });
+    }
+  }
+  return json;
 }
 
 export async function processMidtransNotification(payload: {
@@ -441,6 +685,18 @@ export async function processMidtransNotification(payload: {
   status_code?: string;
   signature_key?: string;
   isSandboxSimulation?: boolean;
+  trustedCoreApiResult?: boolean;
+  va_numbers?: Array<{ bank?: string; va_number?: string }>;
+  permata_va_number?: string;
+  biller_code?: string;
+  bill_key?: string;
+  payment_code?: string;
+  store?: string;
+  bank?: string;
+  acquirer?: string;
+  masked_card?: string;
+  expiry_time?: string;
+  pdf_url?: string;
 }): Promise<{ ok: boolean; orderStatus: string; message: string }> {
   const orderId = String(payload.order_id || '');
   if (!orderId) return { ok: false, orderStatus: 'INVALID', message: 'order_id wajib diisi' };
@@ -454,15 +710,17 @@ export async function processMidtransNotification(payload: {
     }
 
     const configured = await isMidtransConfigured();
-    // Verify Midtrans signature unless it is explicit internal sandbox simulation when Midtrans key isn't set
-    const signatureValid = payload.isSandboxSimulation && !configured
-      ? true
-      : await verifyMidtransSignature({
-          orderId,
-          statusCode: String(payload.status_code || '200'),
-          grossAmount: String(payload.gross_amount),
-          signatureKey: String(payload.signature_key || ''),
-        });
+    // Verify Midtrans signature unless it is explicit internal sandbox simulation when Midtrans key isn't set,
+    // or a direct authenticated Core API /v2/{id}/status sync inside server memory
+    const signatureValid =
+      payload.trustedCoreApiResult || (payload.isSandboxSimulation && !configured)
+        ? true
+        : await verifyMidtransSignature({
+            orderId,
+            statusCode: String(payload.status_code || '200'),
+            grossAmount: String(payload.gross_amount),
+            signatureKey: String(payload.signature_key || ''),
+          });
 
     if (!signatureValid) {
       await appendSheetRow<PaymentRecord>('Payments', {
@@ -480,11 +738,25 @@ export async function processMidtransNotification(payload: {
       return { ok: false, orderStatus: order.payment_status, message: 'Signature Midtrans tidak valid' };
     }
 
+    const extractedPaymentDetails = extractPaymentDetailsFromMidtransPayload(
+      orderId,
+      payload,
+      Boolean(payload.isSandboxSimulation && !configured)
+    );
+    const resolvedMethodLabel = formatPaymentMethodLabel(
+      payload.payment_type || order.payment_method,
+      extractedPaymentDetails
+    );
+    if (extractedPaymentDetails.raw_type) {
+      extractedPaymentDetails.label = resolvedMethodLabel;
+      await saveOrderMetadata(orderId, { payment_details: extractedPaymentDetails });
+    }
+
     await appendSheetRow<PaymentRecord>('Payments', {
       payment_id: generateId('PAY'),
       order_id: orderId,
       transaction_id: String(payload.transaction_id || `TX-${orderId}`),
-      payment_type: String(payload.payment_type || 'qris'),
+      payment_type: resolvedMethodLabel,
       gross_amount: Number(payload.gross_amount || order.total_bayar),
       transaction_status: String(payload.transaction_status),
       fraud_status: String(payload.fraud_status || 'accept'),
@@ -591,7 +863,7 @@ export async function processMidtransNotification(payload: {
       const fulfillmentStatus = 'MENUNGGU_PROSES';
       const updatedOrder: OrderRecord = {
         ...order,
-        payment_method: String(payload.payment_type || order.payment_method || 'Midtrans'),
+        payment_method: resolvedMethodLabel || String(payload.payment_type || order.payment_method || 'Midtrans'),
         payment_status: 'BERHASIL',
         fulfillment_status: fulfillmentStatus,
         midtrans_transaction_id: String(payload.transaction_id || order.midtrans_transaction_id),
@@ -720,8 +992,9 @@ export async function processMidtransNotification(payload: {
     if (isPending) {
       await upsertSheetRow<OrderRecord>('Orders', 'order_id', {
         ...order,
-        payment_method: String(payload.payment_type || order.payment_method),
+        payment_method: resolvedMethodLabel || String(payload.payment_type || order.payment_method),
         payment_status: 'PENDING',
+        fulfillment_status: 'MENUNGGU_PEMBAYARAN',
         midtrans_transaction_id: String(payload.transaction_id || order.midtrans_transaction_id),
       });
       return { ok: true, orderStatus: 'PENDING', message: 'Menunggu pembayaran' };

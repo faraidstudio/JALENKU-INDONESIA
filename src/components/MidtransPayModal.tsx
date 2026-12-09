@@ -44,6 +44,26 @@ export function MidtransPayModal({
   const [busy, setBusy] = useState(false);
   const [method, setMethod] = useState('qris');
 
+  const persistSelectedMethod = React.useCallback(
+    async (payload: Record<string, unknown>) => {
+      if (!orderId) return;
+      try {
+        await apiRequest(`/api/customer/orders/${encodeURIComponent(orderId)}/payment-selection`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+      } catch {
+        // Non-blocking persistence attempt
+      }
+    },
+    [orderId]
+  );
+
+  useEffect(() => {
+    if (!open || midtransMode !== 'sandbox_preview' || !orderId) return;
+    void persistSelectedMethod({ payment_type: method, isSandboxMode: true });
+  }, [open, midtransMode, orderId, method, persistSelectedMethod]);
+
   useEffect(() => {
     if (!open || midtransMode !== 'midtrans' || !appConfig?.midtransClientKey) return;
 
@@ -53,14 +73,36 @@ export function MidtransPayModal({
       : 'https://app.sandbox.midtrans.com/snap/snap.js';
     const expectedKey = appConfig.midtransClientKey;
 
+    const extractAndPersistSnapResult = async (rawResult: unknown) => {
+      if (!rawResult || typeof rawResult !== 'object') return;
+      const r = rawResult as Record<string, unknown>;
+      await persistSelectedMethod({
+        payment_type: r.payment_type,
+        va_numbers: r.va_numbers,
+        permata_va_number: r.permata_va_number,
+        biller_code: r.biller_code,
+        bill_key: r.bill_key,
+        payment_code: r.payment_code,
+        store: r.store,
+        bank: r.bank,
+        acquirer: r.acquirer,
+        masked_card: r.masked_card,
+        expiry_time: r.expiry_time,
+        pdf_url: r.pdf_url,
+        transaction_id: r.transaction_id,
+      });
+    };
+
     const triggerSnapPay = () => {
       window.snap?.pay(snapToken, {
-        onSuccess: () => {
+        onSuccess: (result) => {
+          void extractAndPersistSnapResult(result);
           showToast('Pembayaran dikirim, menunggu konfirmasi server Midtrans.', 'success');
           onPaid();
         },
-        onPending: () => {
-          showToast('Transaksi pending, silakan selesaikan pembayaran Anda.', 'info');
+        onPending: (result) => {
+          void extractAndPersistSnapResult(result);
+          showToast('Metode pembayaran tersimpan. Silakan selesaikan pembayaran Anda lewat Riwayat Pembelian.', 'info');
           onClose();
         },
         onError: () => {
@@ -90,7 +132,7 @@ export function MidtransPayModal({
     } else if (window.snap) {
       triggerSnapPay();
     }
-  }, [open, midtransMode, snapToken, appConfig, onClose, onPaid, showToast]);
+  }, [open, midtransMode, snapToken, appConfig, onClose, onPaid, showToast, persistSelectedMethod]);
 
   useEffect(() => {
     if (!open || midtransMode === 'midtrans') return;
@@ -179,20 +221,24 @@ export function MidtransPayModal({
 
           <div className="mt-4">
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
-              Pilih Kanal Pembayaran (Sandbox Test)
+              Pilih Kanal Pembayaran (Otomatis Tersimpan di Riwayat)
             </label>
             <div className="grid grid-cols-2 gap-2">
               {[
                 { id: 'qris', label: 'QRIS' },
                 { id: 'gopay', label: 'GoPay' },
-                { id: 'bca_va', label: 'Virtual Account BCA' },
+                { id: 'bca_va', label: 'VA BCA' },
+                { id: 'bni_va', label: 'VA BNI' },
+                { id: 'bri_va', label: 'VA BRI' },
+                { id: 'mandiri_bill', label: 'Mandiri Bill' },
+                { id: 'cstore', label: 'Alfamart' },
                 { id: 'credit_card', label: 'Kartu Kredit/Debit' },
               ].map((m) => (
                 <button
                   key={m.id}
                   type="button"
                   onClick={() => setMethod(m.id)}
-                  className={`px-3 py-2.5 rounded-xl border text-xs font-semibold text-left transition-colors ${
+                  className={`px-3 py-2 rounded-xl border text-xs font-semibold text-left transition-colors ${
                     method === m.id
                       ? 'border-[#033EDD] bg-blue-50 dark:bg-blue-950/70 text-[#033EDD] dark:text-blue-300'
                       : 'border-slate-200 dark:border-blue-900/60 text-slate-700 dark:text-slate-300 hover:border-blue-400'
@@ -205,7 +251,7 @@ export function MidtransPayModal({
           </div>
 
           <p className="mt-4 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-            Midtrans Client/Server Key belum diisi di Pengaturan Admin. Gunakan tombol uji di bawah untuk mensimulasikan callback webhook Midtrans ke backend (memicu fulfillment, poin, &amp; email GAS).
+            Pilihan metode &amp; nomor rekening/VA langsung tersimpan ke menu Riwayat Pembelian sehingga tetap muncul meski aplikasi tertutup sebelum pembayaran selesai.
           </p>
 
           <div className="mt-5 space-y-2.5">
