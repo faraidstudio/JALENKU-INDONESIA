@@ -97,6 +97,7 @@ import {
   sendUserPushNotification,
   syncOrRegenerateVapidForAdmin,
 } from '../services/webPush.js';
+import { resolveEffectiveStoreState } from '../../src/utils/storeHours.js';
 import type {
   AdminLogRecord,
   BannerSlideRecord,
@@ -768,6 +769,7 @@ adminRouter.post('/admin/orders/:id/fulfill', async (req: AuthedRequest, res) =>
           : `Status pesanan (${productSummary}) diperbarui ke ${nextStatus === 'SELESAI' ? 'Selesai' : 'Sedang Diproses'}.`,
         url: `/dashboard?tab=orders&order=${order.order_id}`,
         tag: `order-${order.order_id}`,
+        statusType: nextStatus === 'SELESAI' ? 'ORDER_COMPLETED' : 'ORDER_PROCESSING',
       })
     );
   }
@@ -1271,6 +1273,7 @@ adminRouter.get('/admin/vouchers', async (_req, res) => {
 
 adminRouter.post('/admin/vouchers', async (req: AuthedRequest, res) => {
   const b = req.body;
+  const isNewVoucher = !sanitizeText(b.voucher_id, 60);
   const v: VoucherRecord = {
     voucher_id: sanitizeText(b.voucher_id, 60) || generateId('VCR'),
     kode_voucher: sanitizeText(b.kode_voucher, 40).toUpperCase(),
@@ -1286,6 +1289,19 @@ adminRouter.post('/admin/vouchers', async (req: AuthedRequest, res) => {
     status: b.status === 'NONAKTIF' ? 'NONAKTIF' : 'AKTIF',
   };
   await upsertSheetRow<VoucherRecord>('Vouchers', 'voucher_id', v);
+  if (isNewVoucher && v.status === 'AKTIF' && v.biaya_poin === 0 && v.kode_voucher) {
+    const discLabel =
+      v.jenis_diskon === 'PERSENTASE'
+        ? `${v.nilai_diskon}%`
+        : `Rp ${v.nilai_diskon.toLocaleString('id-ID')}`;
+    void broadcastStoreInfoPush({
+      kind: 'PROMO',
+      title: `Promo Voucher Baru: ${v.kode_voucher}`,
+      body: `Gunakan kode ${v.kode_voucher} (${v.nama_voucher || 'Promo Spesial'}) untuk potongan ${discLabel} saat checkout!`,
+      url: '/products',
+      audience: 'customers',
+    }).catch(() => {});
+  }
   await recordAdminLog(req.userRecord!.firebase_uid, 'SIMPAN_VOUCHER', v.kode_voucher);
   res.json({ voucher: v });
 });
@@ -1379,6 +1395,26 @@ adminRouter.put('/admin/settings', async (req: AuthedRequest, res) => {
     }
     updates.admin_fee_percent = String(Math.round(parsedFee * 100) / 100);
   }
+  for (const pctKey of ['midtrans_fee_qris_percent', 'midtrans_fee_ewallet_percent', 'midtrans_fee_cc_percent']) {
+    if (updates[pctKey] !== undefined) {
+      const parsed = Number(String(updates[pctKey] ?? '').replace(',', '.').trim());
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 50) {
+        res.status(400).json({ error: `Tarif persentase ${pctKey} harus antara 0% sampai 50%.` });
+        return;
+      }
+      updates[pctKey] = String(Math.round(parsed * 1000) / 1000);
+    }
+  }
+  for (const flatKey of ['midtrans_fee_va_flat', 'midtrans_fee_cstore_flat', 'midtrans_fee_cc_flat']) {
+    if (updates[flatKey] !== undefined) {
+      const parsed = Number(String(updates[flatKey] ?? '').trim());
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100000) {
+        res.status(400).json({ error: `Nominal tarif ${flatKey} harus antara Rp 0 sampai Rp 100.000.` });
+        return;
+      }
+      updates[flatKey] = String(Math.round(parsed));
+    }
+  }
   const existing = await readSheet<SettingRecord>('Settings');
   const prevMaint = existing.find((s) => s.setting_key === 'maintenance_mode')?.setting_value === 'true';
   const prevStatus = String(existing.find((s) => s.setting_key === 'store_status')?.setting_value || 'BUKA');
@@ -1427,6 +1463,11 @@ adminRouter.put('/admin/settings', async (req: AuthedRequest, res) => {
         setting_value: nowWibIso(),
         deskripsi: 'Waktu terakhir pembaruan status toko',
       }),
+      upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+        setting_key: 'auto_last_effective_store_status',
+        setting_value: syncedStatus,
+        deskripsi: 'Cache status operasional efektif terakhir untuk auto-push jadwal buka/tutup',
+      }),
     ]);
     await broadcastStoreStatusNotification({
       storeStatus: syncedStatus,
@@ -1436,11 +1477,18 @@ adminRouter.put('/admin/settings', async (req: AuthedRequest, res) => {
     const normalizedStatus = (['BUKA', 'TUTUP', 'MAINTENANCE', 'SIBUK'].includes(updates.store_status)
       ? updates.store_status
       : 'BUKA') as StoreStatus;
-    await upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
-      setting_key: 'store_status_updated_at',
-      setting_value: nowWibIso(),
-      deskripsi: 'Waktu terakhir pembaruan status toko',
-    });
+    await Promise.all([
+      upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+        setting_key: 'store_status_updated_at',
+        setting_value: nowWibIso(),
+        deskripsi: 'Waktu terakhir pembaruan status toko',
+      }),
+      upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+        setting_key: 'auto_last_effective_store_status',
+        setting_value: normalizedStatus,
+        deskripsi: 'Cache status operasional efektif terakhir untuk auto-push jadwal buka/tutup',
+      }),
+    ]);
     await broadcastStoreStatusNotification({
       storeStatus: normalizedStatus,
       note: updates.store_status_note,
@@ -1521,6 +1569,22 @@ adminRouter.put('/admin/store-status', async (req: AuthedRequest, res) => {
         })
       );
     }
+
+    const currentSettings = !operationalHours ? await getSettingsMap().catch(() => ({} as Record<string, string>)) : {};
+    const effectiveHours = operationalHours || currentSettings.operational_hours || undefined;
+    const effectiveState = resolveEffectiveStoreState({
+      operationalHours: effectiveHours,
+      manualStoreStatus: status,
+      maintenanceMode: status === 'MAINTENANCE',
+      rawStatusNote: note,
+    });
+    settingWrites.push(
+      upsertSheetRow<SettingRecord>('Settings', 'setting_key', {
+        setting_key: 'auto_last_effective_store_status',
+        setting_value: effectiveState.storeStatus,
+        deskripsi: 'Cache status operasional efektif terakhir untuk auto-push jadwal buka/tutup',
+      })
+    );
 
     await Promise.all(settingWrites);
 

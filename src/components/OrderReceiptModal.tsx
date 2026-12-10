@@ -218,19 +218,49 @@ function ReceiptSheetContent({
             <span>Subtotal Produk</span>
             <span className="font-semibold tabular-nums">{formatRupiah(order.subtotal)}</span>
           </div>
-          {Number(order.biaya_admin || 0) > 0 && (
-            <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
-              <span>
-                Biaya Admin / Layanan
-                {Number(order.persen_biaya_admin || 0) > 0
-                  ? ` (${order.persen_biaya_admin}%)`
-                  : ''}
-              </span>
-              <span className="font-semibold tabular-nums">
-                +{formatRupiah(Number(order.biaya_admin || 0))}
-              </span>
-            </div>
-          )}
+          {(() => {
+            const totalFee = Number(order.biaya_admin || 0);
+            if (totalFee <= 0) return null;
+            const gwFee = Number(order.payment_details?.gateway_fee || 0);
+            const storeFee = Number(order.payment_details?.store_fee || 0);
+            const formula = order.payment_details?.fee_formula;
+
+            if (gwFee > 0 && storeFee > 0) {
+              return (
+                <>
+                  <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                    <span>Biaya Layanan Toko</span>
+                    <span className="font-semibold tabular-nums">+{formatRupiah(storeFee)}</span>
+                  </div>
+                  <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                    <span>Biaya Admin Midtrans{formula ? ` (${formula})` : ''}</span>
+                    <span className="font-semibold tabular-nums">+{formatRupiah(gwFee)}</span>
+                  </div>
+                </>
+              );
+            }
+
+            if (gwFee > 0 || formula) {
+              return (
+                <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                  <span>Biaya Admin Midtrans{formula ? ` (${formula})` : ''}</span>
+                  <span className="font-semibold tabular-nums">+{formatRupiah(totalFee)}</span>
+                </div>
+              );
+            }
+
+            return (
+              <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                <span>
+                  Biaya Admin / Layanan
+                  {Number(order.persen_biaya_admin || 0) > 0
+                    ? ` (${order.persen_biaya_admin}%)`
+                    : ''}
+                </span>
+                <span className="font-semibold tabular-nums">+{formatRupiah(totalFee)}</span>
+              </div>
+            );
+          })()}
           {Number(order.diskon || 0) > 0 && (
             <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-400">
               <span>Diskon Voucher &amp; Poin</span>

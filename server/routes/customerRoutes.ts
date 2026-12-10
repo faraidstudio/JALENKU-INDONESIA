@@ -168,8 +168,9 @@ customerRouter.post('/customer/orders/:orderId/repay', async (req: AuthedRequest
       res.status(400).json({ error: 'Hanya pesanan Menunggu Pembayaran yang dapat dibayar ulang.' });
       return;
     }
+    const [enriched] = await enrichOrdersWithMetadata([order]);
     res.json({
-      order,
+      order: enriched || order,
       snapToken: order.snap_token,
       redirectUrl: `/checkout?order=${encodeURIComponent(order.order_id)}`,
     });

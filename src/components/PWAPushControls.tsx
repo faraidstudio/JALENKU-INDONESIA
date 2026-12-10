@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Bell, BellOff, BellRing, Download, ExternalLink, Share, Smartphone, WifiOff, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { usePushNotifications } from '../hooks/usePushNotifications';
+import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 
 export function PWAInstallButton({
@@ -288,6 +289,7 @@ export function OfflineIndicator() {
 }
 
 export function PushPermissionPrompt({ suppressed = false }: { suppressed?: boolean }) {
+  const { user } = useAuth();
   const { supported, inIframe, permission, subscribed, checking, busy, enablePush } =
     usePushNotifications();
   const { isIOS, isInstalled } = usePWAInstall();
@@ -297,6 +299,10 @@ export function PushPermissionPrompt({ suppressed = false }: { suppressed?: bool
   const [dismissed, setDismissed] = useState(false);
   const [readyToShow, setReadyToShow] = useState(false);
 
+  const hasLoggedInBefore =
+    Boolean(user?.user_id) ||
+    (typeof window !== 'undefined' &&
+      window.localStorage?.getItem('jalenku_logged_in_device') === '1');
   const needsIOSInstall = !supported && isIOS && !isInstalled;
   const needsPushPermission = supported && (permission !== 'granted' || !subscribed);
   const shouldPrompt = !suppressed && !dismissed && !checking && (needsPushPermission || needsIOSInstall);
@@ -308,9 +314,9 @@ export function PushPermissionPrompt({ suppressed = false }: { suppressed?: bool
     }
     const timer = window.setTimeout(() => {
       setReadyToShow(true);
-    }, 600);
+    }, hasLoggedInBefore ? 250 : 600);
     return () => window.clearTimeout(timer);
-  }, [shouldPrompt]);
+  }, [hasLoggedInBefore, shouldPrompt]);
 
   if (!shouldPrompt || !readyToShow) {
     return null;
@@ -361,7 +367,9 @@ export function PushPermissionPrompt({ suppressed = false }: { suppressed?: bool
                     ? 'Izin Notifikasi Push Diblokir'
                     : needsIOSInstall
                       ? 'Aktifkan Notifikasi Push di iPhone/iPad'
-                      : 'Izinkan Notifikasi Push JALENKU'}
+                      : hasLoggedInBefore
+                        ? 'Aktifkan Notifikasi Otomatis Akun Anda'
+                        : 'Izinkan Notifikasi Push JALENKU'}
               </h3>
               <button
                 type="button"
@@ -380,7 +388,9 @@ export function PushPermissionPrompt({ suppressed = false }: { suppressed?: bool
                   ? 'Notifikasi saat ini diblokir di pengaturan browser Anda. Ketuk ikon pengaturan di sebelah alamat web → Izin / Notifikasi → Izinkan, lalu kembali ke tab ini.'
                   : needsIOSInstall
                     ? 'Ketuk ikon Bagikan (Share) di Safari → Tambah ke Layar Utama, lalu buka aplikasi dari Layar Utama untuk mengizinkan notifikasi push.'
-                    : 'Izinkan notifikasi agar Anda langsung menerima pemberitahuan saat toko buka/tutup, promo terbaru, dan pembaruan status pesanan.'}
+                    : hasLoggedInBefore
+                      ? 'Izinkan sekali agar perangkat yang terhubung dengan akun ini otomatis menerima popup status pesanan, pembayaran, tagihan, dan jam buka toko tanpa perlu pengaturan ulang.'
+                      : 'Izinkan notifikasi agar Anda langsung menerima pemberitahuan saat toko buka/tutup, promo terbaru, dan pembaruan status pesanan.'}
             </p>
 
             <div className="mt-3.5 flex flex-wrap items-center gap-2">

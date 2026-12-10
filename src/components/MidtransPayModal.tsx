@@ -3,6 +3,8 @@ import { CreditCard, CheckCircle2, X, ShieldCheck } from 'lucide-react';
 import { apiRequest, formatRupiah } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
+import type { MidtransChannelId } from '../types';
+import { getMidtransChannelSpec } from '../utils/pricing';
 
 declare global {
   interface Window {
@@ -26,9 +28,21 @@ interface MidtransPayModalProps {
   snapToken: string;
   amount: number;
   midtransMode: 'midtrans' | 'sandbox_preview';
+  lockedChannel?: MidtransChannelId;
   onClose: () => void;
   onPaid: () => void;
 }
+
+const SANDBOX_METHOD_OPTIONS = [
+  { id: 'qris', label: 'QRIS', group: 'qris' as MidtransChannelId },
+  { id: 'gopay', label: 'GoPay', group: 'ewallet' as MidtransChannelId },
+  { id: 'bca_va', label: 'VA BCA', group: 'bank_transfer' as MidtransChannelId },
+  { id: 'bni_va', label: 'VA BNI', group: 'bank_transfer' as MidtransChannelId },
+  { id: 'bri_va', label: 'VA BRI', group: 'bank_transfer' as MidtransChannelId },
+  { id: 'mandiri_bill', label: 'Mandiri Bill', group: 'bank_transfer' as MidtransChannelId },
+  { id: 'cstore', label: 'Alfamart', group: 'cstore' as MidtransChannelId },
+  { id: 'credit_card', label: 'Kartu Kredit/Debit', group: 'credit_card' as MidtransChannelId },
+];
 
 export function MidtransPayModal({
   open,
@@ -36,6 +50,7 @@ export function MidtransPayModal({
   snapToken,
   amount,
   midtransMode,
+  lockedChannel,
   onClose,
   onPaid,
 }: MidtransPayModalProps) {
@@ -43,6 +58,19 @@ export function MidtransPayModal({
   const { showToast } = useToast();
   const [busy, setBusy] = useState(false);
   const [method, setMethod] = useState('qris');
+
+  const visibleSandboxOptions = React.useMemo(() => {
+    if (!lockedChannel) return SANDBOX_METHOD_OPTIONS;
+    const filtered = SANDBOX_METHOD_OPTIONS.filter((opt) => opt.group === lockedChannel);
+    return filtered.length > 0 ? filtered : SANDBOX_METHOD_OPTIONS;
+  }, [lockedChannel]);
+
+  useEffect(() => {
+    if (!open || !lockedChannel) return;
+    if (!visibleSandboxOptions.some((opt) => opt.id === method)) {
+      setMethod(visibleSandboxOptions[0].id);
+    }
+  }, [open, lockedChannel, visibleSandboxOptions, method]);
 
   const persistSelectedMethod = React.useCallback(
     async (payload: Record<string, unknown>) => {
@@ -221,19 +249,12 @@ export function MidtransPayModal({
 
           <div className="mt-4">
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
-              Pilih Kanal Pembayaran (Otomatis Tersimpan di Riwayat)
+              {lockedChannel
+                ? `Pilih Kanal ${getMidtransChannelSpec(lockedChannel).shortLabel} (Sesuai Biaya Admin Pesanan)`
+                : 'Pilih Kanal Pembayaran (Otomatis Tersimpan di Riwayat)'}
             </label>
             <div className="grid grid-cols-2 gap-2">
-              {[
-                { id: 'qris', label: 'QRIS' },
-                { id: 'gopay', label: 'GoPay' },
-                { id: 'bca_va', label: 'VA BCA' },
-                { id: 'bni_va', label: 'VA BNI' },
-                { id: 'bri_va', label: 'VA BRI' },
-                { id: 'mandiri_bill', label: 'Mandiri Bill' },
-                { id: 'cstore', label: 'Alfamart' },
-                { id: 'credit_card', label: 'Kartu Kredit/Debit' },
-              ].map((m) => (
+              {visibleSandboxOptions.map((m) => (
                 <button
                   key={m.id}
                   type="button"

@@ -347,6 +347,7 @@ export async function createSnapTransaction(params: {
   customerEmail: string;
   customerPhone: string;
   items: Array<{ id: string; price: number; quantity: number; name: string }>;
+  enabledPayments?: string[];
 }): Promise<{ snapToken: string; redirectUrl: string; mode: 'midtrans' | 'sandbox_preview' }> {
   const cfg = await getMidtransRuntimeConfig();
   if (!cfg.activeServerKey || !cfg.activeClientKey) {
@@ -360,6 +361,28 @@ export async function createSnapTransaction(params: {
   const serverKey = cfg.activeServerKey;
   const auth = Buffer.from(`${serverKey}:`).toString('base64');
 
+  const snapBody: Record<string, unknown> = {
+    transaction_details: {
+      order_id: params.orderId,
+      gross_amount: Math.round(params.grossAmount),
+    },
+    customer_details: {
+      first_name: params.customerName,
+      email: params.customerEmail,
+      phone: params.customerPhone,
+    },
+    item_details: params.items.map((i) => ({
+      id: i.id.slice(0, 50),
+      price: Math.round(i.price),
+      quantity: i.quantity,
+      name: i.name.slice(0, 50),
+    })),
+  };
+
+  if (Array.isArray(params.enabledPayments) && params.enabledPayments.length > 0) {
+    snapBody.enabled_payments = params.enabledPayments;
+  }
+
   const response = await fetch(getMidtransSnapBaseUrl(cfg.isProduction), {
     method: 'POST',
     headers: {
@@ -367,23 +390,7 @@ export async function createSnapTransaction(params: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
     },
-    body: JSON.stringify({
-      transaction_details: {
-        order_id: params.orderId,
-        gross_amount: Math.round(params.grossAmount),
-      },
-      customer_details: {
-        first_name: params.customerName,
-        email: params.customerEmail,
-        phone: params.customerPhone,
-      },
-      item_details: params.items.map((i) => ({
-        id: i.id.slice(0, 50),
-        price: Math.round(i.price),
-        quantity: i.quantity,
-        name: i.name.slice(0, 50),
-      })),
-    }),
+    body: JSON.stringify(snapBody),
   });
 
   const data = (await response.json()) as { token?: string; redirect_url?: string; error_messages?: string[] };

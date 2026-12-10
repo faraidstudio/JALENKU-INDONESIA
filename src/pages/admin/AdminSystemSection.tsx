@@ -53,7 +53,9 @@ import {
 import { resolveDisplayImageUrl } from '../../utils/imageUrl';
 import {
   calculateAdminFee,
+  DEFAULT_MIDTRANS_FEE_CONFIG,
   formatAdminFeePercentLabel,
+  getMidtransFeeConfigFromSettings,
   normalizeAdminFeePercent,
 } from '../../utils/pricing';
 import { invalidateStorefrontCache } from '../../services/storeCache';
@@ -2939,7 +2941,7 @@ export function AdminSystemSection({
               className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             />
             <p className="text-[11px] text-slate-500">
-              Otomatis juga mengirim popup saat status transaksi berubah, tagihan terbit/jatuh tempo, atau Jam Operasional &amp; Pengumuman disimpan.
+              Push otomatis berjalan di latar belakang tanpa klik manual: saat jadwal jam buka/tutup toko berubah, pembayaran Midtrans terverifikasi, status pesanan diperbarui, tagihan terbit/jatuh tempo/terlambat, promo voucher baru aktif, maupun saat pengumuman disimpan. Perangkat yang pernah login tetap terhubung ke akunnya secara otomatis.
             </p>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <select
@@ -3259,6 +3261,150 @@ export function AdminSystemSection({
               })()}
             </div>
           </div>
+        </div>
+
+        {/* Midtrans Pass-Through Fee Settings */}
+        <div className="p-4 rounded-xl bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/60 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-bold text-[#041954] dark:text-white">
+                Biaya Admin Midtrans Otomatis (Dibebankan ke Pembeli)
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                Saat aktif, potongan Midtrans (MDR + PPN 11%) dihitung otomatis sesuai metode pembayaran yang dipilih agar dana bersih yang masuk ke Midtrans tetap utuh.
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs font-bold text-[#033EDD] dark:text-blue-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.midtrans_pass_through_enabled !== 'false'}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    midtrans_pass_through_enabled: e.target.checked ? 'true' : 'false',
+                  })
+                }
+              />
+              Aktifkan Otomatis
+            </label>
+          </div>
+
+          {settings.midtrans_pass_through_enabled !== 'false' && (() => {
+            const feeCfg = getMidtransFeeConfigFromSettings(settings);
+            return (
+              <div className="space-y-3 pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      QRIS (% inkl. PPN)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="50"
+                      step="0.01"
+                      value={settings.midtrans_fee_qris_percent ?? String(DEFAULT_MIDTRANS_FEE_CONFIG.qrisPercent)}
+                      onChange={(e) => setSettings({ ...settings, midtrans_fee_qris_percent: e.target.value })}
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Transfer Bank / VA (Rp inkl. PPN)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100000"
+                      step="10"
+                      value={settings.midtrans_fee_va_flat ?? String(DEFAULT_MIDTRANS_FEE_CONFIG.vaFlatFee)}
+                      onChange={(e) => setSettings({ ...settings, midtrans_fee_va_flat: e.target.value })}
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      GoPay / ShopeePay (% inkl. PPN)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="50"
+                      step="0.1"
+                      value={settings.midtrans_fee_ewallet_percent ?? String(DEFAULT_MIDTRANS_FEE_CONFIG.ewalletPercent)}
+                      onChange={(e) => setSettings({ ...settings, midtrans_fee_ewallet_percent: e.target.value })}
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Alfamart / Indomaret (Rp inkl. PPN)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100000"
+                      step="10"
+                      value={settings.midtrans_fee_cstore_flat ?? String(DEFAULT_MIDTRANS_FEE_CONFIG.cstoreFlatFee)}
+                      onChange={(e) => setSettings({ ...settings, midtrans_fee_cstore_flat: e.target.value })}
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Kartu Kredit (% inkl. PPN 11%)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="50"
+                      step="0.001"
+                      value={settings.midtrans_fee_cc_percent ?? String(DEFAULT_MIDTRANS_FEE_CONFIG.creditCardPercent)}
+                      onChange={(e) => setSettings({ ...settings, midtrans_fee_cc_percent: e.target.value })}
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Kartu Kredit Biaya Tetap (Rp inkl. PPN)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100000"
+                      step="10"
+                      value={settings.midtrans_fee_cc_flat ?? String(DEFAULT_MIDTRANS_FEE_CONFIG.creditCardFlatFee)}
+                      onChange={(e) => setSettings({ ...settings, midtrans_fee_cc_flat: e.target.value })}
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 tabular-nums"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                  <span>
+                    Aktif: QRIS {feeCfg.qrisPercent}% · VA {formatRupiah(feeCfg.vaFlatFee)} · E-Wallet {feeCfg.ewalletPercent}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSettings({
+                        ...settings,
+                        midtrans_pass_through_enabled: 'true',
+                        midtrans_fee_qris_percent: String(DEFAULT_MIDTRANS_FEE_CONFIG.qrisPercent),
+                        midtrans_fee_va_flat: String(DEFAULT_MIDTRANS_FEE_CONFIG.vaFlatFee),
+                        midtrans_fee_ewallet_percent: String(DEFAULT_MIDTRANS_FEE_CONFIG.ewalletPercent),
+                        midtrans_fee_cstore_flat: String(DEFAULT_MIDTRANS_FEE_CONFIG.cstoreFlatFee),
+                        midtrans_fee_cc_percent: String(DEFAULT_MIDTRANS_FEE_CONFIG.creditCardPercent),
+                        midtrans_fee_cc_flat: String(DEFAULT_MIDTRANS_FEE_CONFIG.creditCardFlatFee),
+                      })
+                    }
+                    className="text-xs font-semibold text-[#033EDD] dark:text-blue-400 hover:underline"
+                  >
+                    Reset ke Tarif Resmi Midtrans
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         <label className="flex items-center gap-2 text-xs font-semibold">

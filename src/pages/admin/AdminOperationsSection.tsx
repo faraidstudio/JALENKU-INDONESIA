@@ -888,10 +888,9 @@ export function AdminOperationsSection({
                 {Number(fulfillOrder.biaya_admin || 0) > 0 && (
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-slate-500 dark:text-slate-400">
-                      Biaya Admin
-                      {Number(fulfillOrder.persen_biaya_admin || 0) > 0
-                        ? ` (${fulfillOrder.persen_biaya_admin}%)`
-                        : ''}
+                      {fulfillOrder.payment_details?.gateway_fee
+                        ? `Biaya Admin Midtrans${fulfillOrder.payment_details.fee_formula ? ` (${fulfillOrder.payment_details.fee_formula})` : ''}`
+                        : `Biaya Admin${Number(fulfillOrder.persen_biaya_admin || 0) > 0 ? ` (${fulfillOrder.persen_biaya_admin}%)` : ''}`}
                     </span>
                     <span className="font-semibold text-[#041954] dark:text-white tabular-nums">
                       +{formatRupiah(Number(fulfillOrder.biaya_admin || 0))}

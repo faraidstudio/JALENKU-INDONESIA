@@ -6,6 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createApp } from './server/app.js';
 import { initializeDatabase, isSheetsConfigured } from './server/services/googleSheets.js';
+import { startBackgroundPushAutomation } from './server/services/autoScheduler.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -19,6 +20,8 @@ async function startServer() {
       console.error('Database initialization warning:', err instanceof Error ? err.message : err);
     });
   }
+
+  startBackgroundPushAutomation();
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

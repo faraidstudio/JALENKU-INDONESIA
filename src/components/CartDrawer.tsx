@@ -146,7 +146,7 @@ export function CartDrawer({ onCheckout }: CartDrawerProps) {
                 <>
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-slate-600 dark:text-slate-400">
-                      Biaya Admin ({formatAdminFeePercentLabel(adminFeePercent)})
+                      Biaya Layanan ({formatAdminFeePercentLabel(adminFeePercent)})
                     </span>
                     <span className="font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
                       +{formatRupiah(adminFee)}
@@ -159,6 +159,11 @@ export function CartDrawer({ onCheckout }: CartDrawerProps) {
                     </span>
                   </div>
                 </>
+              )}
+              {appConfig?.midtransFeeConfig?.passThroughEnabled !== false && (
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 pt-1">
+                  + Biaya admin Midtrans (QRIS {String(appConfig?.midtransFeeConfig?.qrisPercent ?? 0.7).replace('.', ',')}% / VA {formatRupiah(appConfig?.midtransFeeConfig?.vaFlatFee ?? 4440)}) menyesuaikan metode bayar saat checkout.
+                </div>
               )}
             </div>
             <button

@@ -280,6 +280,24 @@ export async function runBillingReminderScheduler(forceIgnoreTimeWindow = false)
       bill.status_tagihan = 'TERLAMBAT';
       await upsertSheetRow<BillingRecord>('Billing', 'billing_id', bill);
       overdueMarked++;
+
+      if (bill.user_id && bill.user_id !== 'MANUAL') {
+        const dueDisplayNow = `${bill.tanggal_jatuh_tempo} pukul ${dueTime} WIB`;
+        await createNotification({
+          userId: bill.user_id,
+          judul: `Tagihan Jatuh Tempo: ${bill.nama_tagihan}`,
+          pesan: `Tagihan ${bill.billing_id} sebesar Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')} telah melewati jatuh tempo (${dueDisplayNow}).`,
+          jenis: 'TAGIHAN',
+        }).catch(() => {});
+        void sendUserPushNotification({
+          userId: bill.user_id,
+          title: `Tagihan Melewati Jatuh Tempo: ${bill.nama_tagihan}`,
+          body: `Tagihan ${bill.billing_id} sebesar Rp ${bill.jumlah_tagihan.toLocaleString('id-ID')} telah melewati jatuh tempo (${dueDisplayNow}).`,
+          url: bill.product_slug ? `/products/${encodeURIComponent(bill.product_slug)}` : `/dashboard?tab=billing&pay=${bill.billing_id}`,
+          tag: `bill-overdue-${bill.billing_id}`,
+          statusType: 'BILLING_OVERDUE',
+        });
+      }
     }
 
     if (!config.autoEmailEnabled) continue;

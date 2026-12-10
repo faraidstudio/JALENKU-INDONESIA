@@ -1,16 +1,30 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Tag, Award, ShieldCheck, ArrowRight, CheckCircle2 } from 'lucide-react';
+import {
+  Tag,
+  Award,
+  ShieldCheck,
+  ArrowRight,
+  CheckCircle2,
+  QrCode,
+  Landmark,
+  Wallet,
+  Store,
+  CreditCard,
+} from 'lucide-react';
 import { getUnitPrice, useCart } from '../contexts/CartContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { apiRequest, formatRupiah } from '../services/api';
 import { MidtransPayModal } from '../components/MidtransPayModal';
-import type { CategoryRecord, OrderRecord, VoucherRecord } from '../types';
+import type { CategoryRecord, MidtransChannelId, OrderRecord, VoucherRecord } from '../types';
 import { resolveCheckoutFormType } from '../utils/checkoutForm';
 import {
   calculateAdminFee,
+  calculateMidtransGatewayFee,
   formatAdminFeePercentLabel,
+  MIDTRANS_PAYMENT_CHANNELS,
   normalizeAdminFeePercent,
+  resolveMidtransChannelRates,
 } from '../utils/pricing';
 
 interface CheckoutPageProps {
@@ -33,6 +47,7 @@ export function CheckoutPage({ onComplete, onBrowseCatalog }: CheckoutPageProps)
   const [voucherCode, setVoucherCode] = useState('');
   const [appliedVoucher, setAppliedVoucher] = useState<{ voucher: VoucherRecord; discount: number } | null>(null);
   const [usePoints, setUsePoints] = useState(false);
+  const [paymentChannel, setPaymentChannel] = useState<MidtransChannelId>('qris');
   const [busy, setBusy] = useState(false);
 
   const [payModal, setPayModal] = useState<{
@@ -41,6 +56,7 @@ export function CheckoutPage({ onComplete, onBrowseCatalog }: CheckoutPageProps)
     snapToken: string;
     amount: number;
     mode: 'midtrans' | 'sandbox_preview';
+    channel?: MidtransChannelId;
   }>({ open: false, orderId: '', snapToken: '', amount: 0, mode: 'sandbox_preview' });
 
   useEffect(() => {
@@ -79,12 +95,19 @@ export function CheckoutPage({ onComplete, onBrowseCatalog }: CheckoutPageProps)
 
   const pointValue = appConfig?.pointValueRupiah || 100;
   const adminFeePercent = normalizeAdminFeePercent(appConfig?.adminFeePercent);
-  const adminFee = calculateAdminFee(subtotal, adminFeePercent);
-  const maxPointsRupiah = Math.max(0, subtotal + adminFee - (appliedVoucher?.discount || 0));
+  const storeAdminFee = calculateAdminFee(subtotal, adminFeePercent);
+  const maxPointsRupiah = Math.max(0, subtotal + storeAdminFee - (appliedVoucher?.discount || 0));
   const pointsUsable = user ? Math.min(user.total_poin, Math.floor(maxPointsRupiah / pointValue)) : 0;
   const pointsDiscount = usePoints ? pointsUsable * pointValue : 0;
   const totalDiscount = (appliedVoucher?.discount || 0) + pointsDiscount;
-  const estimatedTotal = Math.max(1000, subtotal + adminFee - totalDiscount);
+  const netBeforeGateway = Math.max(1000, subtotal + storeAdminFee - totalDiscount);
+  const gatewayCalc = calculateMidtransGatewayFee(
+    netBeforeGateway,
+    paymentChannel,
+    appConfig?.midtransFeeConfig
+  );
+  const gatewayFee = gatewayCalc.gatewayFee;
+  const estimatedTotal = gatewayCalc.grossAmount;
 
   const handleValidateVoucher = async () => {
     if (!voucherCode.trim()) return;
@@ -131,6 +154,7 @@ export function CheckoutPage({ onComplete, onBrowseCatalog }: CheckoutPageProps)
           catatan,
           voucherCode: appliedVoucher?.voucher.kode_voucher || '',
           pointsToUse: usePoints ? pointsUsable : 0,
+          paymentChannel,
           items: items.map((it) => ({
             productId: it.product.product_id,
             variationId: it.variation?.id,
@@ -146,6 +170,7 @@ export function CheckoutPage({ onComplete, onBrowseCatalog }: CheckoutPageProps)
         snapToken: res.snapToken,
         amount: res.order.total_bayar,
         mode: res.midtransMode,
+        channel: paymentChannel,
       });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal membuat pesanan', 'error');
@@ -377,6 +402,97 @@ export function CheckoutPage({ onComplete, onBrowseCatalog }: CheckoutPageProps)
               </div>
             )}
           </div>
+
+          {/* Midtrans Payment Channel Selector & Automatic Gateway Fee */}
+          <div className="bg-white dark:bg-[#091536] border border-slate-200 dark:border-blue-900/60 rounded-2xl p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-[#041954] dark:text-white font-display">
+                  Pilih Metode Pembayaran Midtrans
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Biaya admin dihitung otomatis sesuai ketentuan Midtrans per kanal dan diakumulasikan ke total pembayaran.
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/70 border border-blue-200 dark:border-blue-800/70 text-[11px] font-semibold text-[#033EDD] dark:text-blue-300">
+                Otomatis &amp; Akurat
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5">
+              {MIDTRANS_PAYMENT_CHANNELS.map((ch) => {
+                const isSelected = paymentChannel === ch.id;
+                const previewCalc = calculateMidtransGatewayFee(
+                  netBeforeGateway,
+                  ch.id,
+                  appConfig?.midtransFeeConfig
+                );
+                const rateInfo = resolveMidtransChannelRates(ch.id, appConfig?.midtransFeeConfig);
+                const IconComp =
+                  ch.id === 'qris'
+                    ? QrCode
+                    : ch.id === 'bank_transfer'
+                    ? Landmark
+                    : ch.id === 'ewallet'
+                    ? Wallet
+                    : ch.id === 'cstore'
+                    ? Store
+                    : CreditCard;
+
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() => setPaymentChannel(ch.id)}
+                    aria-pressed={isSelected}
+                    className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-start sm:items-center justify-between gap-3 ${
+                      isSelected
+                        ? 'border-[#033EDD] bg-blue-50/75 dark:bg-blue-950/70 ring-1 ring-[#033EDD]/30'
+                        : 'border-slate-200 dark:border-blue-900/60 hover:border-blue-400 bg-white dark:bg-[#050C24]/50'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                          isSelected
+                            ? 'bg-[#033EDD] text-white border-[#033EDD]'
+                            : 'bg-slate-50 dark:bg-[#091536] text-[#033EDD] dark:text-blue-400 border-slate-200 dark:border-blue-900/60'
+                        }`}
+                      >
+                        <IconComp className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-xs sm:text-sm text-[#041954] dark:text-white">
+                            {ch.label}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-blue-900/50 text-[10px] font-semibold text-slate-700 dark:text-blue-200">
+                            {rateInfo.feeSummary}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                          {ch.subtitle}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">Biaya Admin</div>
+                      <div
+                        className={`text-xs sm:text-sm font-bold tabular-nums ${
+                          previewCalc.gatewayFee > 0
+                            ? 'text-[#033EDD] dark:text-blue-300'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {previewCalc.gatewayFee > 0 ? `+${formatRupiah(previewCalc.gatewayFee)}` : 'Gratis'}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
         {/* Right: Order Summary */}
@@ -407,11 +523,11 @@ export function CheckoutPage({ onComplete, onBrowseCatalog }: CheckoutPageProps)
               <span>Subtotal Produk</span>
               <span className="tabular-nums">{formatRupiah(subtotal)}</span>
             </div>
-            {(adminFee > 0 || adminFeePercent > 0) && (
+            {(storeAdminFee > 0 || adminFeePercent > 0) && (
               <div className="flex justify-between text-slate-600 dark:text-slate-400">
-                <span>Biaya Admin / Layanan ({formatAdminFeePercentLabel(adminFeePercent)})</span>
+                <span>Biaya Layanan Toko ({formatAdminFeePercentLabel(adminFeePercent)})</span>
                 <span className="tabular-nums font-medium text-[#041954] dark:text-slate-200">
-                  +{formatRupiah(adminFee)}
+                  +{formatRupiah(storeAdminFee)}
                 </span>
               </div>
             )}
@@ -419,11 +535,27 @@ export function CheckoutPage({ onComplete, onBrowseCatalog }: CheckoutPageProps)
               <span>Diskon Voucher &amp; Poin</span>
               <span className="tabular-nums">-{formatRupiah(totalDiscount)}</span>
             </div>
-            <div className="pt-3 border-t border-slate-100 dark:border-blue-900/50 flex justify-between items-baseline gap-2">
-              <span className="font-bold text-[#041954] dark:text-white">Total Pembayaran</span>
-              <span className="text-xl sm:text-2xl font-extrabold text-[#033EDD] dark:text-blue-400 tabular-nums shrink-0">
-                {formatRupiah(estimatedTotal)}
+            <div className="flex justify-between items-start gap-2 text-slate-600 dark:text-slate-300">
+              <div className="min-w-0">
+                <div>Biaya Admin Midtrans ({gatewayCalc.channel.shortLabel})</div>
+                <div className="text-[11px] text-slate-400 dark:text-slate-400">{gatewayCalc.feeSummary}</div>
+              </div>
+              <span className="tabular-nums font-semibold text-[#041954] dark:text-white shrink-0">
+                {gatewayFee > 0 ? `+${formatRupiah(gatewayFee)}` : 'Gratis'}
               </span>
+            </div>
+            <div className="pt-3 border-t border-slate-100 dark:border-blue-900/50 space-y-1">
+              <div className="flex justify-between items-baseline gap-2">
+                <span className="font-bold text-[#041954] dark:text-white">Total Pembayaran</span>
+                <span className="text-xl sm:text-2xl font-extrabold text-[#033EDD] dark:text-blue-400 tabular-nums shrink-0">
+                  {formatRupiah(estimatedTotal)}
+                </span>
+              </div>
+              {gatewayFee > 0 && (
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 text-right tabular-nums">
+                  Bersih diterima toko: {formatRupiah(netBeforeGateway)} (potongan Midtrans +{formatRupiah(gatewayFee)} dihitung ke pembeli)
+                </div>
+              )}
             </div>
           </div>
 
@@ -449,6 +581,7 @@ export function CheckoutPage({ onComplete, onBrowseCatalog }: CheckoutPageProps)
         snapToken={payModal.snapToken}
         amount={payModal.amount}
         midtransMode={payModal.mode}
+        lockedChannel={payModal.channel}
         onClose={() => setPayModal((p) => ({ ...p, open: false }))}
         onPaid={async () => {
           setPayModal((p) => ({ ...p, open: false }));

@@ -12,7 +12,7 @@ import {
 } from '../services/pushRegistration';
 
 export function usePushNotifications() {
-  const { appConfig, user } = useAuth();
+  const { appConfig, user, sessionChecking } = useAuth();
   const vapidPublicKey = (appConfig?.vapidPublicKey || '').trim();
   const supported = isPushSupportedInBrowser();
   const inIframe = isEmbeddedIframe();
@@ -39,30 +39,35 @@ export function usePushNotifications() {
         return;
       }
       let existing = await reg.pushManager.getSubscription();
-      if (!existing && currentPerm === 'granted' && vapidPublicKey) {
-        const autoRes = await ensureAutoPushSubscribed({
-          vapidPublicKey,
-          requestPermissionIfDefault: false,
-          silent: true,
-        });
-        if (autoRes.subscribed) {
-          existing = await reg.pushManager.getSubscription();
+      if (currentPerm === 'granted' && vapidPublicKey && !sessionChecking) {
+        const syncSig = `${existing?.endpoint || 'NONE'}|${user?.user_id || 'VISITOR'}|${user?.role || 'guest'}|${vapidPublicKey}`;
+        if (!existing || lastSyncedKeyRef.current !== syncSig) {
+          const autoRes = await ensureAutoPushSubscribed({
+            vapidPublicKey,
+            requestPermissionIfDefault: false,
+            silent: true,
+          });
+          if (autoRes.subscribed) {
+            existing = await reg.pushManager.getSubscription();
+            if (existing) {
+              lastSyncedKeyRef.current = `${existing.endpoint}|${user?.user_id || 'VISITOR'}|${user?.role || 'guest'}|${vapidPublicKey}`;
+            }
+          }
         }
-      }
-      setSubscribed(Boolean(existing));
-      if (existing) {
-        const syncSig = `${existing.endpoint}|${user?.user_id || 'VISITOR'}|${user?.role || 'guest'}`;
+      } else if (existing && !sessionChecking) {
+        const syncSig = `${existing.endpoint}|${user?.user_id || 'VISITOR'}|${user?.role || 'guest'}|${vapidPublicKey}`;
         if (lastSyncedKeyRef.current !== syncSig) {
           lastSyncedKeyRef.current = syncSig;
           void syncPushSubscriptionWithServer(existing, true).catch(() => {});
         }
       }
+      setSubscribed(Boolean(existing));
     } catch {
       setSubscribed(false);
     } finally {
       setChecking(false);
     }
-  }, [supported, user?.role, user?.user_id, vapidPublicKey]);
+  }, [sessionChecking, supported, user?.role, user?.user_id, vapidPublicKey]);
 
   useEffect(() => {
     void inspectExistingSubscription();
@@ -78,10 +83,19 @@ export function usePushNotifications() {
         void inspectExistingSubscription();
       }
     };
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data && event.data.type === 'JALENKU_PUSH_RESUBSCRIBED') {
+        lastSyncedKeyRef.current = '';
+        void inspectExistingSubscription();
+      }
+    };
 
     window.addEventListener(PUSH_UPDATED_EVENT, onPushUpdated);
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
 
     let permStatus: PermissionStatus | null = null;
     const handlePermChange = () => {
@@ -101,6 +115,9 @@ export function usePushNotifications() {
       window.removeEventListener(PUSH_UPDATED_EVENT, onPushUpdated);
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
       if (permStatus) {
         permStatus.removeEventListener('change', handlePermChange);
       }

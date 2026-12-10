@@ -3,6 +3,11 @@ import { X, ShieldCheck, LogIn, UserPlus, Copy, AlertTriangle } from 'lucide-rea
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import { StoreLogo } from './StoreLogo';
+import {
+  isEmbeddedIframe,
+  isPushSupportedInBrowser,
+  requestNotificationPermissionDirect,
+} from '../services/pushRegistration';
 
 export function AuthModal() {
   const {
@@ -65,6 +70,14 @@ export function AuthModal() {
     e.preventDefault();
     setBusy(true);
     try {
+      if (
+        isPushSupportedInBrowser() &&
+        !isEmbeddedIframe() &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'default'
+      ) {
+        await requestNotificationPermissionDirect().catch(() => {});
+      }
       await previewCustomerLogin({ nama, email, whatsapp });
       showToast('Berhasil masuk ke akun pelanggan.', 'success');
     } catch (err) {
@@ -78,6 +91,14 @@ export function AuthModal() {
     e.preventDefault();
     setBusy(true);
     try {
+      if (
+        isPushSupportedInBrowser() &&
+        !isEmbeddedIframe() &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'default'
+      ) {
+        await requestNotificationPermissionDirect().catch(() => {});
+      }
       if (!adminClaimed) {
         await claimFirstAdmin({
           nama: nama || 'Admin JALENKU',

@@ -52,6 +52,45 @@ export function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuf
   return outputArray;
 }
 
+function applicationServerKeysMatch(
+  existingKey: ArrayBuffer | null | undefined,
+  expectedBytes: Uint8Array
+): boolean {
+  if (!existingKey) return true; // Browser didn't expose options.applicationServerKey; assume valid
+  const existingBytes = new Uint8Array(existingKey);
+  if (existingBytes.byteLength !== expectedBytes.byteLength) return false;
+  for (let i = 0; i < expectedBytes.byteLength; i++) {
+    if (existingBytes[i] !== expectedBytes[i]) return false;
+  }
+  return true;
+}
+
+async function ensureActiveServiceWorker(
+  reg: ServiceWorkerRegistration,
+  timeoutMs = 5000
+): Promise<void> {
+  if (reg.active) return;
+  const pending = reg.installing || reg.waiting;
+  if (!pending) return;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      pending.removeEventListener('statechange', onState);
+      resolve();
+    };
+    const onState = () => {
+      if (pending.state === 'activated' || pending.state === 'redundant' || reg.active) {
+        done();
+      }
+    };
+    const timer = window.setTimeout(done, timeoutMs);
+    pending.addEventListener('statechange', onState);
+  });
+}
+
 async function waitForReadyWithTimeout(timeoutMs = 7000): Promise<ServiceWorkerRegistration | null> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
   try {
@@ -92,6 +131,7 @@ export async function getReadyPushRegistration(): Promise<ServiceWorkerRegistrat
     const readyReg = await waitForReadyWithTimeout(5000);
     const reg = readyReg || existing || null;
     if (!reg || !reg.pushManager) return null;
+    await ensureActiveServiceWorker(reg, 4000);
     return reg;
   } catch {
     return null;
@@ -197,11 +237,41 @@ export async function ensureAutoPushSubscribed(options: {
       };
     }
 
+    const expectedKeyBytes = urlBase64ToUint8Array(vapidKey);
     let sub = await reg.pushManager.getSubscription();
+    if (sub && !applicationServerKeysMatch(sub.options?.applicationServerKey, expectedKeyBytes)) {
+      const oldEndpoint = sub.endpoint;
+      await sub.unsubscribe().catch(() => {});
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: expectedKeyBytes,
+      });
+      await apiRequest('/api/push/subscribe', {
+        method: 'POST',
+        silent,
+        body: JSON.stringify({
+          previousEndpoint: oldEndpoint,
+          subscription: {
+            endpoint: sub.endpoint,
+            keys: {
+              p256dh: sub.toJSON().keys?.p256dh || '',
+              auth: sub.toJSON().keys?.auth || '',
+            },
+          },
+        }),
+      });
+      window.dispatchEvent(new Event(PUSH_UPDATED_EVENT));
+      return {
+        ok: true,
+        permission: 'granted',
+        subscribed: true,
+      };
+    }
+
     if (!sub) {
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(vapidKey),
+        applicationServerKey: expectedKeyBytes,
       });
     }
 

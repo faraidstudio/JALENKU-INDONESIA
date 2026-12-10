@@ -31,8 +31,10 @@ import {
   parseOrderNotes,
 } from '../utils/orderStatus';
 import { downloadReceiptJpg, shareReceipt } from '../utils/receiptGenerator';
+import { parseMidtransChannelId } from '../utils/pricing';
 import type {
   BillingRecord,
+  MidtransChannelId,
   NotificationRecord,
   OrderItemRecord,
   OrderRecord,
@@ -101,6 +103,7 @@ export function CustomerDashboard({ initialTab, onActiveTabChange, onLoggedOut }
     snapToken: string;
     amount: number;
     mode: 'midtrans' | 'sandbox_preview';
+    channel?: MidtransChannelId;
   }>({ open: false, orderId: '', snapToken: '', amount: 0, mode: 'sandbox_preview' });
 
   useEffect(() => {
@@ -265,12 +268,16 @@ export function CustomerDashboard({ initialTab, onActiveTabChange, onLoggedOut }
         `/api/customer/orders/${order.order_id}/repay`,
         { method: 'POST' }
       );
+      const lockedChannel = res.order.payment_details?.channel_id
+        ? parseMidtransChannelId(res.order.payment_details.channel_id)
+        : undefined;
       setPayModal({
         open: true,
         orderId: res.order.order_id,
         snapToken: res.snapToken,
         amount: res.order.total_bayar,
         mode: res.snapToken.startsWith('TEST-SNAP-') ? 'sandbox_preview' : 'midtrans',
+        channel: lockedChannel,
       });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal membuka pembayaran', 'error');
@@ -1042,6 +1049,7 @@ export function CustomerDashboard({ initialTab, onActiveTabChange, onLoggedOut }
         snapToken={payModal.snapToken}
         amount={payModal.amount}
         midtransMode={payModal.mode}
+        lockedChannel={payModal.channel}
         onClose={() => {
           setPayModal((p) => ({ ...p, open: false }));
           void loadAll();

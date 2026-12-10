@@ -37,14 +37,19 @@ import {
   broadcastStoreStatusNotification,
   getVapidConfig,
   registerDevicePushSubscription,
+  sendAdminPushNotification,
   sendPushToTarget,
   unregisterDevicePushSubscription,
 } from '../services/webPush.js';
+import { maybeTriggerLightweightAutomationTick } from '../services/autoScheduler.js';
 import type { CategoryRecord, ProductRecord, StoreStatus, UserRecord, VoucherRecord, VoucherUsageRecord } from '../../src/types/index.js';
 import { formatWibDateOnly, generateId, nowWibIso, sanitizeText, signSessionToken } from '../utils/crypto.js';
 import { resolveCheckoutFormType } from '../../src/utils/checkoutForm.js';
 import { resolveEffectiveStoreState } from '../../src/utils/storeHours.js';
-import { normalizeAdminFeePercent } from '../../src/utils/pricing.js';
+import {
+  getMidtransFeeConfigFromSettings,
+  normalizeAdminFeePercent,
+} from '../../src/utils/pricing.js';
 
 export const publicRouter = Router();
 
@@ -96,6 +101,7 @@ async function buildPublicConfigPayload() {
     firebaseWeb,
     midtransClientKey: midtransPublic.clientKey,
     midtransIsProduction: midtransPublic.isProduction,
+    midtransFeeConfig: getMidtransFeeConfigFromSettings(settings),
     integrations: {
       sheetsConfigured: isSheetsConfigured(),
       driveConfigured: isDriveConfigured(),
@@ -134,6 +140,7 @@ function setNoStoreHeaders(res: { setHeader: (name: string, value: string) => vo
 publicRouter.get('/public/bootstrap', async (_req, res) => {
   try {
     setNoStoreHeaders(res);
+    maybeTriggerLightweightAutomationTick();
     await prefetchSheets(['Settings', 'Categories', 'Products', 'Digital_Stock', 'Orders', 'Order_Items']);
     const [config, categories, rawProducts, banners] = await Promise.all([
       buildPublicConfigPayload(),
@@ -164,6 +171,7 @@ publicRouter.get('/banners', async (_req, res) => {
 publicRouter.get('/public/config', async (_req, res) => {
   try {
     setNoStoreHeaders(res);
+    maybeTriggerLightweightAutomationTick();
     res.json(await buildPublicConfigPayload());
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memuat konfigurasi' });
@@ -369,6 +377,13 @@ publicRouter.post('/auth/sync', async (req, res) => {
         bodyLines: [`Pelanggan baru mendaftar: ${user.nama} (${user.email}).`],
         uniqueKey: `ADMIN_NEW_CUST:${user.user_id}`,
       });
+      void sendAdminPushNotification({
+        title: 'Pelanggan Baru Terdaftar',
+        body: `${user.nama} (${user.email}) baru saja bergabung di JALENKU INDONESIA.`,
+        url: '/admin?tab=customers',
+        tag: `admin-new-cust-${user.user_id}`,
+        statusType: 'NEW_CUSTOMER',
+      });
     }
     res.json({ user, isNew, ...(sheetsWarning ? { sheetsWarning } : {}) });
   } catch (err) {
@@ -509,14 +524,17 @@ publicRouter.post('/push/subscribe', async (req, res) => {
       | { endpoint?: string; keys?: { p256dh?: string; auth?: string } }
       | undefined;
     const endpoint = String(subscription?.endpoint || req.body?.endpoint || '').trim();
+    const previousEndpoint = String(req.body?.previousEndpoint || '').trim();
     const p256dh = String(subscription?.keys?.p256dh || req.body?.p256dh || '').trim();
     const auth = String(subscription?.keys?.auth || req.body?.auth || '').trim();
     const deviceLabel = sanitizeText(req.body?.deviceLabel, 80);
 
     let userId = 'VISITOR';
     let role = 'guest';
+    let isAuthenticated = false;
     const principal = await verifyRequestAuth(req.headers.authorization);
     if (principal) {
+      isAuthenticated = true;
       const users = await readSheet<UserRecord>('Users');
       const found = users.find(
         (u) =>
@@ -530,6 +548,8 @@ publicRouter.post('/push/subscribe', async (req, res) => {
     const saved = await registerDevicePushSubscription({
       userId,
       role,
+      isAuthenticated,
+      previousEndpoint: previousEndpoint || undefined,
       endpoint,
       p256dh,
       auth,

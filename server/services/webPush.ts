@@ -286,13 +286,16 @@ export function detectDeviceLabel(userAgent?: string, customLabel?: string): str
 export async function registerDevicePushSubscription(params: {
   userId: string;
   role: string;
+  isAuthenticated?: boolean;
+  previousEndpoint?: string;
   endpoint: string;
   p256dh: string;
   auth: string;
   userAgent?: string;
   deviceLabel?: string;
-}): Promise<{ sub_id: string; device_label: string; status: string }> {
+}): Promise<{ sub_id: string; device_label: string; status: string; user_id: string; role: string }> {
   const cleanEndpoint = String(params.endpoint || '').trim();
+  const cleanPreviousEndpoint = String(params.previousEndpoint || '').trim();
   const cleanP256dh = String(params.p256dh || '').trim();
   const cleanAuth = String(params.auth || '').trim();
 
@@ -304,28 +307,54 @@ export async function registerDevicePushSubscription(params: {
   }
 
   const subId = makeSubIdFromEndpoint(cleanEndpoint);
-  const existing = (await readSheet<PushSubscriptionRecord>('Push_Subscriptions')).find(
-    (s) => s.sub_id === subId || s.endpoint === cleanEndpoint
+  const prevSubId = cleanPreviousEndpoint ? makeSubIdFromEndpoint(cleanPreviousEndpoint) : '';
+  const allSubs = await readSheet<PushSubscriptionRecord>('Push_Subscriptions');
+  const existing = allSubs.find(
+    (s) =>
+      s.sub_id === subId ||
+      s.endpoint === cleanEndpoint ||
+      (cleanPreviousEndpoint && (s.endpoint === cleanPreviousEndpoint || s.sub_id === prevSubId))
   );
+
+  const incomingUserId = sanitizeText(params.userId, 80) || 'VISITOR';
+  const incomingRole = sanitizeText(params.role, 30) || 'guest';
+  const hasExistingAccount = Boolean(existing?.user_id && existing.user_id !== 'VISITOR');
+
+  // Never downgrade a device that previously logged into an account back to VISITOR/guest
+  // during background SW renewal or before client session finishes restoring.
+  const resolvedUserId =
+    params.isAuthenticated || !hasExistingAccount ? incomingUserId : existing!.user_id;
+  const resolvedRole =
+    params.isAuthenticated || !hasExistingAccount ? incomingRole : existing!.role || 'customer';
+
   const now = nowWibIso();
   const record: PushSubscriptionRecord = {
-    sub_id: existing?.sub_id || subId,
-    user_id: sanitizeText(params.userId, 80) || 'VISITOR',
-    role: sanitizeText(params.role, 30) || 'guest',
+    sub_id: subId,
+    user_id: resolvedUserId,
+    role: resolvedRole,
     endpoint: cleanEndpoint,
     p256dh: cleanP256dh,
     auth: cleanAuth,
-    device_label: detectDeviceLabel(params.userAgent, params.deviceLabel),
+    device_label: detectDeviceLabel(params.userAgent, params.deviceLabel || existing?.device_label),
     status: 'AKTIF',
     created_at: existing?.created_at || now,
     updated_at: now,
   };
 
-  await upsertSheetRow<PushSubscriptionRecord>('Push_Subscriptions', 'sub_id', record);
+  if (existing && existing.sub_id !== subId) {
+    const cleaned = allSubs.filter((s) => s.sub_id !== existing.sub_id && s.sub_id !== subId);
+    cleaned.push(record);
+    await writeAllSheetRows<PushSubscriptionRecord>('Push_Subscriptions', cleaned);
+  } else {
+    await upsertSheetRow<PushSubscriptionRecord>('Push_Subscriptions', 'sub_id', record);
+  }
+
   return {
     sub_id: record.sub_id,
     device_label: record.device_label,
     status: record.status,
+    user_id: record.user_id,
+    role: record.role,
   };
 }
 
@@ -426,7 +455,11 @@ export async function sendPushToTarget(params: {
         } catch (err) {
           failed += 1;
           const statusCode = Number((err as { statusCode?: number })?.statusCode || 0);
-          if (statusCode === 404 || statusCode === 410) {
+          const errBody = String((err as { body?: string; message?: string })?.body || (err as Error)?.message || '');
+          const isStaleKeyMismatch =
+            (statusCode === 400 || statusCode === 403) &&
+            /VapidPkHashMismatch|VAPID|unsubscribed|expired/i.test(errBody);
+          if (statusCode === 404 || statusCode === 410 || isStaleKeyMismatch) {
             expiredSubIds.add(sub.sub_id);
           }
         }

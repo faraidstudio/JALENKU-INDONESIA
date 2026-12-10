@@ -95,6 +95,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const triggerAutoPushForUser = useCallback(
     (targetUserId?: string) => {
       if (typeof window === 'undefined' || !targetUserId) return;
+      try {
+        window.localStorage.setItem('jalenku_logged_in_device', '1');
+      } catch {
+        // Ignore storage errors
+      }
       if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
       const vapidKey = (appConfig?.vapidPublicKey || '').trim();
 

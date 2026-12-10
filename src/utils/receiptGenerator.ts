@@ -170,8 +170,12 @@ export async function generateReceiptJpgBlob(
   }
 
   // Financial breakdown
+  const totalFee = Number(order.biaya_admin || 0);
+  const gwFee = Number(order.payment_details?.gateway_fee || 0);
+  const storeFee = Number(order.payment_details?.store_fee || 0);
   let feeRows = 2; // subtotal + total
-  if (Number(order.biaya_admin || 0) > 0) feeRows++;
+  if (gwFee > 0 && storeFee > 0) feeRows += 2;
+  else if (totalFee > 0) feeRows++;
   if (Number(order.diskon || 0) > 0) feeRows++;
   contentH += 44 + feeRows * 40 + 36;
 
@@ -440,11 +444,19 @@ export async function generateReceiptJpgBlob(
   };
 
   drawPriceRow('Subtotal Produk', formatRupiah(order.subtotal));
-  if (Number(order.biaya_admin || 0) > 0) {
+  const formulaLabel = order.payment_details?.fee_formula;
+  if (gwFee > 0 && storeFee > 0) {
+    drawPriceRow('Biaya Layanan Toko', `+${formatRupiah(storeFee)}`);
     drawPriceRow(
-      `Biaya Layanan${Number(order.persen_biaya_admin || 0) > 0 ? ` (${order.persen_biaya_admin}%)` : ''}`,
-      `+${formatRupiah(Number(order.biaya_admin || 0))}`
+      `Biaya Admin Midtrans${formulaLabel ? ` (${formulaLabel})` : ''}`,
+      `+${formatRupiah(gwFee)}`
     );
+  } else if (totalFee > 0) {
+    const feeTitle =
+      gwFee > 0 || formulaLabel
+        ? `Biaya Admin Midtrans${formulaLabel ? ` (${formulaLabel})` : ''}`
+        : `Biaya Layanan${Number(order.persen_biaya_admin || 0) > 0 ? ` (${order.persen_biaya_admin}%)` : ''}`;
+    drawPriceRow(feeTitle, `+${formatRupiah(totalFee)}`);
   }
   if (Number(order.diskon || 0) > 0) {
     drawPriceRow('Diskon Voucher & Poin', `-${formatRupiah(Number(order.diskon || 0))}`, false, '#047857');

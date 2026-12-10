@@ -139,7 +139,12 @@ export function ProductDetailPage({ product, categoryName, onBack, onGoCheckout 
             </div>
             {adminFeePercent > 0 && (
               <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-                + Biaya admin {formatAdminFeePercentLabel(adminFeePercent)} ({formatRupiah(calculateAdminFee(activePrice, adminFeePercent))}) saat checkout
+                + Biaya layanan {formatAdminFeePercentLabel(adminFeePercent)} ({formatRupiah(calculateAdminFee(activePrice, adminFeePercent))})
+              </div>
+            )}
+            {appConfig?.midtransFeeConfig?.passThroughEnabled !== false && (
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+                + Biaya admin Midtrans (QRIS {String(appConfig?.midtransFeeConfig?.qrisPercent ?? 0.7).replace('.', ',')}% / VA {formatRupiah(appConfig?.midtransFeeConfig?.vaFlatFee ?? 4440)}) dihitung otomatis saat memilih metode bayar di checkout
               </div>
             )}
           </div>

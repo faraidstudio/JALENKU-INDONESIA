@@ -33,8 +33,11 @@ import { formatWibDateOnly, generateId, nowWibIso, sanitizeText } from '../utils
 import { resolveCheckoutFormType } from '../../src/utils/checkoutForm.js';
 import {
   calculateAdminFee,
+  calculateMidtransGatewayFee,
   formatAdminFeePercentLabel,
+  getMidtransFeeConfigFromSettings,
   normalizeAdminFeePercent,
+  parseMidtransChannelId,
 } from '../../src/utils/pricing.js';
 
 export const orderRouter = Router();
@@ -61,6 +64,7 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
   const voucherCode = sanitizeText(req.body.voucherCode, 40).toUpperCase();
   const pointsToUse = Math.max(0, Math.floor(Number(req.body.pointsToUse || 0)));
   const rawCatatan = sanitizeText(req.body.catatan, 400);
+  const paymentChannel = parseMidtransChannelId(req.body.paymentChannel);
   const isTest = Boolean(req.body.isTest);
 
   if (itemsInput.length === 0) {
@@ -79,6 +83,7 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
       const categoryMap = new Map(categories.map((c) => [c.kategori_id, c]));
       const pointValueRupiah = Number(settings.point_value_rupiah || 100);
       const adminFeePercent = normalizeAdminFeePercent(settings.admin_fee_percent);
+      const midtransFeeConfig = getMidtransFeeConfigFromSettings(settings);
 
       let subtotal = 0;
       let needsGameId = false;
@@ -190,7 +195,7 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
         appliedVoucher = v;
       }
 
-      const adminFee = calculateAdminFee(subtotal, adminFeePercent);
+      const storeAdminFee = calculateAdminFee(subtotal, adminFeePercent);
 
       // Server-side Loyalty Points validation
       let actualPointsUsed = 0;
@@ -199,14 +204,26 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
         if (pointsToUse > user.total_poin) {
           throw new Error('Saldo poin tidak mencukupi.');
         }
-        const remainingAfterVoucher = Math.max(0, subtotal + adminFee - voucherDiscount);
+        const remainingAfterVoucher = Math.max(0, subtotal + storeAdminFee - voucherDiscount);
         const maxRedeemablePoints = Math.floor(remainingAfterVoucher / pointValueRupiah);
         actualPointsUsed = Math.min(pointsToUse, maxRedeemablePoints);
         pointsDiscount = actualPointsUsed * pointValueRupiah;
       }
 
       const totalDiscount = voucherDiscount + pointsDiscount;
-      const totalBayar = Math.max(1000, subtotal + adminFee - totalDiscount); // Midtrans min Rp 1.000
+      const netBeforeGateway = Math.max(1000, subtotal + storeAdminFee - totalDiscount);
+      const gatewayCalc = calculateMidtransGatewayFee(
+        netBeforeGateway,
+        paymentChannel,
+        midtransFeeConfig
+      );
+      const gatewayFee = gatewayCalc.gatewayFee;
+      const totalAdminFee = storeAdminFee + gatewayFee;
+      const totalBayar = gatewayCalc.grossAmount;
+      const effectivePercent =
+        storeAdminFee === 0 && gatewayFee > 0 && gatewayCalc.percentValue > 0
+          ? Math.round(gatewayCalc.percentValue * 1000) / 1000
+          : adminFeePercent;
       const orderId = generateId(isTest ? 'TEST-ORD' : 'ORD');
       const now = nowWibIso();
 
@@ -216,12 +233,20 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
         quantity: it.quantity,
         name: it.variationName ? `${it.product.nama_produk} (${it.variationName})` : it.product.nama_produk,
       }));
-      if (adminFee > 0) {
+      if (storeAdminFee > 0) {
         snapItems.push({
-          id: 'ADMIN-FEE',
-          price: adminFee,
+          id: 'STORE-FEE',
+          price: storeAdminFee,
           quantity: 1,
           name: `Biaya Layanan (${formatAdminFeePercentLabel(adminFeePercent)})`,
+        });
+      }
+      if (gatewayFee > 0) {
+        snapItems.push({
+          id: 'MIDTRANS-FEE',
+          price: gatewayFee,
+          quantity: 1,
+          name: `Biaya Admin Midtrans (${gatewayCalc.channel.shortLabel})`.slice(0, 50),
         });
       }
       const grossBeforeAdj = snapItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
@@ -249,7 +274,18 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
         customerEmail: email,
         customerPhone: whatsapp || '0800000000',
         items: snapItems,
+        enabledPayments: gatewayCalc.enabledPayments,
       });
+
+      const initialPaymentDetails = {
+        label: gatewayCalc.channel.label,
+        channel_id: paymentChannel,
+        gateway_fee: gatewayFee,
+        store_fee: storeAdminFee,
+        fee_formula: gatewayCalc.feeSummary,
+        enabled_payments: gatewayCalc.enabledPayments,
+        updated_at: now,
+      };
 
       const orderRecord: OrderRecord = {
         order_id: orderId,
@@ -262,7 +298,7 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
         diskon: totalDiscount,
         poin_digunakan: actualPointsUsed,
         total_bayar: totalBayar,
-        payment_method: 'Midtrans Snap',
+        payment_method: gatewayCalc.channel.label,
         payment_status: 'PENDING',
         fulfillment_status: 'MENUNGGU_PEMBAYARAN',
         midtrans_transaction_id: '',
@@ -270,16 +306,16 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
         tanggal_pembayaran: '',
         tanggal_selesai: '',
         catatan,
-        biaya_admin: adminFee,
-        persen_biaya_admin: adminFeePercent,
+        biaya_admin: totalAdminFee,
+        persen_biaya_admin: effectivePercent,
+        payment_details: initialPaymentDetails,
       };
       await appendSheetRow<OrderRecord>('Orders', orderRecord);
-      if (adminFee > 0 || adminFeePercent > 0) {
-        await saveOrderFeeMetadata(orderId, {
-          biaya_admin: adminFee,
-          persen_biaya_admin: adminFeePercent,
-        });
-      }
+      await saveOrderFeeMetadata(orderId, {
+        biaya_admin: totalAdminFee,
+        persen_biaya_admin: effectivePercent,
+        payment_details: initialPaymentDetails,
+      });
 
       for (const it of orderItems) {
         await appendSheetRow<OrderItemRecord>('Order_Items', {
@@ -346,9 +382,13 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
         ],
         details: [
           { label: 'Nomor Order', value: orderId },
+          { label: 'Metode Pembayaran', value: gatewayCalc.channel.label },
           { label: 'Subtotal Produk', value: `Rp ${subtotal.toLocaleString('id-ID')}` },
-          ...(adminFee > 0
-            ? [{ label: `Biaya Layanan (${formatAdminFeePercentLabel(adminFeePercent)})`, value: `Rp ${adminFee.toLocaleString('id-ID')}` }]
+          ...(storeAdminFee > 0
+            ? [{ label: `Biaya Layanan (${formatAdminFeePercentLabel(adminFeePercent)})`, value: `Rp ${storeAdminFee.toLocaleString('id-ID')}` }]
+            : []),
+          ...(gatewayFee > 0
+            ? [{ label: `Biaya Admin Midtrans (${gatewayCalc.feeSummary})`, value: `Rp ${gatewayFee.toLocaleString('id-ID')}` }]
             : []),
           { label: 'Diskon', value: `Rp ${totalDiscount.toLocaleString('id-ID')}` },
           { label: 'Total Pembayaran', value: `Rp ${totalBayar.toLocaleString('id-ID')}` },
@@ -369,6 +409,7 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
         bodyLines: [`Pelanggan ${namaPelanggan} (${email}) membuat pesanan ${orderId} senilai Rp ${totalBayar.toLocaleString('id-ID')}.`],
         details: [
           { label: 'Nomor Order', value: orderId },
+          { label: 'Metode Pembayaran', value: gatewayCalc.channel.label },
           { label: 'Pelanggan', value: `${namaPelanggan} (${email})` },
           { label: 'Total Pembayaran', value: `Rp ${totalBayar.toLocaleString('id-ID')}` },
         ],
@@ -398,6 +439,8 @@ orderRouter.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res
 
       return {
         order: orderRecord,
+        paymentChannel,
+        enabledPayments: gatewayCalc.enabledPayments,
         snapToken: snap.snapToken,
         redirectUrl: snap.redirectUrl,
         midtransMode: snap.mode,

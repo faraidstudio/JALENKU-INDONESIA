@@ -109,6 +109,23 @@ export interface OrderPaymentDetails {
   expiry_time?: string;
   pdf_url?: string;
   updated_at?: string;
+  channel_id?: MidtransChannelId | string;
+  gateway_fee?: number;
+  store_fee?: number;
+  fee_formula?: string;
+  enabled_payments?: string[];
+}
+
+export type MidtransChannelId = 'qris' | 'bank_transfer' | 'ewallet' | 'cstore' | 'credit_card';
+
+export interface MidtransFeeOverrides {
+  passThroughEnabled: boolean;
+  qrisPercent?: number;
+  vaFlatFee?: number;
+  ewalletPercent?: number;
+  cstoreFlatFee?: number;
+  creditCardPercent?: number;
+  creditCardFlatFee?: number;
 }
 
 export interface OrderRecord {
@@ -430,5 +447,6 @@ export interface PublicAppConfig {
   } | null;
   midtransClientKey: string;
   midtransIsProduction: boolean;
+  midtransFeeConfig?: MidtransFeeOverrides;
   integrations: IntegrationStatus;
 }
